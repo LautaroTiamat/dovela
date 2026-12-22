@@ -131,7 +131,13 @@ func suite(t *testing.T, db *sql.DB, d queue.Dialect) {
 
 func (b bench) publish(t *testing.T) {
 	ctx := t.Context()
-	q := b.open(t, "it_q_publish", fast)
+	// A long lease: this test checks what a job carries, not leases. With the
+	// lease of fast, a statement gets a quarter of 1.5s, and on a slow database
+	// a claim that the server commits after that time is delivered again, so
+	// the jobs below would not all arrive on their first attempt.
+	s := fast
+	s.Lease = 20 * time.Second
+	q := b.open(t, "it_q_publish", s)
 	rows := func() int { return b.count(t, "SELECT COUNT(*) FROM it_q_publish") }
 
 	// A job exists only if the transaction that published it commits.
