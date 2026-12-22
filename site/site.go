@@ -22,7 +22,10 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-//go:embed templates assets
+// static holds files served as they are at the root of the website, such as
+// the verification files of search engines.
+//
+//go:embed templates assets static
 var files embed.FS
 
 type config struct {
@@ -524,7 +527,8 @@ func csp(scripts ...string) string {
 	return "default-src 'self'; script-src " + src + "; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
 }
 
-// special writes the root, 404.html, the sitemap, robots.txt and CNAME.
+// special writes the root, 404.html, the sitemap, robots.txt, the files of
+// static/ and CNAME.
 func (s *site) special() error {
 	p := s.newPage("en", "root", "", map[string]string{"en": "en/", "es": "es/"})
 	p.Title, p.Description = ui["en"]["homeTitle"], s.homeDescription("en")
@@ -565,10 +569,32 @@ func (s *site) special() error {
 	if err := s.write(".nojekyll", nil); err != nil {
 		return err
 	}
+	if err := s.writeStatic(); err != nil {
+		return err
+	}
 	if s.cname != "" {
 		return s.write("CNAME", []byte(s.cname+"\n"))
 	}
 	return nil
+}
+
+// writeStatic copies the files of static/ to the root of the website. A file
+// that would replace a generated one is an error.
+func (s *site) writeStatic() error {
+	return fs.WalkDir(files, "static", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name := strings.TrimPrefix(p, "static/")
+		if _, err := os.Stat(filepath.Join(s.out, filepath.FromSlash(name))); err == nil {
+			return fmt.Errorf("static/%s would replace a generated file", name)
+		}
+		data, err := files.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return s.write(name, data)
+	})
 }
 
 // ───────────────────────────── checks ─────────────────────────────

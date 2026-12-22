@@ -170,7 +170,7 @@ Un envío es una solicitud real. Pasa por la cadena de middleware completa, como
 | `examples/bookstore-sql/` | El mismo ejemplo con `database/sql` y `sqldovela` (módulo aparte) |
 | `api/`, `messaging/api/`, `contrib/*/api/` | Instantáneas de la API pública de cada módulo (consulta [COMPATIBILITY.md](COMPATIBILITY.md)) |
 | `scripts/` | Herramientas de la CI y del repositorio. `docs/` compila los ejemplos Go de la documentación. `wiki/` comprueba los enlaces y las traducciones de la documentación y genera la wiki. `load/` ejecuta la prueba de memoria. `security/` ejecuta los analizadores de seguridad. `scaffold-check.sh` comprueba el proyecto que crea `dovela new`. `github/setup.sh` aplica la configuración del repositorio de GitHub |
-| `site/` | El sitio web (módulo aparte). Es un generador de sitios estáticos que construye las páginas publicadas en GitHub Pages, en inglés y en español. Usa los README, `docs/`, el registro de cambios y los diagramas de `examples/bookstore` |
+| `site/` | El sitio web (módulo aparte). Es un generador de sitios estáticos que construye las páginas publicadas en GitHub Pages, en inglés y en español. Usa los README, `docs/`, el registro de cambios y los diagramas de `examples/bookstore`. Los archivos de `site/static/`, como los de verificación de los buscadores, se publican tal como están |
 | `testdata/`, `.clusterfuzzlite/` | El corpus de fuzzing, y la configuración del fuzzing continuo |
 | `docs/`, `docs/es/` | La documentación, en inglés y en español. También se publica como sitio web y como wiki |
 | `.github/` | Workflows, la guía para contribuir, la política de seguridad, el código de conducta, y las plantillas de issues y pull requests |
