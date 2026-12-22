@@ -146,12 +146,16 @@ Follow these steps once, to put the repository on GitHub and publish v1.0.0:
 
 One setting has no API, so set it by hand: in Settings → General → Features, under Wikis, select **Restrict editing to collaborators only**.
 
+Codecov also needs one manual step: sign in at [codecov.io](https://about.codecov.io/) with the GitHub account of the repository, once. Until then, the upload steps of CI report an error in their log but do not fail the jobs.
+
 The following features need no setting. They only need the workflows in `.github/workflows`:
 
 - **Code scanning.** The CodeQL workflow (`codeql.yml`) and Scorecard (`scorecard.yml`) upload their results to Security → Code scanning. Add the Scorecard badge to the README after the first run has published results.
 - **ClusterFuzzLite** (`cflite.yml`) runs fuzz tests on pull requests and runs a longer batch every week. Crashes appear as failed runs, with the input that reproduces them attached.
 - **Website** (`pages.yml`) builds the website from `site/`. The website includes the READMEs, `docs/`, the contribution guide, the changelog and the diagrams of `examples/bookstore`, in English and Spanish. The workflow publishes the website on GitHub Pages on every push to `main` that changes these files. For pull requests, it only builds the website and checks its links.
 - **Wiki** (`wiki.yml`) publishes the documents after the first wiki page exists.
+- **Coverage.** The `test` job (on the newest Go) and the `databases` job of CI measure the coverage of every module and upload it to Codecov, with the flags `unit` and `integration`. They sign in with the OIDC token of the job, so no secret is needed. `.github/codecov.yml` sets what Codecov ignores; its statuses only inform and do not block merges.
+- **Discussions.** The forms in `.github/DISCUSSION_TEMPLATE/` apply to the default categories Q&A, Ideas and Show and tell. Questions go to Q&A, and bugs go to issues.
 
 ## Go versions
 

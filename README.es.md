@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18578/badge)](https://www.bestpractices.dev/projects/18578) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
+[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18578/badge)](https://www.bestpractices.dev/projects/18578) [![Coverage](https://codecov.io/gh/LautaroTiamat/dovela/graph/badge.svg)](https://codecov.io/gh/LautaroTiamat/dovela) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
 
 *Una dovela es una de las piedras en forma de cuña que forman un arco. Cada piedra sostiene a las demás, y la clave las mantiene en su lugar.*
 
@@ -209,6 +209,8 @@ Todos los módulos se publican juntos, con el mismo número de versión. El mód
 - [Publicación de versiones](docs/es/RELEASING.md): cómo se versionan, etiquetan y publican los módulos.
 
 ## Contribuir y seguridad
+
+Haz tus preguntas y comparte tus ideas en [GitHub Discussions](https://github.com/LautaroTiamat/dovela/discussions), en inglés o en español. Informa los errores como [issues](https://github.com/LautaroTiamat/dovela/issues).
 
 [CONTRIBUTING.md](docs/es/CONTRIBUTING.md) explica cómo compilar y probar el repositorio y qué requiere un cambio. Informa las vulnerabilidades de forma privada, como se describe en la [política de seguridad](.github/SECURITY.md). No las informes en un issue público.
 

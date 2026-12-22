@@ -1,0 +1,25 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Spanish. Check the [documentation](https://lautarotiamat.github.io/dovela/) first: your answer may be there. When someone answers your question, mark the reply as the answer, so the next person finds it.
+        Puedes escribir en inglés o en español. Revisa primero la [documentación](https://lautarotiamat.github.io/dovela/es/): quizás la respuesta ya está ahí. Cuando alguien responda tu pregunta, marca esa respuesta como la respuesta, para que la próxima persona la encuentre.
+        Never paste secrets: API keys, passwords, tokens or connection strings. Security vulnerabilities go through [private reporting](https://github.com/LautaroTiamat/dovela/security/advisories/new). / Nunca pegues secretos. Las vulnerabilidades se reportan en privado.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question / Tu pregunta
+      description: What you are trying to do, and what you tried. / Qué intentas hacer y qué probaste.
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code or configuration / Código o configuración
+      description: The smallest example that shows it, without secrets. / El ejemplo mínimo que lo muestra, sin secretos.
+      render: go
+  - type: input
+    id: version
+    attributes:
+      label: Dovela and Go versions / Versiones de Dovela y de Go
+      placeholder: dovela v1.0.1, go1.27.0

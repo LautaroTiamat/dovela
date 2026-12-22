@@ -1,0 +1,20 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Spanish. Ideas are discussed here first; once one is clear, it becomes an issue. Dovela never breaks applications within a major version ([compatibility](https://github.com/LautaroTiamat/dovela/blob/main/docs/COMPATIBILITY.md)), so ideas that need a breaking change wait for the next major version.
+        Puedes escribir en inglés o en español. Las ideas se conversan primero aquí; cuando una está clara, pasa a ser un issue. Dovela nunca rompe aplicaciones dentro de una versión mayor ([compatibilidad](https://github.com/LautaroTiamat/dovela/blob/main/docs/es/COMPATIBILITY.md)), así que las ideas que necesitan un cambio incompatible esperan a la próxima versión mayor.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem / El problema
+      description: What you want to do and why it is hard today. / Qué quieres hacer y por qué hoy es difícil.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea / Tu idea
+      description: How it could work, from the point of view of an application. / Cómo podría funcionar, desde el punto de vista de una aplicación.
+    validations:
+      required: true

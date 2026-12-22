@@ -146,12 +146,16 @@ Sigue estos pasos una sola vez, para subir el repositorio a GitHub y publicar v1
 
 Un ajuste no tiene API, así que configúralo a mano: en Settings → General → Features, en Wikis, selecciona **Restrict editing to collaborators only**.
 
+Codecov también necesita un paso manual: inicia sesión una vez en [codecov.io](https://about.codecov.io/) con la cuenta de GitHub del repositorio. Hasta entonces, los pasos de subida del CI muestran un error en su registro, pero no hacen fallar los jobs.
+
 Las siguientes funciones no necesitan configuración. Solo necesitan los workflows de `.github/workflows`:
 
 - **Code scanning.** El workflow de CodeQL (`codeql.yml`) y Scorecard (`scorecard.yml`) suben sus resultados a Security → Code scanning. Agrega la insignia de Scorecard al README cuando la primera ejecución haya publicado resultados.
 - **ClusterFuzzLite** (`cflite.yml`) ejecuta pruebas de fuzzing en los pull requests y ejecuta una tanda más larga cada semana. Los fallos aparecen como ejecuciones fallidas, con la entrada que los reproduce adjunta.
 - **Website** (`pages.yml`) construye el sitio web desde `site/`. El sitio incluye los README, `docs/`, la guía de contribución, el registro de cambios y los diagramas de `examples/bookstore`, en inglés y en español. El workflow publica el sitio en GitHub Pages en cada push a `main` que cambie estos archivos. En los pull requests, solo construye el sitio y comprueba sus enlaces.
 - **Wiki** (`wiki.yml`) publica los documentos una vez que existe la primera página de la wiki.
+- **Cobertura.** El job `test` (con el Go más nuevo) y el job `databases` del CI miden la cobertura de cada módulo y la suben a Codecov, con las marcas `unit` e `integration`. Inician sesión con el token OIDC del job, así que no hace falta ningún secreto. `.github/codecov.yml` define lo que Codecov ignora; sus estados solo informan y no bloquean las fusiones.
+- **Discussions.** Los formularios de `.github/DISCUSSION_TEMPLATE/` se aplican a las categorías predeterminadas Q&A, Ideas y Show and tell. Las preguntas van a Q&A y los errores van a los issues.
 
 ## Versiones de Go
 

@@ -17,6 +17,7 @@ env:
 jobs:
   published:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +92,7 @@ jobs:
   artifacts:
     needs: published
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write # the draft release
       id-token: write # Sigstore signing identity
@@ -171,6 +173,7 @@ jobs:
   image:
     needs: published
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write # ghcr.io

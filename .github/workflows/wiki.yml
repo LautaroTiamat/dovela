@@ -30,6 +30,7 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       # The wiki is a git repository of its own, written with this token.
       contents: write

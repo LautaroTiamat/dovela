@@ -1,0 +1,18 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Built something with Dovela? Tell us about it, in English or Spanish. Links to public repositories or articles are welcome.
+        ¿Construiste algo con Dovela? Cuéntanos, en inglés o en español. Los enlaces a repositorios públicos o artículos son bienvenidos.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you built / Qué construiste
+      description: What it does, which Dovela modules it uses, and anything you learned. / Qué hace, qué módulos de Dovela usa y qué aprendiste.
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link (optional) / Enlace (opcional)
+      placeholder: https://github.com/...
