@@ -137,11 +137,14 @@ Sigue estos pasos una sola vez, para subir el repositorio a GitHub y publicar v1
 - **General:** la descripción, la dirección del sitio web y los temas. Los issues, las discusiones y la wiki están activados, y los proyectos están desactivados. Solo se permiten merges con squash, y cada uno toma el título de su pull request. Las ramas se borran después del merge.
 - **Private vulnerability reporting** (Settings → Code security). La [política de seguridad](../../.github/SECURITY.md#español) pide a quienes informan una vulnerabilidad que usen esta función.
 - **Secret scanning** y **push protection** (Settings → Code security).
-- **Dependabot alerts** y **Dependabot security updates** (Settings → Code security). `.github/dependabot.yml` además propone actualizaciones mensuales de las actions y de las dependencias de Go. Excluye los módulos de este repositorio, porque se actualizan juntos al publicar una versión.
-- Un **ruleset** para `main`. Exige pull requests y las comprobaciones de CI: las pruebas en ambas versiones de Go, gosec, la prueba de memoria, las pruebas de bases de datos y CodeQL. También bloquea los force push y el borrado de la rama. Nadie puede saltarse este ruleset.
+- **Dependabot alerts** y **Dependabot security updates** (Settings → Code security). `.github/dependabot.yml` además propone actualizaciones mensuales de las actions, de las dependencias de Go y de las imágenes base de los Dockerfiles. Excluye los módulos de este repositorio, porque se actualizan juntos al publicar una versión.
+- Un **ruleset** para `main`. Exige pull requests fusionados con squash, y las comprobaciones de CI: las pruebas en ambas versiones de Go, gosec, la prueba de memoria, las pruebas de bases de datos y CodeQL. Además, CodeQL no debe informar ninguna alerta nueva de severidad alta o superior. El historial debe ser lineal y cada commit debe estar firmado; GitHub firma los merges con squash que hace. También bloquea los force push y el borrado de la rama. Nadie puede saltarse este ruleset.
 - Dos **rulesets** para las etiquetas `v*`, `contrib/*/v*` y `messaging/v*`. El primero permite crear estas etiquetas solo a los administradores. El segundo bloquea las modificaciones y los borrados, sin excepciones. Así, una etiqueta publicada nunca se mueve, ni siquiera por un administrador.
-- **Workflow permissions** (Settings → Actions → General). Son de solo lectura por defecto. Cada workflow pide, por job, los permisos adicionales que necesita.
+- **Workflow permissions** (Settings → Actions → General). Son de solo lectura por defecto. Cada workflow pide, por job, los permisos adicionales que necesita. Cada action debe estar fijada a un SHA de commit completo.
+- **Immutable releases** (Settings → General → Releases). Una vez publicada una versión, su etiqueta y sus archivos no pueden cambiar.
 - **Pages** (Settings → Pages), con GitHub Actions como origen, para el sitio web.
+
+Un ajuste no tiene API, así que configúralo a mano: en Settings → General → Features, en Wikis, selecciona **Restrict editing to collaborators only**.
 
 Las siguientes funciones no necesitan configuración. Solo necesitan los workflows de `.github/workflows`:
 

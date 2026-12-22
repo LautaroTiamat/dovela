@@ -62,9 +62,13 @@ else
   api -X POST "repos/$repo/pages" --silent -f build_type=workflow
 fi
 
-echo "== Actions: read-only token by default"
+echo "== Actions: read-only token by default, actions pinned to a full commit SHA"
 api -X PUT "repos/$repo/actions/permissions/workflow" --silent \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
+api -X PUT "repos/$repo/actions/permissions" --silent \
+  -F enabled=true -f allowed_actions=all -F sha_pinning_required=true
+echo "== immutable releases: a published release keeps its tag and assets"
+api -X PUT "repos/$repo/immutable-releases" --silent
 
 # ruleset creates or replaces the ruleset with this name.
 ruleset() {
@@ -77,9 +81,10 @@ ruleset() {
   fi
 }
 
-echo "== ruleset: main (pull requests, CI checks, no force pushes or deletion)"
+echo "== ruleset: main (squashed pull requests, CI checks, signed and linear history)"
 # The checks are the jobs of ci.yml and codeql.yml that run on every pull
-# request. Keep this list in step with them.
+# request. Keep this list in step with them. Squash merges made by GitHub are
+# signed by GitHub, so required_signatures holds without any local key.
 ruleset main '{
   "name": "main",
   "target": "branch",
@@ -88,12 +93,15 @@ ruleset main '{
   "rules": [
     { "type": "deletion" },
     { "type": "non_fast_forward" },
+    { "type": "required_linear_history" },
+    { "type": "required_signatures" },
     { "type": "pull_request", "parameters": {
         "required_approving_review_count": 0,
         "dismiss_stale_reviews_on_push": true,
         "require_code_owner_review": false,
         "require_last_push_approval": false,
-        "required_review_thread_resolution": true
+        "required_review_thread_resolution": true,
+        "allowed_merge_methods": ["squash"]
     } },
     { "type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": true,
@@ -104,6 +112,11 @@ ruleset main '{
           { "context": "memory" },
           { "context": "databases" },
           { "context": "analyze" }
+        ]
+    } },
+    { "type": "code_scanning", "parameters": {
+        "code_scanning_tools": [
+          { "tool": "CodeQL", "alerts_threshold": "errors", "security_alerts_threshold": "high_or_higher" }
         ]
     } }
   ]
@@ -132,4 +145,4 @@ ruleset release-tags-immutable "{
   \"rules\": [ { \"type\": \"update\" }, { \"type\": \"deletion\" } ]
 }"
 
-echo "done. Still to do by hand (no API): create the first page of the wiki, so that .github/workflows/wiki.yml can publish it; see docs/RELEASING.md."
+echo "done. Still to do by hand (no API): create the first page of the wiki, so that .github/workflows/wiki.yml can publish it, and restrict wiki editing to collaborators (Settings → General → Features → Wikis); see docs/RELEASING.md."

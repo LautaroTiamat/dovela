@@ -137,11 +137,14 @@ Follow these steps once, to put the repository on GitHub and publish v1.0.0:
 - **General:** the description, the website address and the topics. Issues, discussions and the wiki are enabled, and projects are disabled. Only squash merges are allowed, and each one takes the title of its pull request. Branches are deleted after a merge.
 - **Private vulnerability reporting** (Settings → Code security). The [security policy](../.github/SECURITY.md) asks reporters to use it.
 - **Secret scanning** and **push protection** (Settings → Code security).
-- **Dependabot alerts** and **Dependabot security updates** (Settings → Code security). `.github/dependabot.yml` also proposes monthly updates of the actions and of the Go dependencies. It excludes the modules of this repository, because they are updated together at release time.
-- A **ruleset** for `main`. It requires pull requests and the CI checks: the tests on both Go versions, gosec, the memory test, the database tests and CodeQL. It also blocks force pushes and deletion. No one can bypass this ruleset.
+- **Dependabot alerts** and **Dependabot security updates** (Settings → Code security). `.github/dependabot.yml` also proposes monthly updates of the actions, of the Go dependencies and of the base images of the Dockerfiles. It excludes the modules of this repository, because they are updated together at release time.
+- A **ruleset** for `main`. It requires pull requests merged with squash, and the CI checks: the tests on both Go versions, gosec, the memory test, the database tests and CodeQL. CodeQL must also report no new alert of high severity or above. The history must be linear and every commit signed; GitHub signs the squash merges it makes. It also blocks force pushes and deletion. No one can bypass this ruleset.
 - Two **rulesets** for the tags `v*`, `contrib/*/v*` and `messaging/v*`. The first one allows only administrators to create these tags. The second one blocks updates and deletions, with no bypass. As a result, a published tag never moves, even for an administrator.
-- **Workflow permissions** (Settings → Actions → General). They are read-only by default. Each workflow requests, per job, the additional permissions that it needs.
+- **Workflow permissions** (Settings → Actions → General). They are read-only by default. Each workflow requests, per job, the additional permissions that it needs. Every action must be pinned to a full commit SHA.
+- **Immutable releases** (Settings → General → Releases). Once a release is published, its tag and assets cannot change.
 - **Pages** (Settings → Pages), with GitHub Actions as its source, for the website.
+
+One setting has no API, so set it by hand: in Settings → General → Features, under Wikis, select **Restrict editing to collaborators only**.
 
 The following features need no setting. They only need the workflows in `.github/workflows`:
 
