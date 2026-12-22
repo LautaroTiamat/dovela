@@ -88,11 +88,18 @@ gh attestation verify dovela_v1.0.0_linux_amd64.tar.gz --repo LautaroTiamat/dove
   --predicate-type https://cyclonedx.org/bom
 ```
 
+At the same time, the `image` job builds `cmd/dovela/Dockerfile` for linux/amd64 and linux/arm64 and pushes it to `ghcr.io/lautarotiamat/dovela`, tagged with the version without the leading `v` (`1.0.0`) and `latest`. It signs the build provenance of the image, which is stored in the registry next to it. Users verify the image with:
+
+```sh
+gh attestation verify oci://ghcr.io/lautarotiamat/dovela:1.0.0 --repo LautaroTiamat/dovela
+```
+
 Go modules do not need an additional signature. The `go` command checks every download against the checksum database (sum.golang.org), so a published version cannot change.
 
 ## After tagging
 
 - Review the draft release that the workflow created, including its assets and notes, and publish it.
+- The first time an image is pushed, GitHub may create the package as private. If so, make it public once: on the package page (the repository's **Packages**), open **Package settings → Change visibility**.
 - pkg.go.dev lists the new version after someone downloads it. The release check has already done this.
 
 ## When a release is broken

@@ -96,9 +96,9 @@ for gomod in $(find . -name go.mod -not -path '*/testdata/*' | sort); do
 	done
 
 	if [ ${#targets[@]} -gt 0 ]; then
-		# The fuzzing replacement of package testing; the module's go.mod and
-		# go.sum change inside this container only.
-		go get github.com/AdamKorcz/go-118-fuzz-build/testing
+		# The fuzzing replacement of package testing, at a fixed version; the
+		# module's go.mod and go.sum change inside this container only.
+		go get github.com/AdamKorcz/go-118-fuzz-build/testing@v0.0.0-20250520111509-a70c2aa677fa
 		for t in "${targets[@]}"; do
 			read -r file fn name <<<"$t"
 			if [[ $skip == *" $name "* ]]; then

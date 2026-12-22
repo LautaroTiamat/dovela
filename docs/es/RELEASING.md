@@ -88,11 +88,18 @@ gh attestation verify dovela_v1.0.0_linux_amd64.tar.gz --repo LautaroTiamat/dove
   --predicate-type https://cyclonedx.org/bom
 ```
 
+Al mismo tiempo, el job `image` construye `cmd/dovela/Dockerfile` para linux/amd64 y linux/arm64 y lo publica en `ghcr.io/lautarotiamat/dovela`, con la versión sin la `v` inicial (`1.0.0`) y `latest` como etiquetas. Firma la procedencia de la compilación de la imagen, que se guarda en el registro junto a ella. Los usuarios verifican la imagen con:
+
+```sh
+gh attestation verify oci://ghcr.io/lautarotiamat/dovela:1.0.0 --repo LautaroTiamat/dovela
+```
+
 Los módulos de Go no necesitan una firma adicional. El comando `go` comprueba cada descarga contra la base de datos de sumas de verificación (sum.golang.org), así que una versión publicada no puede cambiar.
 
 ## Después de etiquetar
 
 - Revisa el borrador de la versión que creó el workflow, incluidos sus archivos y sus notas, y publícalo.
+- La primera vez que se publica una imagen, GitHub puede crear el paquete como privado. En ese caso, hazlo público una sola vez: en la página del paquete (**Packages** del repositorio), abre **Package settings → Change visibility**.
 - pkg.go.dev muestra la versión nueva después de que alguien la descarga. La comprobación de la versión ya lo hizo.
 
 ## Cuando una versión está rota
