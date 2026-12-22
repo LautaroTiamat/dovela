@@ -1,0 +1,41 @@
+# The coverage of CI (workflows/ci.yml). Two reports, merged by Codecov:
+#   unit         the tests of every module, without servers (job test)
+#   integration  the tests against real databases and brokers (job databases)
+# The statuses only inform: the required checks of main stay those of CI.
+
+codecov:
+  require_ci_to_pass: false
+
+coverage:
+  precision: 1
+  round: down
+  range: "70...95"
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# The cover profiles name each file by its import path.
+fixes:
+  - "github.com/LautaroTiamat/dovela/::"
+
+# Code that is not part of the published modules, or that only serves the tests.
+ignore:
+  - "examples/**"
+  - "site/**"
+  - "scripts/**"
+  - "internal/testmod/**"
+  - "**/testdata/**"
+
+flags:
+  unit:
+    carryforward: false
+  integration:
+    carryforward: false
+
+comment:
+  layout: "condensed_header, diff, flags"
+  require_changes: true

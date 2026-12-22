@@ -2,7 +2,7 @@
 
 **English** · [Español](README.es.md)
 
-[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18578/badge)](https://www.bestpractices.dev/projects/18578) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
+[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18578/badge)](https://www.bestpractices.dev/projects/18578) [![Coverage](https://codecov.io/gh/LautaroTiamat/dovela/graph/badge.svg)](https://codecov.io/gh/LautaroTiamat/dovela) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
 
 *A dovela (voussoir) is one of the wedge-shaped stones of an arch. Each stone supports the others, and the keystone holds them in place.*
 
@@ -209,6 +209,8 @@ All modules are released together, under the same version number. The framework 
 - [Releasing](docs/RELEASING.md): how the modules are versioned, tagged and published.
 
 ## Contributing and security
+
+Ask questions and share ideas in [GitHub Discussions](https://github.com/LautaroTiamat/dovela/discussions), in English or Spanish. Report bugs as [issues](https://github.com/LautaroTiamat/dovela/issues).
 
 [CONTRIBUTING.md](.github/CONTRIBUTING.md) explains how to build and test the repository and what a change requires. Report vulnerabilities privately, as described in the [security policy](.github/SECURITY.md). Do not report them in a public issue.
 
