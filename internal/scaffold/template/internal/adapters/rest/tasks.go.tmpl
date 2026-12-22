@@ -1,0 +1,212 @@
+// Package rest is the inbound HTTP adapter: handlers and DTOs only. From them
+// Dovela generates the routing, the input reading and validation, the error
+// replies (application/problem+json), OpenAPI and the docs at /_dovela.
+//
+// Conventions (`dovela check` verifies them):
+//   - A handler is a method with a doc comment and //dovela:route. The first
+//     sentence of the comment is the endpoint summary; the rest, its description.
+//   - The input is a struct whose fields carry a source tag: path, query,
+//     header or body. Shape rules go in the validate tag.
+//   - The comments of DTO fields are their docs; the example tag is the sample
+//     value of the docs and the try-it console.
+//   - DTOs are not domain entities: the functions below convert them. A DTO is
+//     the public contract, so change it with care.
+package rest
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/LautaroTiamat/dovela"
+	"github.com/LautaroTiamat/dovela/etag"
+	"github.com/LautaroTiamat/dovela/page"
+
+	"{{.Module}}/internal/domain"
+	"{{.Module}}/internal/ports"
+)
+
+// TaskHandler serves /api/v1/tasks.
+type TaskHandler struct{ svc ports.TaskService }
+
+// NewTaskHandler creates the handler. It depends on the port, not on the service.
+func NewTaskHandler(svc ports.TaskService) *TaskHandler { return &TaskHandler{svc: svc} }
+
+// TaskRequest is the body that creates or replaces a task.
+type TaskRequest struct {
+	// What to do.
+	Title string `json:"title" validate:"required,max=200" example:"Write the release notes"`
+	// Whether it is done.
+	Done bool `json:"done" example:"false"`
+}
+
+// TaskResponse is a task.
+type TaskResponse struct {
+	// Identifier.
+	ID int64 `json:"id" example:"1"`
+	// What to do.
+	Title string `json:"title" example:"Write the release notes"`
+	// Whether it is done.
+	Done bool `json:"done" example:"false"`
+	// Version of the task: send it back in If-Match to change it.
+	ETag string `json:"etag" example:"\"0000000000000001\""`
+	// When it was created (UTC).
+	CreatedAt time.Time `json:"created_at"`
+	// When it last changed (UTC).
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TaskPage is a page of tasks.
+type TaskPage struct {
+	// Tasks of the page, newest first.
+	Items []TaskResponse `json:"items"`
+	// Page number, from 1.
+	Page int `json:"page" example:"1"`
+	// Page size.
+	Size int `json:"size" example:"20"`
+	// Tasks that match, in all pages.
+	Total int64 `json:"total" example:"42"`
+	// Number of pages.
+	Pages int `json:"pages" example:"3"`
+}
+
+func toResponse(t domain.Task) TaskResponse {
+	return TaskResponse{
+		ID: t.ID, Title: t.Title, Done: t.Done, ETag: etag.Version(t.Version),
+		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+	}
+}
+
+// withETag returns a reply of t with its version in the ETag header.
+func withETag(t domain.Task, h http.Header) dovela.Response[TaskResponse] {
+	if h == nil {
+		h = http.Header{}
+	}
+	h.Set("ETag", etag.Version(t.Version))
+	return dovela.Response[TaskResponse]{Header: h, Body: toResponse(t)}
+}
+
+// expected reads If-Match: empty or "*" sets no condition, a list of ETags
+// admits only those versions.
+func expected(ifMatch string) domain.Expected {
+	v, _ := etag.Versions[domain.Version](ifMatch)
+	return v
+}
+
+// ListTasksInput filters and pages the list.
+type ListTasksInput struct {
+	// Page number, from 1.
+	Page int `query:"page" default:"1" validate:"min=1"`
+	// Tasks per page (at most 100).
+	Size int `query:"size" default:"20" validate:"min=1,max=100"`
+	// Only the done (true) or pending (false) tasks.
+	Done *bool `query:"done"`
+}
+
+// List returns a page of tasks.
+//
+// Tasks come newest first. Filter them by state with done.
+//
+//dovela:route GET /api/v1/tasks
+func (h *TaskHandler) List(ctx context.Context, in ListTasksInput) (TaskPage, error) {
+	res, err := h.svc.List(ctx, domain.Filter{Done: in.Done, Page: page.Request{Number: in.Page, Size: in.Size}})
+	if err != nil {
+		return TaskPage{}, err
+	}
+	items := make([]TaskResponse, len(res.Items))
+	for i, t := range res.Items {
+		items[i] = toResponse(t)
+	}
+	return TaskPage{Items: items, Page: res.Page.Number, Size: res.Page.Size, Total: res.Total, Pages: res.Pages()}, nil
+}
+
+// TaskIDInput names a task.
+type TaskIDInput struct {
+	// Task ID.
+	ID int64 `path:"id" validate:"min=1" example:"1"`
+}
+
+// Get returns a task.
+//
+// The ETag header carries its version. With If-None-Match and the current
+// version it replies 304, without a body.
+//
+//dovela:route GET /api/v1/tasks/{id}
+//dovela:header ETag Version of the task: send it in If-Match to change it, or in If-None-Match to skip downloading it again.
+func (h *TaskHandler) Get(ctx context.Context, in TaskIDInput) (dovela.Response[TaskResponse], error) {
+	t, err := h.svc.Get(ctx, in.ID)
+	if err != nil {
+		return dovela.Response[TaskResponse]{}, err
+	}
+	return withETag(t, nil), nil
+}
+
+// CreateTaskInput is the input of Create.
+type CreateTaskInput struct {
+	Body TaskRequest `body:""`
+}
+
+// Create adds a task.
+//
+// The title is trimmed. The reply carries the URL of the task in Location and
+// its version in ETag.
+//
+//dovela:route POST /api/v1/tasks
+//dovela:status 201
+//dovela:header Location URL of the new task.
+//dovela:header ETag Version of the task: send it in If-Match to change it, or in If-None-Match to skip downloading it again.
+func (h *TaskHandler) Create(ctx context.Context, in CreateTaskInput) (dovela.Response[TaskResponse], error) {
+	t, err := h.svc.Create(ctx, domain.TaskData{Title: in.Body.Title, Done: in.Body.Done})
+	if err != nil {
+		return dovela.Response[TaskResponse]{}, err
+	}
+	res := withETag(t, http.Header{"Location": {"/api/v1/tasks/" + strconv.FormatInt(t.ID, 10)}})
+	res.Status = http.StatusCreated
+	return res, nil
+}
+
+// UpdateTaskInput is the input of Update.
+type UpdateTaskInput struct {
+	// Task ID.
+	ID   int64       `path:"id" validate:"min=1" example:"1"`
+	Body TaskRequest `body:""`
+	// ETag the client read. If the task changed since then, the reply is 412
+	// and nothing changes. Without it, the last write wins.
+	IfMatch string `header:"If-Match" validate:"max=1000"`
+}
+
+// Update replaces a task.
+//
+// PUT semantics: send the whole task. With If-Match (the ETag read) it applies
+// only if nobody changed the task since; otherwise 412 task_changed. The reply
+// carries the new ETag.
+//
+//dovela:route PUT /api/v1/tasks/{id}
+//dovela:header ETag Version of the task: send it in If-Match to change it, or in If-None-Match to skip downloading it again.
+func (h *TaskHandler) Update(ctx context.Context, in UpdateTaskInput) (dovela.Response[TaskResponse], error) {
+	t, err := h.svc.Update(ctx, in.ID, domain.TaskData{Title: in.Body.Title, Done: in.Body.Done}, expected(in.IfMatch))
+	if err != nil {
+		return dovela.Response[TaskResponse]{}, err
+	}
+	return withETag(t, nil), nil
+}
+
+// DeleteTaskInput is the input of Delete.
+type DeleteTaskInput struct {
+	// Task ID.
+	ID int64 `path:"id" validate:"min=1" example:"1"`
+	// ETag the client read. If the task changed since then, the reply is 412
+	// and nothing is deleted. Without it, the task is deleted anyway.
+	IfMatch string `header:"If-Match" validate:"max=1000"`
+}
+
+// Delete removes a task.
+//
+// With If-Match (the ETag read) it applies only if nobody changed the task
+// since; otherwise 412 task_changed.
+//
+//dovela:route DELETE /api/v1/tasks/{id}
+func (h *TaskHandler) Delete(ctx context.Context, in DeleteTaskInput) error {
+	return h.svc.Delete(ctx, in.ID, expected(in.IfMatch))
+}

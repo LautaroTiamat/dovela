@@ -1,0 +1,2640 @@
+{
+  "schema": 1,
+  "generator": "dovela 1.0.0",
+  "app": {
+    "name": "Bookstore",
+    "version": "1.0.0",
+    "description": "A small catalog of books with stock and sales, built with Dovela.",
+    "module": "github.com/LautaroTiamat/dovela/examples/bookstore"
+  },
+  "security": {
+    "api_key_header": "X-API-Key"
+  },
+  "endpoints": [
+    {
+      "id": "books.create",
+      "method": "POST",
+      "path": "/api/v1/books",
+      "summary": "Adds a book to the catalog.",
+      "description": "The ISBN must be unique. The response carries a Location header with the URL of the new book.",
+      "tag": "Books",
+      "security": "apikey",
+      "handler": "BookHandler.CreateBook",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:75",
+      "status": 201,
+      "body": {
+        "name": "NewBookRequest",
+        "go_type": "rest.NewBookRequest"
+      },
+      "output": {
+        "name": "Book",
+        "go_type": "rest.Book"
+      },
+      "use_cases": [
+        "Catalog.AddBook"
+      ],
+      "errors": [
+        "duplicate_isbn",
+        "invalid_price"
+      ],
+      "responses": [
+        {
+          "status": 201,
+          "description": "Created.",
+          "body": {
+            "name": "Book",
+            "go_type": "rest.Book"
+          }
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "body_timeout",
+            "invalid_input",
+            "invalid_json",
+            "unsupported_media_type"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 409,
+          "description": "A book with this ISBN already exists.",
+          "codes": [
+            "duplicate_isbn"
+          ],
+          "problem": true
+        },
+        {
+          "status": 413,
+          "description": "The request body is too large.",
+          "codes": [
+            "body_too_large"
+          ],
+          "problem": true
+        },
+        {
+          "status": 422,
+          "description": "The price must be greater than zero.",
+          "codes": [
+            "invalid_price"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.CreateBook",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "source": "internal/adapters/rest/books.go:75"
+        },
+        {
+          "kind": "use_case",
+          "text": "Adds a book to the catalog.",
+          "target": "Catalog.AddBook",
+          "layer": "application",
+          "impl": "*app.CatalogService.AddBook",
+          "source": "internal/adapters/rest/books.go:76"
+        },
+        {
+          "kind": "call",
+          "text": "Reports whether a book already uses the ISBN.",
+          "target": "BookRepository.ISBNExists",
+          "layer": "outbound",
+          "impl": "*store.BookStore.ISBNExists",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:27"
+        },
+        {
+          "kind": "guard",
+          "text": "Check: exists",
+          "condition": "exists",
+          "error": "duplicate_isbn",
+          "depth": 1,
+          "source": "internal/app/catalog.go:31"
+        },
+        {
+          "kind": "domain",
+          "text": "Creates a book after checking the business rules.",
+          "target": "domain.NewBook",
+          "layer": "domain",
+          "errors": [
+            "invalid_price"
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:34"
+        },
+        {
+          "kind": "call",
+          "text": "Inserts a new book and sets its ID.",
+          "target": "BookRepository.Save",
+          "layer": "outbound",
+          "impl": "*store.BookStore.Save",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:38"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 201 Created",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.get",
+      "method": "GET",
+      "path": "/api/v1/books/{id}",
+      "summary": "Returns one book.",
+      "tag": "Books",
+      "security": "none",
+      "handler": "BookHandler.GetBook",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:99",
+      "status": 200,
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "field": "ID",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "example": 42,
+            "go_type": "int64"
+          },
+          "required": true,
+          "description": "ID of the book."
+        }
+      ],
+      "output": {
+        "name": "Book",
+        "go_type": "rest.Book"
+      },
+      "use_cases": [
+        "Catalog.Book"
+      ],
+      "errors": [
+        "book_not_found"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: returns one book.",
+          "body": {
+            "name": "Book",
+            "go_type": "rest.Book"
+          }
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The book does not exist.",
+          "codes": [
+            "book_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.GetBook",
+          "layer": "inbound",
+          "errors": [
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:99"
+        },
+        {
+          "kind": "use_case",
+          "text": "Returns one book.",
+          "target": "Catalog.Book",
+          "layer": "application",
+          "impl": "*app.CatalogService.Book",
+          "source": "internal/adapters/rest/books.go:100"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:46"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.list",
+      "method": "GET",
+      "path": "/api/v1/books",
+      "summary": "Returns a page of the catalog.",
+      "tag": "Books",
+      "security": "none",
+      "handler": "BookHandler.ListBooks",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:133",
+      "status": 200,
+      "params": [
+        {
+          "name": "page",
+          "in": "query",
+          "field": "Page",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "default": 1,
+            "go_type": "int"
+          },
+          "description": "Page number, starting at 1."
+        },
+        {
+          "name": "size",
+          "in": "query",
+          "field": "Size",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20,
+            "go_type": "int"
+          },
+          "description": "Size is the number of books per page."
+        },
+        {
+          "name": "author",
+          "in": "query",
+          "field": "Author",
+          "schema": {
+            "type": "string",
+            "max_length": 120,
+            "go_type": "string"
+          },
+          "description": "Author keeps only the books of this author."
+        }
+      ],
+      "output": {
+        "name": "BookPage",
+        "go_type": "rest.BookPage"
+      },
+      "use_cases": [
+        "Catalog.Books"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: returns a page of the catalog.",
+          "body": {
+            "name": "BookPage",
+            "go_type": "rest.BookPage"
+          }
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.ListBooks",
+          "layer": "inbound",
+          "errors": [
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:133"
+        },
+        {
+          "kind": "use_case",
+          "text": "Returns a page of books and the total that match the filter.",
+          "target": "Catalog.Books",
+          "layer": "application",
+          "impl": "*app.CatalogService.Books",
+          "source": "internal/adapters/rest/books.go:136"
+        },
+        {
+          "kind": "call",
+          "text": "Returns a page of books and the total that match the filter.",
+          "target": "BookRepository.List",
+          "layer": "outbound",
+          "impl": "*store.BookStore.List",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:51"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.sell",
+      "method": "POST",
+      "path": "/api/v1/books/{id}/sales",
+      "summary": "Sells copies of a book.",
+      "description": "Stock and the sale record change atomically: either both are stored or neither is.",
+      "tag": "Books",
+      "security": "apikey",
+      "handler": "BookHandler.SellBook",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:166",
+      "status": 200,
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "field": "ID",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "example": 42,
+            "go_type": "int64"
+          },
+          "required": true,
+          "description": "ID of the book."
+        }
+      ],
+      "body": {
+        "name": "SaleRequest",
+        "go_type": "rest.SaleRequest"
+      },
+      "output": {
+        "name": "Book",
+        "go_type": "rest.Book"
+      },
+      "use_cases": [
+        "Catalog.SellBook"
+      ],
+      "errors": [
+        "book_not_found",
+        "out_of_stock"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: sells copies of a book.",
+          "body": {
+            "name": "Book",
+            "go_type": "rest.Book"
+          }
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "body_timeout",
+            "invalid_input",
+            "invalid_json",
+            "unsupported_media_type"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The book does not exist.",
+          "codes": [
+            "book_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 409,
+          "description": "There are not enough copies in stock.",
+          "codes": [
+            "out_of_stock"
+          ],
+          "problem": true
+        },
+        {
+          "status": 413,
+          "description": "The request body is too large.",
+          "codes": [
+            "body_too_large"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.SellBook",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "source": "internal/adapters/rest/books.go:166"
+        },
+        {
+          "kind": "use_case",
+          "text": "Sells copies of a book and records the sale.",
+          "target": "Catalog.SellBook",
+          "layer": "application",
+          "impl": "*app.CatalogService.SellBook",
+          "source": "internal/adapters/rest/books.go:167"
+        },
+        {
+          "kind": "tx_begin",
+          "text": "Begin unit of work",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "impl": "*store.UnitOfWork.WithinTx",
+          "depth": 1,
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:58"
+        },
+        {
+          "kind": "domain",
+          "text": "Takes quantity copies out of stock.",
+          "target": "Book.Sell",
+          "layer": "domain",
+          "errors": [
+            "out_of_stock"
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:62"
+        },
+        {
+          "kind": "call",
+          "text": "Persists the stock of a book.",
+          "target": "BookRepository.UpdateStock",
+          "layer": "outbound",
+          "impl": "*store.BookStore.UpdateStock",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "UPDATE"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:65"
+        },
+        {
+          "kind": "call",
+          "text": "Stores a sale of quantity copies.",
+          "target": "BookRepository.RecordSale",
+          "layer": "outbound",
+          "impl": "*store.BookStore.RecordSale",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:68"
+        },
+        {
+          "kind": "tx_commit",
+          "text": "Commit (roll back on error)",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "depth": 1,
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "After the commit: whoever hears of the change finds it stored.",
+          "target": "StockFeed.Publish",
+          "layer": "outbound",
+          "impl": "*feed.StockFeed.Publish",
+          "depth": 1,
+          "source": "internal/app/catalog.go:79"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.watch_stock",
+      "method": "GET",
+      "path": "/api/v1/books/stock/events",
+      "summary": "Sends the stock of the books as it changes.",
+      "description": "Each event is called \"stock\". An event \"dovela.reset\" means that some were missed: load the catalog again.",
+      "tag": "Books",
+      "security": "none",
+      "handler": "BookHandler.WatchStock",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:196",
+      "status": 200,
+      "params": [
+        {
+          "name": "Last-Event-ID",
+          "in": "header",
+          "field": "LastEventID",
+          "schema": {
+            "type": "string",
+            "max_length": 100,
+            "go_type": "string"
+          },
+          "description": "LastEventID is the last event received."
+        }
+      ],
+      "output": {
+        "name": "StockChange",
+        "go_type": "rest.StockChange"
+      },
+      "stream": true,
+      "use_cases": [
+        "Catalog.WatchStock"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: sends the stock of the books as it changes.",
+          "body": {
+            "name": "StockChange",
+            "go_type": "rest.StockChange"
+          }
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too Many Requests: the code tells which problem occurred.",
+          "codes": [
+            "rate_limited",
+            "too_many_streams"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "overloaded",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.WatchStock",
+          "layer": "inbound",
+          "errors": [
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:196"
+        },
+        {
+          "kind": "use_case",
+          "text": "Follows the changes of stock, from the one after the given event if there is one.",
+          "target": "Catalog.WatchStock",
+          "layer": "application",
+          "impl": "*app.CatalogService.WatchStock",
+          "source": "internal/adapters/rest/books.go:197"
+        },
+        {
+          "kind": "call",
+          "text": "Follows the changes, from the one after the given event if there is one.",
+          "target": "StockFeed.Watch",
+          "layer": "outbound",
+          "impl": "*feed.StockFeed.Watch",
+          "depth": 1,
+          "source": "internal/app/catalog.go:87"
+        },
+        {
+          "kind": "return",
+          "text": "Send the events as they come",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.till",
+      "method": "GET",
+      "path": "/api/v1/books/till",
+      "summary": "Sells books from a till that stays connected.",
+      "description": "Each message is a sale. Meanwhile the till receives the same events as WatchStock, about the sales of everyone.",
+      "tag": "Books",
+      "security": "apikey",
+      "handler": "BookHandler.Till",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:224",
+      "status": 101,
+      "params": [
+        {
+          "name": "after",
+          "in": "query",
+          "field": "After",
+          "schema": {
+            "type": "string",
+            "max_length": 100,
+            "go_type": "string"
+          },
+          "description": "After is the ID of the last event received, when connecting again."
+        }
+      ],
+      "output": {
+        "name": "StockChange",
+        "go_type": "rest.StockChange"
+      },
+      "stream": true,
+      "message": {
+        "name": "Sale",
+        "go_type": "rest.Sale"
+      },
+      "use_cases": [
+        "Catalog.WatchStock",
+        "Catalog.SellBook"
+      ],
+      "errors": [
+        "book_not_found",
+        "out_of_stock"
+      ],
+      "responses": [
+        {
+          "status": 101,
+          "description": "The WebSocket is open.",
+          "body": {
+            "name": "StockChange",
+            "go_type": "rest.StockChange"
+          }
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 403,
+          "description": "This origin may not call the API from a browser.",
+          "codes": [
+            "cors_origin_not_allowed"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The book does not exist.",
+          "codes": [
+            "book_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 409,
+          "description": "There are not enough copies in stock.",
+          "codes": [
+            "out_of_stock"
+          ],
+          "problem": true
+        },
+        {
+          "status": 426,
+          "description": "This endpoint is a WebSocket: connect to it with a WebSocket client.",
+          "codes": [
+            "upgrade_required"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too Many Requests: the code tells which problem occurred.",
+          "codes": [
+            "rate_limited",
+            "too_many_streams"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "overloaded",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.Till",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:224"
+        },
+        {
+          "kind": "use_case",
+          "text": "Follows the changes of stock, from the one after the given event if there is one.",
+          "target": "Catalog.WatchStock",
+          "layer": "application",
+          "impl": "*app.CatalogService.WatchStock",
+          "source": "internal/adapters/rest/books.go:226"
+        },
+        {
+          "kind": "call",
+          "text": "Follows the changes, from the one after the given event if there is one.",
+          "target": "StockFeed.Watch",
+          "layer": "outbound",
+          "impl": "*feed.StockFeed.Watch",
+          "depth": 1,
+          "source": "internal/app/catalog.go:87"
+        },
+        {
+          "kind": "use_case",
+          "text": "Sells copies of a book and records the sale.",
+          "target": "Catalog.SellBook",
+          "layer": "application",
+          "condition": "for each message",
+          "impl": "*app.CatalogService.SellBook",
+          "source": "internal/adapters/rest/books.go:228"
+        },
+        {
+          "kind": "tx_begin",
+          "text": "Begin unit of work",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "condition": "for each message",
+          "impl": "*store.UnitOfWork.WithinTx",
+          "depth": 1,
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "condition": "for each message",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:58"
+        },
+        {
+          "kind": "domain",
+          "text": "Takes quantity copies out of stock.",
+          "target": "Book.Sell",
+          "layer": "domain",
+          "condition": "for each message",
+          "errors": [
+            "out_of_stock"
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:62"
+        },
+        {
+          "kind": "call",
+          "text": "Persists the stock of a book.",
+          "target": "BookRepository.UpdateStock",
+          "layer": "outbound",
+          "condition": "for each message",
+          "impl": "*store.BookStore.UpdateStock",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "UPDATE"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:65"
+        },
+        {
+          "kind": "call",
+          "text": "Stores a sale of quantity copies.",
+          "target": "BookRepository.RecordSale",
+          "layer": "outbound",
+          "condition": "for each message",
+          "impl": "*store.BookStore.RecordSale",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:68"
+        },
+        {
+          "kind": "tx_commit",
+          "text": "Commit (roll back on error)",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "condition": "for each message",
+          "depth": 1,
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "After the commit: whoever hears of the change finds it stored.",
+          "target": "StockFeed.Publish",
+          "layer": "outbound",
+          "condition": "for each message",
+          "impl": "*feed.StockFeed.Publish",
+          "depth": 1,
+          "source": "internal/app/catalog.go:79"
+        },
+        {
+          "kind": "return",
+          "text": "Receive messages and send events until one of the two ends",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
+      "id": "books.delete",
+      "method": "DELETE",
+      "path": "/api/v1/books/{id}",
+      "summary": "Removes a book that was never sold.",
+      "tag": "Books",
+      "security": "apikey",
+      "handler": "BookHandler.DeleteBook",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:237",
+      "status": 204,
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "field": "ID",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "example": 42,
+            "go_type": "int64"
+          },
+          "required": true,
+          "description": "ID of the book."
+        }
+      ],
+      "use_cases": [
+        "Catalog.RemoveBook"
+      ],
+      "errors": [
+        "book_has_sales",
+        "book_not_found"
+      ],
+      "responses": [
+        {
+          "status": 204,
+          "description": "Done; no content."
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The book does not exist.",
+          "codes": [
+            "book_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 409,
+          "description": "A book with recorded sales cannot be deleted.",
+          "codes": [
+            "book_has_sales"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.DeleteBook",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:237"
+        },
+        {
+          "kind": "use_case",
+          "text": "Deletes a book that was never sold.",
+          "target": "Catalog.RemoveBook",
+          "layer": "application",
+          "impl": "*app.CatalogService.RemoveBook",
+          "source": "internal/adapters/rest/books.go:238"
+        },
+        {
+          "kind": "tx_begin",
+          "text": "Begin unit of work",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "impl": "*store.UnitOfWork.WithinTx",
+          "depth": 1,
+          "source": "internal/app/catalog.go:92"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:93"
+        },
+        {
+          "kind": "call",
+          "text": "Returns how many sales a book has.",
+          "target": "BookRepository.CountSales",
+          "layer": "outbound",
+          "impl": "*store.BookStore.CountSales",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:96"
+        },
+        {
+          "kind": "guard",
+          "text": "Check: sales \u003e 0",
+          "condition": "sales \u003e 0",
+          "error": "book_has_sales",
+          "depth": 2,
+          "source": "internal/app/catalog.go:100"
+        },
+        {
+          "kind": "call",
+          "text": "Removes a book.",
+          "target": "BookRepository.Delete",
+          "layer": "outbound",
+          "impl": "*store.BookStore.Delete",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "DELETE"
+              ]
+            }
+          ],
+          "depth": 2,
+          "source": "internal/app/catalog.go:103"
+        },
+        {
+          "kind": "tx_commit",
+          "text": "Commit (roll back on error)",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "depth": 1,
+          "source": "internal/app/catalog.go:92"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 204 No Content",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    }
+  ],
+  "use_cases": [
+    {
+      "id": "Catalog.AddBook",
+      "port": "ports.Catalog",
+      "method": "AddBook",
+      "summary": "Adds a book to the catalog.",
+      "impl": "*app.CatalogService.AddBook",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:26",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Reports whether a book already uses the ISBN.",
+          "target": "BookRepository.ISBNExists",
+          "layer": "outbound",
+          "impl": "*store.BookStore.ISBNExists",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "source": "internal/app/catalog.go:27"
+        },
+        {
+          "kind": "guard",
+          "text": "Check: exists",
+          "condition": "exists",
+          "error": "duplicate_isbn",
+          "source": "internal/app/catalog.go:31"
+        },
+        {
+          "kind": "domain",
+          "text": "Creates a book after checking the business rules.",
+          "target": "domain.NewBook",
+          "layer": "domain",
+          "errors": [
+            "invalid_price"
+          ],
+          "source": "internal/app/catalog.go:34"
+        },
+        {
+          "kind": "call",
+          "text": "Inserts a new book and sets its ID.",
+          "target": "BookRepository.Save",
+          "layer": "outbound",
+          "impl": "*store.BookStore.Save",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ],
+          "source": "internal/app/catalog.go:38"
+        }
+      ],
+      "errors": [
+        "duplicate_isbn",
+        "invalid_price"
+      ]
+    },
+    {
+      "id": "Catalog.Book",
+      "port": "ports.Catalog",
+      "method": "Book",
+      "summary": "Returns one book.",
+      "impl": "*app.CatalogService.Book",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:45",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "source": "internal/app/catalog.go:46"
+        }
+      ],
+      "errors": [
+        "book_not_found"
+      ]
+    },
+    {
+      "id": "Catalog.Books",
+      "port": "ports.Catalog",
+      "method": "Books",
+      "summary": "Returns a page of books and the total that match the filter.",
+      "impl": "*app.CatalogService.Books",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:50",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Returns a page of books and the total that match the filter.",
+          "target": "BookRepository.List",
+          "layer": "outbound",
+          "impl": "*store.BookStore.List",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "source": "internal/app/catalog.go:51"
+        }
+      ]
+    },
+    {
+      "id": "Catalog.RemoveBook",
+      "port": "ports.Catalog",
+      "method": "RemoveBook",
+      "summary": "Deletes a book that was never sold.",
+      "impl": "*app.CatalogService.RemoveBook",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:91",
+      "transactional": true,
+      "steps": [
+        {
+          "kind": "tx_begin",
+          "text": "Begin unit of work",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "impl": "*store.UnitOfWork.WithinTx",
+          "source": "internal/app/catalog.go:92"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:93"
+        },
+        {
+          "kind": "call",
+          "text": "Returns how many sales a book has.",
+          "target": "BookRepository.CountSales",
+          "layer": "outbound",
+          "impl": "*store.BookStore.CountSales",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:96"
+        },
+        {
+          "kind": "guard",
+          "text": "Check: sales \u003e 0",
+          "condition": "sales \u003e 0",
+          "error": "book_has_sales",
+          "depth": 1,
+          "source": "internal/app/catalog.go:100"
+        },
+        {
+          "kind": "call",
+          "text": "Removes a book.",
+          "target": "BookRepository.Delete",
+          "layer": "outbound",
+          "impl": "*store.BookStore.Delete",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "DELETE"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:103"
+        },
+        {
+          "kind": "tx_commit",
+          "text": "Commit (roll back on error)",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "source": "internal/app/catalog.go:92"
+        }
+      ],
+      "errors": [
+        "book_has_sales",
+        "book_not_found"
+      ]
+    },
+    {
+      "id": "Catalog.SellBook",
+      "port": "ports.Catalog",
+      "method": "SellBook",
+      "summary": "Sells copies of a book and records the sale.",
+      "impl": "*app.CatalogService.SellBook",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:55",
+      "transactional": true,
+      "steps": [
+        {
+          "kind": "tx_begin",
+          "text": "Begin unit of work",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "impl": "*store.UnitOfWork.WithinTx",
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a book or fails with ErrBookNotFound.",
+          "target": "BookRepository.FindByID",
+          "layer": "outbound",
+          "impl": "*store.BookStore.FindByID",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:58"
+        },
+        {
+          "kind": "domain",
+          "text": "Takes quantity copies out of stock.",
+          "target": "Book.Sell",
+          "layer": "domain",
+          "errors": [
+            "out_of_stock"
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:62"
+        },
+        {
+          "kind": "call",
+          "text": "Persists the stock of a book.",
+          "target": "BookRepository.UpdateStock",
+          "layer": "outbound",
+          "impl": "*store.BookStore.UpdateStock",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "UPDATE"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:65"
+        },
+        {
+          "kind": "call",
+          "text": "Stores a sale of quantity copies.",
+          "target": "BookRepository.RecordSale",
+          "layer": "outbound",
+          "impl": "*store.BookStore.RecordSale",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:68"
+        },
+        {
+          "kind": "tx_commit",
+          "text": "Commit (roll back on error)",
+          "target": "UnitOfWork.WithinTx",
+          "layer": "outbound",
+          "source": "internal/app/catalog.go:57"
+        },
+        {
+          "kind": "call",
+          "text": "After the commit: whoever hears of the change finds it stored.",
+          "target": "StockFeed.Publish",
+          "layer": "outbound",
+          "impl": "*feed.StockFeed.Publish",
+          "source": "internal/app/catalog.go:79"
+        }
+      ],
+      "errors": [
+        "book_not_found",
+        "out_of_stock"
+      ]
+    },
+    {
+      "id": "Catalog.WatchStock",
+      "port": "ports.Catalog",
+      "method": "WatchStock",
+      "summary": "Follows the changes of stock, from the one after the given event if there is one.",
+      "impl": "*app.CatalogService.WatchStock",
+      "package": "internal/app",
+      "source": "internal/app/catalog.go:86",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Follows the changes, from the one after the given event if there is one.",
+          "target": "StockFeed.Watch",
+          "layer": "outbound",
+          "impl": "*feed.StockFeed.Watch",
+          "source": "internal/app/catalog.go:87"
+        }
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "name": "ports.BookRepository",
+      "package": "internal/ports",
+      "direction": "outbound",
+      "doc": "BookRepository stores books and their sales.",
+      "methods": [
+        {
+          "name": "CountSales",
+          "signature": "(ctx context.Context, bookID int64) (int64, error)",
+          "doc": "CountSales returns how many sales a book has.",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Delete",
+          "signature": "(ctx context.Context, id int64) error",
+          "doc": "Delete removes a book.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "DELETE"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "FindByID",
+          "signature": "(ctx context.Context, id int64) (*domain.Book, error)",
+          "doc": "FindByID loads a book or fails with ErrBookNotFound.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "errors": [
+            "book_not_found"
+          ]
+        },
+        {
+          "name": "ISBNExists",
+          "signature": "(ctx context.Context, isbn string) (bool, error)",
+          "doc": "ISBNExists reports whether a book already uses the ISBN.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "List",
+          "signature": "(ctx context.Context, f ports.BookFilter) ([]domain.Book, int64, error)",
+          "doc": "List returns a page of books and the total that match the filter.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "RecordSale",
+          "signature": "(ctx context.Context, bookID int64, quantity int) error",
+          "doc": "RecordSale stores a sale of quantity copies.",
+          "tables": [
+            {
+              "table": "sales",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Save",
+          "signature": "(ctx context.Context, b *domain.Book) error",
+          "doc": "Save inserts a new book and sets its ID.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "INSERT"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "UpdateStock",
+          "signature": "(ctx context.Context, b *domain.Book) error",
+          "doc": "UpdateStock persists the stock of a book.",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "UPDATE"
+              ]
+            }
+          ]
+        }
+      ],
+      "impls": [
+        "*store.BookStore"
+      ],
+      "source": "internal/ports/ports.go:47"
+    },
+    {
+      "name": "ports.Catalog",
+      "package": "internal/ports",
+      "direction": "inbound",
+      "doc": "Catalog manages the books for sale.",
+      "methods": [
+        {
+          "name": "AddBook",
+          "signature": "(ctx context.Context, cmd ports.CreateBook) (*domain.Book, error)",
+          "doc": "AddBook adds a book to the catalog.",
+          "errors": [
+            "duplicate_isbn",
+            "invalid_price"
+          ]
+        },
+        {
+          "name": "Book",
+          "signature": "(ctx context.Context, id int64) (*domain.Book, error)",
+          "doc": "Book returns one book.",
+          "errors": [
+            "book_not_found"
+          ]
+        },
+        {
+          "name": "Books",
+          "signature": "(ctx context.Context, f ports.BookFilter) ([]domain.Book, int64, error)",
+          "doc": "Books returns a page of books and the total that match the filter."
+        },
+        {
+          "name": "RemoveBook",
+          "signature": "(ctx context.Context, id int64) error",
+          "doc": "RemoveBook deletes a book that was never sold.",
+          "errors": [
+            "book_has_sales",
+            "book_not_found"
+          ]
+        },
+        {
+          "name": "SellBook",
+          "signature": "(ctx context.Context, id int64, quantity int) (*domain.Book, error)",
+          "doc": "SellBook sells copies of a book and records the sale.",
+          "errors": [
+            "book_not_found",
+            "out_of_stock"
+          ]
+        },
+        {
+          "name": "WatchStock",
+          "signature": "(ctx context.Context, after string) live.Events[domain.StockChange]",
+          "doc": "WatchStock follows the changes of stock, from the one after the given\nevent if there is one."
+        }
+      ],
+      "impls": [
+        "*app.CatalogService"
+      ],
+      "source": "internal/ports/ports.go:30"
+    },
+    {
+      "name": "ports.StockFeed",
+      "package": "internal/ports",
+      "direction": "outbound",
+      "doc": "StockFeed carries the changes of stock to whoever watches them.",
+      "methods": [
+        {
+          "name": "Publish",
+          "signature": "(ctx context.Context, c domain.StockChange) error",
+          "doc": "Publish tells the watchers about a change that is already stored."
+        },
+        {
+          "name": "Watch",
+          "signature": "(ctx context.Context, after string) live.Events[domain.StockChange]",
+          "doc": "Watch follows the changes, from the one after the given event if there\nis one."
+        }
+      ],
+      "impls": [
+        "*feed.StockFeed"
+      ],
+      "source": "internal/ports/ports.go:67"
+    },
+    {
+      "name": "ports.UnitOfWork",
+      "package": "internal/ports",
+      "direction": "outbound",
+      "doc": "UnitOfWork runs a function atomically: all of its writes are committed, or\nnone.",
+      "methods": [
+        {
+          "name": "WithinTx",
+          "signature": "(ctx context.Context, fn func(ctx context.Context) error) error",
+          "doc": "WithinTx runs fn in a transaction."
+        }
+      ],
+      "impls": [
+        "*store.UnitOfWork"
+      ],
+      "source": "internal/ports/ports.go:77"
+    }
+  ],
+  "errors": [
+    {
+      "code": "book_has_sales",
+      "kind": "conflict",
+      "status": 409,
+      "message": "A book with recorded sales cannot be deleted.",
+      "var": "domain.ErrBookHasSales",
+      "package": "internal/domain",
+      "source": "internal/domain/book.go:23"
+    },
+    {
+      "code": "book_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "The book does not exist.",
+      "var": "domain.ErrBookNotFound",
+      "package": "internal/domain",
+      "source": "internal/domain/book.go:15"
+    },
+    {
+      "code": "duplicate_isbn",
+      "kind": "conflict",
+      "status": 409,
+      "message": "A book with this ISBN already exists.",
+      "var": "domain.ErrDuplicateISBN",
+      "package": "internal/domain",
+      "source": "internal/domain/book.go:17"
+    },
+    {
+      "code": "invalid_price",
+      "kind": "unprocessable",
+      "status": 422,
+      "message": "The price must be greater than zero.",
+      "var": "domain.ErrInvalidPrice",
+      "package": "internal/domain",
+      "source": "internal/domain/book.go:21"
+    },
+    {
+      "code": "out_of_stock",
+      "kind": "conflict",
+      "status": 409,
+      "message": "There are not enough copies in stock.",
+      "var": "domain.ErrOutOfStock",
+      "package": "internal/domain",
+      "source": "internal/domain/book.go:19"
+    },
+    {
+      "code": "invalid_input",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request input is not valid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_json",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is not valid JSON for this operation.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_required",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is required.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "unsupported_media_type",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body must be sent as application/json.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_too_large",
+      "kind": "too_large",
+      "status": 413,
+      "message": "The request body is too large.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_timeout",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body did not arrive in time.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_api_key",
+      "kind": "unauthenticated",
+      "status": 401,
+      "message": "The API key is missing or invalid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "rate_limited",
+      "kind": "rate_limited",
+      "status": 429,
+      "message": "Too many requests. Retry later.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "internal_error",
+      "kind": "internal",
+      "status": 500,
+      "message": "An unexpected error occurred.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "timeout",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The request took too long to complete.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "route_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "No route matches the request.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "method_not_allowed",
+      "kind": "invalid",
+      "status": 405,
+      "message": "The method is not allowed for this resource.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "cors_origin_not_allowed",
+      "kind": "forbidden",
+      "status": 403,
+      "message": "This origin may not call the API from a browser.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "database_unavailable",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The database is not available right now. Retry in a few seconds.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "overloaded",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The server is busy. Retry in a few seconds.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "too_many_streams",
+      "kind": "rate_limited",
+      "status": 429,
+      "message": "Too many event streams are open. Close some of them and retry.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "upgrade_required",
+      "kind": "invalid",
+      "status": 426,
+      "message": "This endpoint is a WebSocket: connect to it with a WebSocket client.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    }
+  ],
+  "tables": [
+    {
+      "name": "books",
+      "model": "store.BookRecord",
+      "package": "internal/adapters/store",
+      "doc": "BookRecord is a row of the books table.",
+      "columns": [
+        {
+          "name": "id",
+          "field": "ID",
+          "type": "bigint",
+          "go_type": "int64",
+          "primary_key": true,
+          "auto_increment": true,
+          "description": "ID is the primary key."
+        },
+        {
+          "name": "title",
+          "field": "Title",
+          "type": "text",
+          "go_type": "string",
+          "description": "Title of the book."
+        },
+        {
+          "name": "author",
+          "field": "Author",
+          "type": "text",
+          "go_type": "string",
+          "index": "idx_books_author",
+          "description": "Author of the book."
+        },
+        {
+          "name": "isbn",
+          "field": "ISBN",
+          "type": "text",
+          "go_type": "string",
+          "unique": true,
+          "index": "uidx_books_isbn",
+          "description": "ISBN is unique across the catalog."
+        },
+        {
+          "name": "price_cents",
+          "field": "PriceCents",
+          "type": "bigint",
+          "go_type": "int64",
+          "description": "PriceCents is the price in cents."
+        },
+        {
+          "name": "stock",
+          "field": "Stock",
+          "type": "bigint",
+          "go_type": "int",
+          "default": "0",
+          "description": "Stock is the number of copies available."
+        },
+        {
+          "name": "created_at",
+          "field": "CreatedAt",
+          "type": "datetime",
+          "go_type": "time.Time",
+          "description": "CreatedAt is set on insert."
+        }
+      ],
+      "relations": [
+        {
+          "kind": "has_many",
+          "table": "sales",
+          "field": "Sales",
+          "foreign_key": "book_id",
+          "references": "id"
+        }
+      ],
+      "source": "internal/adapters/store/books.go:17"
+    },
+    {
+      "name": "sales",
+      "model": "store.SaleRecord",
+      "package": "internal/adapters/store",
+      "doc": "SaleRecord is a row of the sales table.",
+      "columns": [
+        {
+          "name": "id",
+          "field": "ID",
+          "type": "bigint",
+          "go_type": "int64",
+          "primary_key": true,
+          "auto_increment": true,
+          "description": "ID is the primary key."
+        },
+        {
+          "name": "book_id",
+          "field": "BookID",
+          "type": "bigint",
+          "go_type": "int64",
+          "index": "idx_sales_book_id",
+          "description": "BookID is the book sold."
+        },
+        {
+          "name": "quantity",
+          "field": "Quantity",
+          "type": "bigint",
+          "go_type": "int",
+          "description": "Quantity is the number of copies sold."
+        },
+        {
+          "name": "sold_at",
+          "field": "SoldAt",
+          "type": "datetime",
+          "go_type": "time.Time",
+          "description": "SoldAt is when the sale happened."
+        }
+      ],
+      "source": "internal/adapters/store/books.go:40"
+    }
+  ],
+  "schemas": [
+    {
+      "name": "Book",
+      "type": "object",
+      "description": "Is a book as the API returns it.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID identifies the book.",
+            "example": 42,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "title",
+          "schema": {
+            "type": "string",
+            "description": "Title of the book.",
+            "example": "The Left Hand of Darkness",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "author",
+          "schema": {
+            "type": "string",
+            "description": "Author of the book.",
+            "example": "Ursula K. Le Guin",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "isbn",
+          "schema": {
+            "type": "string",
+            "description": "ISBN is the 13-digit ISBN.",
+            "example": "9780441478125",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "price_cents",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "PriceCents is the price in cents.",
+            "example": 1599,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "stock",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stock is the number of copies available.",
+            "example": 12,
+            "go_type": "int"
+          }
+        },
+        {
+          "name": "created_at",
+          "schema": {
+            "type": "string",
+            "format": "date-time",
+            "description": "CreatedAt is when the book was added.",
+            "go_type": "time.Time"
+          }
+        }
+      ],
+      "go_type": "rest.Book"
+    },
+    {
+      "name": "BookPage",
+      "type": "object",
+      "description": "Is a page of books.",
+      "properties": [
+        {
+          "name": "items",
+          "schema": {
+            "type": "array",
+            "description": "Items are the books of the page.",
+            "items": {
+              "ref": "Book",
+              "go_type": "rest.Book"
+            },
+            "go_type": "[]rest.Book"
+          }
+        },
+        {
+          "name": "total",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total is the number of books that match the filter.",
+            "example": 120,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "page",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page is the page number.",
+            "example": 1,
+            "go_type": "int"
+          }
+        },
+        {
+          "name": "size",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size is the page size.",
+            "example": 20,
+            "go_type": "int"
+          }
+        }
+      ],
+      "go_type": "rest.BookPage"
+    },
+    {
+      "name": "NewBookRequest",
+      "type": "object",
+      "description": "Is the body of a book creation.",
+      "properties": [
+        {
+          "name": "title",
+          "schema": {
+            "type": "string",
+            "description": "Title of the book.",
+            "max_length": 200,
+            "example": "The Left Hand of Darkness",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "author",
+          "schema": {
+            "type": "string",
+            "description": "Author of the book.",
+            "max_length": 120,
+            "example": "Ursula K. Le Guin",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "isbn",
+          "schema": {
+            "type": "string",
+            "description": "ISBN is the 13-digit ISBN, digits only.",
+            "pattern": "^[0-9]{13}$",
+            "example": "9780441478125",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "price_cents",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "PriceCents is the price in cents.",
+            "minimum": 1,
+            "maximum": 10000000,
+            "example": 1599,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "stock",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stock is the initial number of copies.",
+            "minimum": 0,
+            "maximum": 100000,
+            "example": 12,
+            "go_type": "int"
+          }
+        }
+      ],
+      "required": [
+        "title",
+        "author",
+        "isbn"
+      ],
+      "go_type": "rest.NewBookRequest"
+    },
+    {
+      "name": "Sale",
+      "type": "object",
+      "description": "Is a message of a till.",
+      "properties": [
+        {
+          "name": "book_id",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "BookID is the book sold.",
+            "minimum": 1,
+            "example": 42,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "quantity",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quantity is the number of copies sold.",
+            "minimum": 1,
+            "maximum": 100,
+            "example": 2,
+            "go_type": "int"
+          }
+        }
+      ],
+      "required": [
+        "quantity"
+      ],
+      "go_type": "rest.Sale"
+    },
+    {
+      "name": "SaleRequest",
+      "type": "object",
+      "description": "Is the body of a sale.",
+      "properties": [
+        {
+          "name": "quantity",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quantity is the number of copies sold.",
+            "minimum": 1,
+            "maximum": 100,
+            "example": 2,
+            "go_type": "int"
+          }
+        }
+      ],
+      "required": [
+        "quantity"
+      ],
+      "go_type": "rest.SaleRequest"
+    },
+    {
+      "name": "StockChange",
+      "type": "object",
+      "description": "Is the new stock of a book.",
+      "properties": [
+        {
+          "name": "book_id",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "BookID is the book.",
+            "example": 42,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "stock",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stock is the number of copies left.",
+            "example": 10,
+            "go_type": "int"
+          }
+        }
+      ],
+      "go_type": "rest.StockChange"
+    }
+  ],
+  "architecture": {
+    "layers": [
+      {
+        "name": "domain",
+        "packages": [
+          "internal/domain"
+        ],
+        "components": [
+          {
+            "name": "Book",
+            "kind": "entity",
+            "package": "internal/domain",
+            "doc": "Is a title of the catalog with its stock."
+          },
+          {
+            "name": "StockChange",
+            "kind": "entity",
+            "package": "internal/domain",
+            "doc": "Tells that the stock of a book changed."
+          }
+        ]
+      },
+      {
+        "name": "ports",
+        "packages": [
+          "internal/ports"
+        ],
+        "components": [
+          {
+            "name": "BookRepository",
+            "kind": "outbound port",
+            "package": "internal/ports",
+            "doc": "Stores books and their sales."
+          },
+          {
+            "name": "Catalog",
+            "kind": "inbound port",
+            "package": "internal/ports",
+            "doc": "Manages the books for sale."
+          },
+          {
+            "name": "StockFeed",
+            "kind": "outbound port",
+            "package": "internal/ports",
+            "doc": "Carries the changes of stock to whoever watches them."
+          },
+          {
+            "name": "UnitOfWork",
+            "kind": "outbound port",
+            "package": "internal/ports",
+            "doc": "Runs a function atomically: all of its writes are committed, or none."
+          }
+        ]
+      },
+      {
+        "name": "application",
+        "packages": [
+          "internal/app"
+        ],
+        "components": [
+          {
+            "name": "CatalogService",
+            "kind": "use case",
+            "package": "internal/app",
+            "doc": "Implements the Catalog use cases."
+          }
+        ]
+      },
+      {
+        "name": "inbound",
+        "packages": [
+          "internal/adapters/rest"
+        ],
+        "components": [
+          {
+            "name": "BookHandler",
+            "kind": "handler",
+            "package": "internal/adapters/rest",
+            "doc": "Serves the catalog endpoints."
+          }
+        ]
+      },
+      {
+        "name": "outbound",
+        "packages": [
+          "internal/adapters/feed",
+          "internal/adapters/store"
+        ],
+        "components": [
+          {
+            "name": "BookRecord",
+            "kind": "model",
+            "package": "internal/adapters/store",
+            "doc": "Is a row of the books table."
+          },
+          {
+            "name": "BookStore",
+            "kind": "adapter",
+            "package": "internal/adapters/store",
+            "doc": "Implements ports.BookRepository with GORM."
+          },
+          {
+            "name": "SaleRecord",
+            "kind": "model",
+            "package": "internal/adapters/store",
+            "doc": "Is a row of the sales table."
+          },
+          {
+            "name": "StockFeed",
+            "kind": "adapter",
+            "package": "internal/adapters/feed",
+            "doc": "Implements ports.StockFeed with a hub."
+          },
+          {
+            "name": "UnitOfWork",
+            "kind": "adapter",
+            "package": "internal/adapters/store",
+            "doc": "Implements ports.UnitOfWork with database transactions."
+          }
+        ]
+      }
+    ],
+    "rules": [
+      "domain imports no other layer.",
+      "ports import only the domain.",
+      "application (use cases) imports only ports and the domain.",
+      "inbound adapters import only ports and the domain.",
+      "outbound adapters import only ports and the domain.",
+      "No layer imports the generated package; only the composition root does.",
+      "Outbound adapters reach the database through the request's unit of work."
+    ],
+    "edges": [
+      {
+        "from": "application",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "application",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "inbound",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "inbound",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "outbound",
+        "to": "domain",
+        "count": 2
+      },
+      {
+        "from": "outbound",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "ports",
+        "to": "domain",
+        "count": 1
+      }
+    ]
+  },
+  "simulation": {
+    "safe": true
+  },
+  "source_digest": "sha256:8562efbeffcccaece487b481b43b3abd09dc8ec76c103b2fd5af5ea072d793cf"
+}

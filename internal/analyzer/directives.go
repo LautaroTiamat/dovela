@@ -1,0 +1,99 @@
+package analyzer
+
+import (
+	"go/ast"
+	"go/token"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// directive is a //dovela:name args comment line.
+type directive struct {
+	name string
+	args string
+	pos  token.Pos
+}
+
+// knownDirectives lists every directive and where it may appear.
+var knownDirectives = map[string]string{
+	"route":      "handler method: //dovela:route METHOD /path",
+	"security":   "handler method: //dovela:security apikey|bearer|apikey bearer|none",
+	"scope":      "handler method: //dovela:scope orders:write (scopes a bearer token or a named API key must grant)",
+	"tag":        "handler method: //dovela:tag Name",
+	"status":     "handler method: //dovela:status 201",
+	"response":   "handler method: //dovela:response 304 Description (another status the handler returns)",
+	"header":     "handler method: //dovela:header ETag Description (a header of the response)",
+	"id":         "handler method: //dovela:id resource.action",
+	"deprecated": "handler method: //dovela:deprecated",
+	"nosimulate": "handler method: //dovela:nosimulate",
+	"ignore":     "handler method: //dovela:ignore (not an endpoint)",
+	"primary":    "constructor: //dovela:primary (wins when several constructors fit)",
+	"step":       "statement: //dovela:step Description shown in the flow",
+	"shared":     "handler method: //dovela:shared (every authenticated caller may access every resource; silences DOV700)",
+	"trustedsql": "statement or function: //dovela:trustedsql reason (the SQL text is built from trusted parts; silences DOV701)",
+	"public":     "struct field: //dovela:public (the client is meant to get this value; silences DOV702)",
+	"logsafe":    "statement or function: //dovela:logsafe reason (the logged value is not a secret; silences DOV703)",
+}
+
+// knownList is the hint of an unknown directive: every directive, sorted.
+var knownList = "known directives: " + strings.Join(slices.Sorted(maps.Keys(knownDirectives)), ", ")
+
+// directives returns the //dovela: lines of a comment group.
+func directives(cg *ast.CommentGroup) []directive {
+	if cg == nil {
+		return nil
+	}
+	var out []directive
+	for _, c := range cg.List {
+		if !strings.HasPrefix(c.Text, "//dovela:") {
+			continue
+		}
+		body := strings.TrimPrefix(c.Text, "//dovela:")
+		name, args, _ := strings.Cut(body, " ")
+		out = append(out, directive{name: strings.TrimSpace(name), args: strings.TrimSpace(args), pos: c.Pos()})
+	}
+	return out
+}
+
+func hasDirective(cg *ast.CommentGroup, name string) bool {
+	for _, d := range directives(cg) {
+		if d.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// checkStrayDirectives warns about unknown directive names outside the doc
+// comments of functions, where checkDirectives looks: on statements, fields
+// and types.
+func (a *analysis) checkStrayDirectives() {
+	docs := map[*ast.CommentGroup]bool{}
+	for _, fd := range a.funcs {
+		docs[fd.decl.Doc] = true
+	}
+	for _, p := range a.pkgs {
+		for _, f := range p.Syntax {
+			for _, cg := range f.Comments {
+				if docs[cg] {
+					continue
+				}
+				for _, d := range directives(cg) {
+					if _, ok := knownDirectives[d.name]; !ok {
+						a.d.warnf(d.pos, "DOV100", "on statements: step, trustedsql, logsafe; on struct fields: public", "unknown directive //dovela:%s does nothing", d.name)
+					}
+				}
+			}
+		}
+	}
+}
+
+// checkDirectives reports unknown directive names.
+func (a *analysis) checkDirectives(ds []directive) {
+	for _, d := range ds {
+		if _, ok := knownDirectives[d.name]; !ok {
+			a.d.errorf(d.pos, "DOV100", knownList, "unknown directive //dovela:%s", d.name)
+		}
+	}
+}

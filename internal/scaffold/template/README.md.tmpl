@@ -1,0 +1,63 @@
+# {{.Title}}
+
+A task list API on SQL Server, built with [Dovela](https://github.com/LautaroTiamat/dovela).
+It is a starting point: replace the tasks with your own resources and keep the
+conventions.
+
+## Run it
+
+Everything runs in Docker; you only need Docker.
+
+```sh
+cp .env.example .env               # then fill in the secrets
+docker compose run --rm generate   # dependencies + generated code
+docker compose up -d --build       # SQL Server, migrations and the API
+```
+
+- API: http://localhost:8080/api/v1/tasks (header `X-API-Key` with one of `API_KEYS`)
+- Docs, diagrams and a console to try every endpoint: http://localhost:8080/_dovela
+  (key: `DOCS_ACCESS_KEY`)
+
+```sh
+docker compose run --rm test       # dovela check + vet + tests
+docker compose down                # stop (keep the data); add -v to delete it
+```
+
+## Layout
+
+| Path | Layer | What goes there |
+|---|---|---|
+| `internal/domain` | domain | entities, their rules and their errors (`fault`) |
+| `internal/ports` | ports | the use cases (inbound) and what they need (outbound) |
+| `internal/services` | application | the use cases: orchestrate the domain and the ports |
+| `internal/adapters/rest` | inbound | HTTP handlers and DTOs (`//dovela:route`) |
+| `internal/adapters/store` | outbound | the repositories, with GORM |
+| `internal/app` | composition root | the configuration and the server |
+| `internal/dovelagen` | generated | routing, wiring, OpenAPI and docs: never edit it |
+| `db/migrations` | | SQL migrations, applied in order by `db/migrate.sh` |
+
+Dovela checks the dependencies between layers when it generates code: the
+domain imports no other layer, handlers depend on ports, not on services, and
+so on. `go tool dovela rules` lists every rule.
+
+## Add a resource
+
+1. Domain: the entity, its rules and its errors (`internal/domain`).
+2. Ports: the use cases and the repository (`internal/ports`).
+3. Service: `NewXxxService` implements the use cases (`internal/services`).
+4. Repository: `NewXxxRepository` implements the storage port (`internal/adapters/store`),
+   with `gormdovela.FindPage`, `gormdovela.Get` and `gormdovela.Applied`.
+5. Handler: `NewXxxHandler` with one method per endpoint (`internal/adapters/rest`).
+6. Migration: `db/migrations/00N_xxx.sql`.
+7. `docker compose run --rm generate`: Dovela wires the constructors and
+   documents the endpoints, with the errors each one can return.
+
+## Configuration
+
+Everything comes from environment variables (`.env` locally). Any secret can
+also come from a file with the suffix `_FILE` (`DB_PASSWORD_FILE=/run/secrets/db`).
+Locally the secrets reach the containers only as files: the `secrets` service
+writes them from `.env` on every `docker compose up` (see `deploy/secrets.sh`).
+The service refuses to start with an unsafe configuration and lists every
+problem at once. In production set at least `APP_ENV=production`,
+`DB_ENCRYPT=strict` and real certificates (`DB_TRUST_SERVER_CERTIFICATE=false`).

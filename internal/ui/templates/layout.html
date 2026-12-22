@@ -1,0 +1,181 @@
+{{define "head"}}<!doctype html>
+<html lang="{{.Lang}}" data-theme="{{.Theme}}" data-prefix="{{.Prefix}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c0f" media="(prefers-color-scheme: dark)">
+{{if .CSRF}}<meta name="dovela-csrf" content="{{.CSRF}}">{{end}}
+<title>{{.Title}} · {{.AppTitle}}</title>
+<link rel="icon" href="{{.Prefix}}/assets/mark.svg?v={{.Asset}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{.Prefix}}/assets/diagram.css?v={{.Asset}}">
+<link rel="stylesheet" href="{{.Prefix}}/assets/app.css?v={{.Asset}}">
+<script src="{{.Prefix}}/assets/app.js?v={{.Asset}}" defer blocking="render"></script>
+<script type="application/json" id="dovela-i18n">{{.ClientText}}</script>
+</head>
+{{end}}
+
+{{define "mark"}}<svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="mk4" d="M3 20.5A13 13 0 0 1 4.98 13.61L10.49 17.06A6.5 6.5 0 0 0 9.5 20.5Z"/><path class="mk2" d="M5.62 12.68A13 13 0 0 1 11.34 8.36L13.67 14.43A6.5 6.5 0 0 0 10.81 16.59Z"/><path class="mk1" d="M11.98 6.47A14.6 14.6 0 0 1 20.02 6.47L17.79 14.25A6.5 6.5 0 0 0 14.21 14.25Z"/><path class="mk2" d="M20.66 8.36A13 13 0 0 1 26.38 12.68L21.19 16.59A6.5 6.5 0 0 0 18.33 14.43Z"/><path class="mk4" d="M27.02 13.61A13 13 0 0 1 29 20.5L22.5 20.5A6.5 6.5 0 0 0 21.51 17.06Z"/><rect class="mk3" x="3" y="21.5" width="6.5" height="6" rx="1"/><rect class="mk3" x="22.5" y="21.5" width="6.5" height="6" rx="1"/></svg>{{end}}
+
+{{define "prefs"}}
+<div class="prefs">
+  <nav class="seg seg-lang" aria-label="{{.T "pref.language"}}">
+    <a href="{{.LangURL "en"}}" hreflang="en" lang="en" data-pref="lang" data-value="en"{{if eq .Lang "en"}} aria-current="true"{{end}} title="English">EN</a>
+    <a href="{{.LangURL "es"}}" hreflang="es" lang="es" data-pref="lang" data-value="es"{{if eq .Lang "es"}} aria-current="true"{{end}} title="Español">ES</a>
+  </nav>
+  <nav class="seg seg-theme" aria-label="{{.T "pref.theme"}}">
+    <a href="{{.ThemeURL "system"}}" data-pref="theme" data-value="system"{{if eq .Theme "system"}} aria-current="true"{{end}} title="{{.T "pref.theme.system"}}">{{.Icon "monitor"}}<span class="vh">{{.T "pref.theme.system"}}</span></a>
+    <a href="{{.ThemeURL "light"}}" data-pref="theme" data-value="light"{{if eq .Theme "light"}} aria-current="true"{{end}} title="{{.T "pref.theme.light"}}">{{.Icon "sun"}}<span class="vh">{{.T "pref.theme.light"}}</span></a>
+    <a href="{{.ThemeURL "dark"}}" data-pref="theme" data-value="dark"{{if eq .Theme "dark"}} aria-current="true"{{end}} title="{{.T "pref.theme.dark"}}">{{.Icon "moon"}}<span class="vh">{{.T "pref.theme.dark"}}</span></a>
+  </nav>
+</div>
+{{end}}
+
+{{define "shell-start"}}{{template "head" .}}
+<body>
+<a class="skip" href="#main">{{.T "skip"}}</a>
+<div class="loadbar" aria-hidden="true"></div>
+<header class="topbar">
+  <button class="icon-btn menu-btn" type="button" popovertarget="sidebar" aria-controls="sidebar" aria-label="{{.T "nav.open"}}" title="{{.T "nav.open"}}">{{.Icon "menu"}}</button>
+  <a class="brand" href="{{.Prefix}}/">
+    {{template "mark"}}
+    <span class="brand-name">{{.AppTitle}}</span>
+    {{if .M.App.Version}}<span class="badge brand-ver">v{{.M.App.Version}}</span>{{end}}
+  </a>
+  <a class="search-btn" href="{{.Prefix}}/#endpoints" data-palette-open>
+    {{.Icon "search"}}<span class="search-btn-text">{{.T "search.button"}}</span><kbd class="kbd" data-shortcut data-js>Ctrl K</kbd>
+  </a>
+  <div class="topbar-end">
+    {{template "prefs" .}}
+    {{with .ReaderName}}<span class="reader" title="{{$.T "nav.signedInAs" .}}">{{$.Icon "shield"}}<span class="reader-name">{{.}}</span></span>{{end}}
+    <form method="post" action="{{.Prefix}}/logout" class="logout">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="icon-btn" aria-label="{{.T "nav.signout"}}" title="{{.T "nav.signout"}}">{{.Icon "logout"}}</button>
+    </form>
+  </div>
+</header>
+<div class="layout">
+<aside class="sidebar" id="sidebar" popover aria-label="{{.T "nav.label"}}">
+  <div class="sidebar-head">
+    <span class="sidebar-title">{{.T "nav.label"}}</span>
+    <button class="icon-btn" type="button" popovertarget="sidebar" popovertargetaction="hide" aria-label="{{.T "nav.close"}}" title="{{.T "nav.close"}}">{{.Icon "x"}}</button>
+  </div>
+  <nav class="side-primary" aria-label="{{.T "nav.sections"}}">
+    <a href="{{.Prefix}}/"{{if eq .Active "overview"}} aria-current="page"{{end}}>{{.Icon "home"}}<span>{{.T "nav.overview"}}</span></a>
+    <a href="{{.Prefix}}/architecture"{{if eq .Active "architecture"}} aria-current="page"{{end}}>{{.Icon "layers"}}<span>{{.T "nav.architecture"}}</span></a>
+    <a href="{{.Prefix}}/model"{{if eq .Active "model"}} aria-current="page"{{end}}>{{.Icon "database"}}<span>{{.T "nav.model"}}</span></a>
+    <a href="{{.Prefix}}/errors"{{if eq .Active "errors"}} aria-current="page"{{end}}>{{.Icon "alert"}}<span>{{.T "nav.errors"}}</span></a>
+    {{if .CanDead}}<a href="{{.Prefix}}/dead-letters"{{if eq .Active "dead-letters"}} aria-current="page"{{end}}>{{.Icon "rotate"}}<span>{{.T "nav.deadLetters"}}</span></a>{{end}}
+    {{if .CanTasks}}<a href="{{.Prefix}}/tasks"{{if eq .Active "tasks"}} aria-current="page"{{end}}>{{.Icon "clock"}}<span>{{.T "nav.tasks"}}</span></a>{{end}}
+  </nav>
+  <div class="side-filter" data-js>
+    <label for="ep-filter" class="vh">{{.T "nav.filter"}}</label>
+    {{.Icon "filter"}}
+    <input id="ep-filter" type="search" placeholder="{{.T "nav.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search">
+  </div>
+  <p class="side-count" id="ep-filter-count" data-js></p>
+  <nav class="side-endpoints" aria-label="{{.T "nav.endpoints"}}">
+    {{.SideEndpoints}}
+    <p class="side-empty filter-empty" hidden>{{.T "nav.noMatch"}}</p>
+  </nav>
+  <div class="side-foot">
+    <a href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}OpenAPI 3.1</a>
+    <a href="{{.Prefix}}/manifest.json" download>{{.Icon "download"}}{{.T "nav.manifest"}}</a>
+  </div>
+</aside>
+<main id="main" class="main" tabindex="-1">
+<div class="page" data-page="{{.Active}}">
+{{end}}
+
+{{/* Rendered once per language: it must not depend on the reader or the page. */}}
+{{define "side-groups"}}{{range .Groups}}
+    <details class="ep-group" open>
+      <summary><span class="mq"><span class="mq-t">{{.Tag}}</span></span><span class="count">{{len .Endpoints}}</span>{{$.Icon "chevron"}}</summary>
+      <ul role="list">
+        {{range .Endpoints}}
+        <li data-filter="{{lower .Method}} {{lower .Path}} {{lower .Summary}} {{lower .ID}}">
+          <a href="{{$.Prefix}}/endpoints/{{.ID}}" title="{{.Summary}}">
+            <span class="method {{methodClass .Method}}">{{.Method}}</span>
+            <span class="ep-path mq"><span class="mq-t">{{.Path}}</span></span>
+            {{if .Deprecated}}<span class="dep-dot" title="{{$.T "ep.deprecated"}}"></span>{{end}}
+          </a>
+        </li>
+        {{end}}
+      </ul>
+    </details>
+    {{else}}
+    <p class="side-empty">{{.T "nav.noEndpoints"}}</p>
+    {{end}}{{end}}
+
+{{define "shell-end"}}
+</div>
+<footer class="foot">
+  <span>{{.T "foot.generated"}} <a href="https://github.com/LautaroTiamat/dovela" rel="noopener noreferrer" target="_blank">Dovela</a> · {{.M.Generator}}</span>
+</footer>
+</main>
+</div>
+<dialog class="palette" id="palette" aria-label="{{.T "search.title"}}">
+  <form method="dialog" class="palette-box" role="search">
+    <div class="palette-input">
+      {{.Icon "search"}}
+      <input type="search" id="palette-q" placeholder="{{.T "search.placeholder"}}" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" enterkeyhint="go">
+      <kbd class="kbd">Esc</kbd>
+    </div>
+    <ul class="palette-list" id="palette-list" role="listbox" aria-label="{{.T "search.results"}}"></ul>
+    <p class="palette-empty" hidden>{{.T "search.empty"}}</p>
+    <div class="palette-foot"><span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> {{.T "search.move"}}</span><span><kbd class="kbd">↵</kbd> {{.T "search.open"}}</span></div>
+  </form>
+</dialog>
+<div class="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
+<div class="vh" id="list-announcer" aria-live="polite" aria-atomic="true"></div>
+<div class="vh" id="route-announcer" aria-live="assertive" aria-atomic="true"></div>
+</body>
+</html>
+{{end}}
+
+{{define "login"}}{{template "head" .}}
+<body class="login-body">
+<div class="login-bg" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<header class="login-top">{{template "prefs" .}}</header>
+<main class="login" id="main">
+  <div class="login-card">
+    <div class="login-brand">{{template "mark"}}<span>{{.AppTitle}}</span></div>
+    <h1>{{.T "login.title"}}</h1>
+    <p class="muted">{{if and .SSO .KeyLogin}}{{.T "login.intro.both"}}{{else if .SSO}}{{.T "login.intro.sso"}}{{else}}{{.T "login.intro"}}{{end}}</p>
+    {{if .Error}}<p class="alert" role="alert">{{.Icon "alert"}}<span>{{.Error}}</span></p>{{end}}
+    {{if .SSO}}
+    <div class="login-sso">
+      <a class="btn btn-primary btn-block" href="{{.SSOURL}}">{{.Icon "shield"}}{{.T "login.sso"}}</a>
+    </div>
+    {{end}}
+    {{if and .SSO .KeyLogin}}<p class="login-or"><span>{{.T "login.or"}}</span></p>{{end}}
+    {{if .KeyLogin}}
+    <form method="post" action="{{.Prefix}}/login" class="login-form{{if .SSO}} login-form-alt{{end}}">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <label for="key">{{.T "login.key"}}</label>
+      <div class="pw">
+        <input id="key" name="key" type="password" required minlength="32" autocomplete="current-password" autofocus spellcheck="false" autocapitalize="off" aria-describedby="caps">
+        <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{.T "login.show"}}" title="{{.T "login.show"}}" aria-pressed="false">{{.Icon "eye"}}</button>
+      </div>
+      <p class="caps" id="caps" hidden>{{.Icon "alert"}}{{.T "login.caps"}}</p>
+      <button type="submit" class="btn {{if .SSO}}btn-ghost{{else}}btn-primary{{end}} btn-block">{{.T "login.submit"}}{{.Icon "arrow-right"}}</button>
+    </form>
+    {{end}}
+    <p class="login-note">{{.Icon "lock"}}<span>{{if .KeyLogin}}{{.T "login.note"}}{{else}}{{.T "login.note.sso"}}{{end}}</span></p>
+  </div>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "notfound"}}{{if .CSRF}}{{template "shell-start" .}}{{else}}{{template "head" .}}<body class="login-body"><main class="login" id="main"><div class="page">{{end}}
+<div class="empty-state">
+  <p class="empty-code">404</p>
+  <h1>{{.T "nf.title"}}</h1>
+  <p class="muted">{{.T "nf.text"}}</p>
+  <p><a class="btn btn-primary" href="{{.Prefix}}/">{{.Icon "arrow-left"}}{{.T "nf.back"}}</a></p>
+</div>
+{{if .CSRF}}{{template "shell-end" .}}{{else}}</div></main></body></html>{{end}}
+{{end}}

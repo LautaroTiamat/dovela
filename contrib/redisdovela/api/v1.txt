@@ -1,0 +1,64 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast: field Options.MaxLen int64
+github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast: field Options.Prefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast: func New(github.com/redis/go-redis/v9.UniversalClient, string, Options) github.com/LautaroTiamat/dovela/live.Broadcaster
+github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast: type Options struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.Batch int
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.Concurrency int
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.DeadMaxLen int64
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.DeadRetention time.Duration
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.MaxAttempts int
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.MaxLen int64
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.Prefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: field Settings.RetryDelay time.Duration
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: func New(github.com/redis/go-redis/v9.UniversalClient, Settings, ...Option) *Broker
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: func Setup(*github.com/LautaroTiamat/dovela.Service, github.com/LautaroTiamat/dovela/contrib/redisdovela.Settings, Settings) (*Broker, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: func WithHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks) Option
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) AddHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) DeadLetterStats(context.Context, ...string) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetterStats, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) DeadLetters(context.Context, string, string, int) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetter, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) Discard(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) Publish(context.Context, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) Requeue(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: method (*Broker) Subscribe(context.Context, string, []string, github.com/LautaroTiamat/dovela/messaging.Handler) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: type Broker struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: type Option func(*Broker)
+github.com/LautaroTiamat/dovela/contrib/redisdovela/streams: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.APIKeyPrefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.APIKeyRefresh time.Duration
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.APIKeyRevocation bool
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.CAFile string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.DocsPrefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.DocsState bool
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.IdempotencyPrefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.KeyPrefix string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.Plaintext bool
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.Timeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/redisdovela: field Settings.URL string
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func NewAPIKeyRevocations(github.com/redis/go-redis/v9.Scripter, string, time.Duration) *APIKeyRevocations
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func NewClient(Settings) (*github.com/redis/go-redis/v9.Client, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func NewDocsStore(github.com/redis/go-redis/v9.Scripter, string, time.Duration) *DocsStore
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func NewIdempotencyStore(github.com/redis/go-redis/v9.Scripter, string, time.Duration) *IdempotencyStore
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func NewLimiter(github.com/redis/go-redis/v9.Scripter, string, time.Duration) *Limiter
+github.com/LautaroTiamat/dovela/contrib/redisdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings) (*github.com/redis/go-redis/v9.Client, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*APIKeyRevocations) Restore(context.Context, string) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*APIKeyRevocations) Revoke(context.Context, string) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*APIKeyRevocations) Revoked(context.Context) ([]string, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*DocsStore) Delete(context.Context, string) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*DocsStore) Get(context.Context, string) ([]byte, bool, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*DocsStore) Increment(context.Context, string, int64, time.Duration) (int64, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*DocsStore) Set(context.Context, string, []byte, time.Duration) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*DocsStore) Take(context.Context, string) ([]byte, bool, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*IdempotencyStore) Begin(context.Context, string, github.com/LautaroTiamat/dovela.IdempotencyEntry, time.Duration) (github.com/LautaroTiamat/dovela.IdempotencyEntry, bool, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*IdempotencyStore) Complete(context.Context, string, github.com/LautaroTiamat/dovela.IdempotencyEntry, time.Duration) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*IdempotencyStore) Release(context.Context, string, string) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (*Limiter) Allow(context.Context, string, github.com/LautaroTiamat/dovela.RateLimit) (github.com/LautaroTiamat/dovela.RateDecision, error)
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/redisdovela: method (Settings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/redisdovela: type APIKeyRevocations struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela: type DocsStore struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela: type IdempotencyStore struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela: type Limiter struct
+github.com/LautaroTiamat/dovela/contrib/redisdovela: type Settings struct

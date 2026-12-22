@@ -1,0 +1,23 @@
+# Keeps the actions in .github/workflows and the Go dependencies current. The
+# actions are pinned to commit hashes, so nothing changes without a reviewed
+# pull request.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  # Security updates for every module. The modules of this repository are
+  # skipped: they move together at release time (docs/RELEASING.md).
+  - package-ecosystem: gomod
+    directories: ["/", "/messaging", "/contrib/*", "/examples/*", "/site"]
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "github.com/LautaroTiamat/dovela*"
+    groups:
+      go:
+        patterns: ["*"]

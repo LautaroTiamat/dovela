@@ -1,0 +1,66 @@
+name: Wiki
+
+# Publishes the GitHub wiki, generated from the documents of the repository by
+# scripts/wiki/wiki.go. The wiki is never edited by hand: every push to main
+# that changes a document rewrites it. The wiki must exist before the first run
+# (create its first page once in the GitHub interface; see docs/RELEASING.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "README.es.md"
+      - "CHANGELOG.md"
+      - ".github/CONTRIBUTING.md"
+      - "docs/**"
+      - "scripts/wiki/**"
+      - ".github/workflows/wiki.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      # The wiki is a git repository of its own, written with this token.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache: false
+
+      - name: Build the pages
+        run: go run scripts/wiki/wiki.go -out "$RUNNER_TEMP/pages" -repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -ref "$GITHUB_SHA"
+
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          wiki="$RUNNER_TEMP/wiki"
+          git -c http.extraHeader="$auth" clone --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.wiki.git" "$wiki"
+          find "$wiki" -maxdepth 1 -name '*.md' -delete
+          cp "$RUNNER_TEMP"/pages/*.md "$wiki"/
+          cd "$wiki"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Update from ${GITHUB_SHA::12}"
+          git -c http.extraHeader="$auth" push -q origin HEAD

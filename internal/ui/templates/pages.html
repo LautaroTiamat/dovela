@@ -1,0 +1,777 @@
+{{define "overview"}}{{template "shell-start" .}}
+<section class="hero">
+  <div class="hero-text">
+    <p class="eyebrow">{{.T "ov.eyebrow"}}</p>
+    <h1>{{.AppTitle}}</h1>
+    {{if .M.App.Description}}<p class="lede">{{.M.App.Description}}</p>{{end}}
+    <div class="hero-meta">
+      {{if .M.App.Version}}<span class="badge">v{{.M.App.Version}}</span>{{end}}
+      <span class="badge">OpenAPI 3.1</span>
+      <span class="badge">{{if .Simulable}}{{.Icon "flask"}}{{.T "ov.sim.on"}}{{else}}{{.T "ov.sim.offShort"}}{{end}}</span>
+    </div>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#endpoints">{{.Icon "book"}}{{.T "ov.explore"}}</a>
+      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>
+    </div>
+  </div>
+  <div class="hero-art" aria-hidden="true">
+    <span class="ha ha-inbound">{{.T "layer.inbound"}}</span>
+    <span class="ha ha-application">{{.T "layer.application"}}</span>
+    <span class="ha ha-ports">{{.T "layer.ports"}}</span>
+    <span class="ha ha-domain">{{.T "layer.domain"}}</span>
+    <span class="ha ha-outbound">{{.T "layer.outbound"}}</span>
+  </div>
+</section>
+
+<dl class="stats">
+  <div class="stat"><dt>{{.Icon "route"}}{{.T "stat.endpoints"}}</dt><dd>{{count "endpoints"}}</dd></div>
+  <div class="stat"><dt>{{.Icon "workflow"}}{{.T "stat.usecases"}}</dt><dd>{{count "usecases"}}</dd></div>
+  <div class="stat"><dt>{{.Icon "plug"}}{{.T "stat.ports"}}</dt><dd>{{count "ports"}}</dd></div>
+  <div class="stat"><dt>{{.Icon "database"}}{{.T "stat.tables"}}</dt><dd>{{count "tables"}}</dd></div>
+  <div class="stat"><dt>{{.Icon "alert"}}{{.T "stat.errors"}}</dt><dd>{{count "errors"}}</dd></div>
+</dl>
+
+<div class="cards-2">
+  <article class="card">
+    <div class="card-icon">{{.Icon "key"}}</div>
+    <h2>{{.T "ov.auth.title"}}</h2>
+    <p>{{.T "ov.auth.text1"}} <code>{{.Header}}</code>{{.T "ov.auth.text2"}} <a href="https://www.rfc-editor.org/rfc/rfc9457" rel="noopener noreferrer" target="_blank">RFC 9457</a> {{.T "ov.auth.text3"}} <a href="{{.Prefix}}/errors">{{.T "ov.auth.catalog"}}</a>.</p>
+  </article>
+  <article class="card">
+    <div class="card-icon">{{.Icon "flask"}}</div>
+    <h2>{{.T "ov.sim.title"}} {{if .Simulable}}<span class="pill pill-ok">{{.Icon "check"}}{{.T "ov.sim.enabled"}}</span>{{else}}<span class="pill">{{.T "ov.sim.disabled"}}</span>{{end}}</h2>
+    {{if .Simulable}}
+    <p>{{.T "ov.sim.on.text"}}</p>
+    {{else if not .M.Simulation.Safe}}
+    <p>{{.T "ov.sim.unsafe"}}</p>
+    <ul class="reasons">{{range .M.Simulation.Reasons}}<li>{{$.Phrase .}}</li>{{end}}</ul>
+    {{else}}
+    <p>{{.T "ov.sim.off.text"}} <code>dovela.WithSimulator</code>.</p>
+    {{end}}
+  </article>
+</div>
+
+<section class="section">
+  <h2 class="h-section">{{.T "ov.explore.title"}}</h2>
+  <div class="cards-3">
+    <a class="card card-link" href="{{.Prefix}}/architecture">
+      <div class="card-icon ci-application">{{.Icon "layers"}}</div>
+      <h3>{{.T "nav.architecture"}}</h3><p>{{.T "ov.arch.text"}}</p>{{.Icon "arrow-right"}}
+    </a>
+    <a class="card card-link" href="{{.Prefix}}/model">
+      <div class="card-icon ci-database">{{.Icon "database"}}</div>
+      <h3>{{.T "nav.model"}}</h3><p>{{.T "ov.model.text"}}</p>{{.Icon "arrow-right"}}
+    </a>
+    <a class="card card-link" href="{{.Prefix}}/errors">
+      <div class="card-icon ci-error">{{.Icon "alert"}}</div>
+      <h3>{{.T "nav.errors"}}</h3><p>{{.T "ov.errors.text"}}</p>{{.Icon "arrow-right"}}
+    </a>
+  </div>
+</section>
+
+<section class="section" id="endpoints">
+  <div class="section-head">
+    <h2 class="h-section">{{.T "nav.endpoints"}} <span class="count" data-list-count="endpoints">{{count "endpoints"}}</span></h2>
+    {{if .Groups}}<div class="field-inline list-filter" data-js>
+      {{.Icon "filter"}}
+      <label for="endpoints-filter" class="vh">{{.T "nav.filter"}}</label>
+      <input id="endpoints-filter" type="search" placeholder="{{.T "nav.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="endpoints">
+    </div>{{end}}
+  </div>
+  {{if .Groups}}<div data-list="endpoints" data-page-size="40" data-mode="more" data-empty="{{.T "nav.noMatch"}}">{{end}}
+  {{range .Groups}}
+  <div class="ep-index" data-group>
+    <h3 class="ep-index-tag"><span class="mq"><span class="mq-t">{{.Tag}}</span></span> <span class="count">{{len .Endpoints}}</span></h3>
+    <ul class="ep-rows" role="list">
+      {{range .Endpoints}}
+      <li data-item data-filter="{{.Method}} {{.Path}} {{.Summary}} {{.ID}} {{.Tag}}">
+        <a class="ep-row" href="{{$.Prefix}}/endpoints/{{.ID}}">
+          <span class="method {{methodClass .Method}}">{{.Method}}</span>
+          <code class="path mq"><span class="mq-t">{{pathHTML .Path}}</span></code>
+          <span class="ep-sum mq"><span class="mq-t">{{.Summary}}</span></span>
+          <span class="ep-flags">
+            {{if .Deprecated}}<span class="pill pill-warn">{{$.T "ep.deprecated"}}</span>{{end}}
+            {{$auth := authLabel .Security}}{{if ne $auth "ep.auth.public"}}<span class="flag" title="{{$.T $auth}}">{{$.Icon (authIcon .Security)}}<span class="vh">{{$.T $auth}}</span></span>{{else}}<span class="flag flag-public" title="{{$.T "ep.auth.public"}}">{{$.Icon "globe"}}<span class="vh">{{$.T "ep.auth.public"}}</span></span>{{end}}
+            {{$.Icon "chevron-right"}}
+          </span>
+        </a>
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{else}}
+  <div class="empty-state small-state">
+    <h3>{{.T "ov.noEndpoints"}}</h3>
+    <p>{{.T "ov.noEndpoints.text1"}} <code>//dovela:route GET /path</code> {{.T "ov.noEndpoints.text2"}} <code>go tool dovela generate</code>.</p>
+  </div>
+  {{end}}
+  {{if .Groups}}</div>{{end}}
+</section>
+{{template "shell-end" .}}{{end}}
+
+
+{{define "endpoint"}}{{template "shell-start" .}}{{with .Endpoint}}
+<div class="doc-grid">
+<article class="doc">
+  <nav class="crumbs" aria-label="{{$.T "crumbs"}}"><a href="{{$.Prefix}}/">{{$.T "nav.overview"}}</a>{{$.Icon "chevron-right"}}<span class="mq"><span class="mq-t">{{.Tag}}</span></span>{{$.Icon "chevron-right"}}<span class="mq" aria-current="page"><span class="mq-t">{{.ID}}</span></span></nav>
+  <header class="ep-head">
+    <div class="ep-line">
+      <span class="method method-lg {{methodClass .Method}}">{{.Method}}</span>
+      <code class="ep-path-lg">{{pathHTML .Path}}</code>
+      <button type="button" class="icon-btn icon-btn-sm" data-copy-text="{{.Path}}" data-js aria-label="{{$.T "ep.copyPath"}}" title="{{$.T "ep.copyPath"}}">{{$.Icon "copy"}}</button>
+    </div>
+    <h1>{{if .Summary}}{{.Summary}}{{else}}{{.ID}}{{end}}</h1>
+    {{if .Description}}<div class="desc">{{.Description}}</div>{{end}}
+    <ul class="chips" role="list">
+      <li class="chip"><span class="chip-k">{{$.T "ep.operation"}}</span><code class="mq"><span class="mq-t">{{.ID}}</span></code></li>
+      <li class="chip">{{if eq .Security "apikey"}}{{$.Icon "lock"}}<span>{{$.T "ep.auth.key"}} · <code>{{$.Header}}</code></span>{{else if eq .Security "bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.token"}} · <code>Authorization: Bearer</code></span>{{else if eq .Security "apikey bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.either"}} · <code>{{$.Header}}</code> · <code>Authorization: Bearer</code></span>{{else}}{{$.Icon "globe"}}<span>{{$.T "ep.auth.public"}}</span>{{end}}</li>
+      {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
+      <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
+      {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
+      {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
+      {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
+    </ul>
+  </header>
+
+  <section id="request" class="section">
+    <h2 class="h-section"><a class="anchor" href="#request">{{$.T "ep.request"}}</a></h2>
+    {{$any := false}}
+    {{range $in := (list "path" "query" "header")}}{{$ps := params $.Endpoint $in}}{{if $ps}}{{$any = true}}
+    <h3 class="h-sub">{{$.T (printf "ep.in.%s" $in)}}</h3>
+    <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th scope="col">{{$.T "col.name"}}</th><th scope="col">{{$.T "col.type"}}</th><th scope="col">{{$.T "col.rules"}}</th><th scope="col">{{$.T "col.description"}}</th></tr></thead>
+      <tbody>
+      {{range $ps}}
+        <tr>
+          <td data-label="{{$.T "col.name"}}"><code class="pname mq"><span class="mq-t">{{.Name}}</span></code>{{if .Required}} <span class="tag tag-req">{{$.Icon "asterisk"}}{{$.T "schema.required"}}</span>{{end}}</td>
+          <td data-label="{{$.T "col.type"}}"><code class="type">{{$.TypeLabel .Schema}}</code></td>
+          <td data-label="{{$.T "col.rules"}}">{{range $.Rules .Schema}}<span class="tag">{{.}}</span> {{else}}<span class="muted">—</span>{{end}}</td>
+          <td data-label="{{$.T "col.description"}}" class="td-desc">{{.Description}}{{with .Schema.Example}} <span class="example">{{$.T "schema.example"}} <code>{{value .}}</code></span>{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+    {{end}}{{end}}
+    {{if .Body}}{{$any = true}}
+    <h3 class="h-sub">{{$.T "ep.body"}} <span class="muted small">application/json{{if .Body.Name}} · <code>{{.Body.Name}}</code>{{end}}</span></h3>
+    <div class="schema">{{$.TypeRef .Body}}</div>
+    {{end}}
+    {{if .Message}}{{$any = true}}
+    <h3 class="h-sub">{{$.T "ep.message"}} <span class="muted small">JSON{{if .Message.Name}} · <code>{{.Message.Name}}</code>{{end}}</span></h3>
+    <p class="muted small">{{$.T "ep.message.text"}}</p>
+    <div class="schema">{{$.TypeRef .Message}}</div>
+    {{end}}
+    {{if not $any}}<p class="muted">{{$.T "ep.noInput"}}</p>{{end}}
+  </section>
+
+  <section id="responses" class="section">
+    <h2 class="h-section"><a class="anchor" href="#responses">{{$.T "ep.responses"}}</a></h2>
+    <div class="responses">
+      {{range .Responses}}
+      <details class="resp resp-{{statusClass .Status}}">
+        <summary>
+          <span class="status {{statusClass .Status}}">{{.Status}}</span>
+          <span class="resp-title">{{$.Status .Status}}</span>
+          <span class="resp-desc">{{$.Phrase .Description}}</span>
+          {{$.Icon "chevron"}}
+        </summary>
+        <div class="resp-body">
+          {{if .Codes}}
+          <ul class="codes" role="list">
+            {{range .Codes}}{{$e := errorDef .}}
+            <li><a href="{{$.Prefix}}/errors#err-{{.}}"><code>{{.}}</code></a>{{if $e}}<span>{{$.ErrMessage $e}}</span>{{end}}</li>
+            {{end}}
+          </ul>
+          {{end}}
+          {{if .Headers}}
+          <p class="muted small resp-label">{{$.T "ep.resHeaders"}}</p>
+          <ul class="codes" role="list">
+            {{range .Headers}}<li><code>{{.Name}}</code>{{if .Description}}<span>{{.Description}}</span>{{end}}</li>{{end}}
+          </ul>
+          {{end}}
+          {{if and $.Endpoint.Stream (eq .Status $.Endpoint.Status)}}<p class="muted small">{{if $.Endpoint.Message}}{{$.T "ep.socket.text"}}{{else}}{{$.T "ep.stream.text"}}{{end}}</p>{{end}}
+          {{if and .Body (not .Problem)}}<div class="schema">{{$.TypeRef .Body}}</div>{{else if not .Codes}}<p class="muted small">{{$.T "ep.noBody"}}</p>{{end}}
+          {{if .Problem}}<p class="muted small">{{$.T "ep.problem"}} <code>application/problem+json</code>.</p>{{end}}
+        </div>
+      </details>
+      {{end}}
+    </div>
+  </section>
+
+  <section id="flow" class="section">
+    <div class="section-head">
+      <h2 class="h-section"><a class="anchor" href="#flow">{{$.T "ep.flow"}}</a></h2>
+      <div class="tabs" role="tablist" aria-label="{{$.T "ep.diagram"}}" data-js>
+        <button type="button" role="tab" id="tab-flow" aria-selected="true" aria-controls="dg-flow">{{$.T "ep.flow.flow"}}</button>
+        <button type="button" role="tab" id="tab-seq" aria-selected="false" aria-controls="dg-seq" tabindex="-1">{{$.T "ep.flow.sequence"}}</button>
+      </div>
+    </div>
+    <p class="muted small">{{$.T "ep.flow.intro"}}</p>
+    {{template "legend" $}}
+    <div class="diagram-box tabbed">
+      <div class="diagram-tools">
+        <a class="btn btn-sm btn-ghost is-active" href="{{$.Prefix}}/diagrams/flow-{{.ID}}.svg?download=1" download data-for="dg-flow">{{$.Icon "download"}}<span data-full>{{$.T "ep.flow.flow"}} </span>SVG</a>
+        <a class="btn btn-sm btn-ghost" href="{{$.Prefix}}/diagrams/sequence-{{.ID}}.svg?download=1" download data-for="dg-seq">{{$.Icon "download"}}<span data-full>{{$.T "ep.flow.sequence"}} </span>SVG</a>
+        <button type="button" class="btn btn-sm btn-ghost is-active" data-copy="#mermaid-flow" data-for="dg-flow" data-js>{{$.Icon "copy"}}Mermaid</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-copy="#mermaid-seq" data-for="dg-seq" data-js>{{$.Icon "copy"}}Mermaid</button>
+        {{template "dg-zoom" $}}
+        <button type="button" class="icon-btn icon-btn-sm" data-fullscreen data-js aria-label="{{$.T "dg.fullscreen"}}" title="{{$.T "dg.fullscreen"}}">{{$.Icon "expand"}}</button>
+      </div>
+      <figure class="diagram is-active" id="dg-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0">{{$.FlowSVG .}}</figure>
+      <figure class="diagram" id="dg-seq" role="tabpanel" aria-labelledby="tab-seq" tabindex="0">{{$.SeqSVG .}}</figure>
+    </div>
+    <textarea id="mermaid-flow" class="vh" readonly tabindex="-1" aria-hidden="true">{{$.FlowMermaid .}}</textarea>
+    <textarea id="mermaid-seq" class="vh" readonly tabindex="-1" aria-hidden="true">{{$.SeqMermaid .}}</textarea>
+  </section>
+
+  <section id="try" class="section">
+    <h2 class="h-section"><a class="anchor" href="#try">{{$.T "try.title"}}</a></h2>
+    <p class="muted">{{$.T "try.intro.send"}}{{if .Message}} {{$.T "try.intro.socket"}}{{else if .Stream}} {{$.T "try.intro.stream"}}{{end}}{{if and .Simulable $.Simulable}} {{$.T "try.intro.sim"}}{{end}}</p>
+    <div class="console-card">
+      <form class="console" id="console" novalidate>
+        <div class="console-url" aria-live="off">
+          <span class="method {{methodClass .Method}}">{{.Method}}</span>
+          <output id="console-url" class="console-url-text">{{.Path}}</output>
+        </div>
+        {{range .Params}}
+        <div class="field">
+          <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
+          <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
+        </div>
+        {{end}}
+        {{if hasScheme .Security "bearer"}}
+        <div class="field">
+          <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>
+          <div class="pw">
+            <input id="api-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="api-token-hint">
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{$.T "login.show"}}" title="{{$.T "login.show"}}" aria-pressed="false">{{$.Icon "eye"}}</button>
+          </div>
+          <p class="hint" id="api-token-hint">{{$.T "try.token.hint"}}{{if .Scopes}} {{$.T "try.token.scopes"}} <code>{{range $i, $s := .Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}</p>
+        </div>
+        {{end}}
+        {{if hasScheme .Security "apikey"}}
+        <div class="field">
+          <label for="api-key">{{$.T "try.key"}}<span class="tag">{{$.Header}}</span></label>
+          <div class="pw">
+            <input id="api-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="api-key-hint">
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{$.T "login.show"}}" title="{{$.T "login.show"}}" aria-pressed="false">{{$.Icon "eye"}}</button>
+          </div>
+          <p class="hint" id="api-key-hint">{{$.T "try.key.hint"}}</p>
+        </div>
+        {{end}}
+        {{if or .Body .Message}}
+        <div class="field field-wide">
+          <label for="body">{{if .Message}}{{$.T "try.message"}}{{else}}{{$.T "ep.body"}}{{end}}<span class="tag">JSON</span></label>
+          <textarea id="body" rows="10" spellcheck="false" autocapitalize="off" aria-describedby="body-hint">{{$.Example}}</textarea>
+          <p class="hint" id="body-hint" data-json-hint>{{$.T "try.body.hint"}}</p>
+        </div>
+        {{end}}
+        <div class="console-actions">
+          <button type="submit" class="btn btn-primary" data-action="send"{{if not $.CanSend}} disabled data-denied aria-describedby="try-denied-send"{{end}}>{{$.Icon "send"}}{{$.T "try.send"}}</button>
+          {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
+          {{if not .Message}}<button type="button" class="btn btn-ghost" data-action="curl" data-js>{{$.Icon "terminal"}}{{$.T "try.curl"}}</button>{{end}}
+          {{if $.CanSend}}<span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>{{end}}
+        </div>
+        {{if not $.CanSend}}<p class="hint console-denied" id="try-denied-send">{{$.Icon "lock"}}<span>{{$.T "try.denied.send" $.SendRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
+        {{if and .Simulable $.Simulable (not $.CanSimulate)}}<p class="hint console-denied" id="try-denied-sim">{{$.Icon "lock"}}<span>{{$.T "try.denied.simulate" $.SimulateRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
+      </form>
+      <div class="result" id="result" aria-live="polite" aria-busy="false">
+        <div class="result-empty">{{$.Icon "send"}}<p>{{$.T "try.empty"}}</p></div>
+      </div>
+    </div>
+    <script type="application/json" id="console-data">{{$.Console}}</script>
+  </section>
+
+  <section id="impl" class="section">
+    <h2 class="h-section"><a class="anchor" href="#impl">{{$.T "ep.impl"}}</a></h2>
+    <dl class="facts">
+      <div><dt>{{$.T "ep.handler"}}</dt><dd><code>{{.Handler}}</code>{{if .Source}}<span class="muted small">{{.Source}}</span>{{end}}</dd></div>
+      {{if .UseCases}}<div><dt>{{$.T "stat.usecases"}}</dt><dd>{{range .UseCases}}<code>{{.}}</code>{{end}}</dd></div>{{end}}
+      <div><dt>{{$.T "ep.operation"}}</dt><dd><code>{{.ID}}</code></dd></div>
+    </dl>
+  </section>
+</article>
+<aside class="toc" aria-label="{{$.T "toc"}}">
+  <p class="toc-title">{{$.T "toc"}}</p>
+  <ul role="list">
+    <li><a href="#request">{{$.T "ep.request"}}</a></li>
+    <li><a href="#responses">{{$.T "ep.responses"}}</a></li>
+    <li><a href="#flow">{{$.T "ep.flow"}}</a></li>
+    <li><a href="#try">{{$.T "try.title"}}</a></li>
+    <li><a href="#impl">{{$.T "ep.impl"}}</a></li>
+  </ul>
+</aside>
+</div>
+{{end}}{{template "shell-end" .}}{{end}}
+
+
+{{define "legend"}}
+<ul class="legend" role="list" aria-label="{{.T "legend"}}">
+  <li><i class="lg lg-inbound"></i>{{.T "layer.inbound"}}</li>
+  <li><i class="lg lg-application"></i>{{.T "layer.application"}}</li>
+  <li><i class="lg lg-domain"></i>{{.T "layer.domain"}}</li>
+  <li><i class="lg lg-outbound"></i>{{.T "layer.outbound"}}</li>
+  <li><i class="lg lg-database"></i>{{.T "layer.database"}}</li>
+  <li><i class="lg lg-error"></i>{{.T "legend.error"}}</li>
+</ul>
+{{end}}
+
+
+{{define "model"}}{{template "shell-start" .}}
+<header class="page-head">
+  <p class="eyebrow">{{.T "model.eyebrow"}}</p>
+  <h1>{{.T "nav.model"}}</h1>
+  <p class="lede">{{.T "model.lede"}}</p>
+</header>
+{{if .M.Tables}}
+<div class="diagram-box">
+  <div class="diagram-tools">
+    <div class="field-inline dg-search" data-js>
+      {{.Icon "search"}}
+      <label for="er-search" class="vh">{{.T "dg.search"}}</label>
+      <input id="er-search" type="search" placeholder="{{.T "dg.search"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-dg-search>
+      <span class="dg-count" aria-live="polite"></span>
+      <button type="button" class="icon-btn icon-btn-sm" data-dg-step="-1" aria-label="{{.T "dg.prev"}}" title="{{.T "dg.prev"}} (Shift + Enter)" disabled>{{.Icon "chevron-up"}}</button>
+      <button type="button" class="icon-btn icon-btn-sm" data-dg-step="1" aria-label="{{.T "dg.next"}}" title="{{.T "dg.next"}} (Enter)" disabled>{{.Icon "chevron"}}</button>
+    </div>
+    <a class="btn btn-sm btn-ghost" href="{{.Prefix}}/diagrams/er.svg?download=1" download>{{.Icon "download"}}SVG</a>
+    <a class="btn btn-sm btn-ghost" href="{{.Prefix}}/diagrams/er.mmd?download=1" download>{{.Icon "download"}}Mermaid</a>
+    {{template "dg-zoom" .}}
+    <button type="button" class="icon-btn icon-btn-sm" data-fullscreen data-js aria-label="{{.T "dg.fullscreen"}}" title="{{.T "dg.fullscreen"}}">{{.Icon "expand"}}</button>
+  </div>
+  <figure class="diagram" tabindex="0">{{.ERSVG}}</figure>
+</div>
+{{end}}
+{{if .M.Tables}}
+<section class="section">
+  <div class="section-head">
+    <h2 class="h-section">{{.T "model.tables"}} <span class="count" data-list-count="tables">{{count "tables"}}</span></h2>
+    <div class="field-inline list-filter" data-js>
+      {{.Icon "filter"}}
+      <label for="tables-filter" class="vh">{{.T "model.filter"}}</label>
+      <input id="tables-filter" type="search" placeholder="{{.T "model.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="tables">
+    </div>
+  </div>
+  <div class="table-list" data-list="tables" data-page-size="10" data-empty="{{.T "model.noMatch"}}">
+  {{range .M.Tables}}
+  <section class="table-card" id="table-{{.Name}}" data-item data-filter="{{.Name}} {{.Model}} {{.Package}} {{.Doc}} {{range .Columns}}{{.Name}} {{end}}">
+    <h3 class="h-section"><a class="anchor" href="#table-{{.Name}}">{{$.Icon "database"}}<code>{{.Name}}</code></a> <span class="muted small">{{.Package}}.{{.Model}}</span> <span class="count">{{len .Columns}}</span></h3>
+    {{if .Doc}}<p>{{.Doc}}</p>{{end}}
+    <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th scope="col">{{$.T "col.column"}}</th><th scope="col">{{$.T "col.type"}}</th><th scope="col">{{$.T "col.constraints"}}</th><th scope="col">{{$.T "col.description"}}</th></tr></thead>
+      <tbody data-list="columns-{{.Name}}" data-page-size="20" data-mode="more">
+      {{range .Columns}}
+      <tr data-item>
+        <td data-label="{{$.T "col.column"}}"><code class="pname mq"><span class="mq-t">{{.Name}}</span></code></td>
+        <td data-label="{{$.T "col.type"}}"><code class="type mq"><span class="mq-t">{{.Type}}</span></code></td>
+        <td data-label="{{$.T "col.constraints"}}">{{if .PrimaryKey}}<span class="tag tag-key">{{$.Icon "key"}}{{$.T "col.pk"}}</span> {{end}}{{if .AutoIncrement}}<span class="tag">{{$.T "col.autoinc"}}</span> {{end}}{{if .Unique}}<span class="tag">{{$.T "col.unique"}}</span> {{end}}{{if .Index}}<span class="tag">{{$.T "col.index"}}</span> {{end}}{{if not .Nullable}}<span class="tag">{{$.T "col.notnull"}}</span> {{end}}{{if .Default}}<span class="tag">{{$.T "col.default"}} {{.Default}}</span> {{end}}{{if .ForeignKey}}<span class="tag tag-fk mq-host">{{$.Icon "link"}}<span class="mq"><span class="mq-t">{{.ForeignKey}}</span></span></span>{{end}}</td>
+        <td data-label="{{$.T "col.description"}}" class="td-desc">{{.Description}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+  </section>
+  {{end}}
+  </div>
+</section>
+{{else}}
+<div class="empty-state small-state"><h2>{{.T "model.none"}}</h2><p>{{.T "model.none.text"}}</p></div>
+{{end}}
+{{template "shell-end" .}}{{end}}
+
+
+{{define "architecture"}}{{template "shell-start" .}}
+<header class="page-head">
+  <p class="eyebrow">{{.T "arch.eyebrow"}}</p>
+  <h1>{{.T "nav.architecture"}}</h1>
+  <p class="lede">{{.T "arch.lede"}}</p>
+</header>
+<div class="diagram-box">
+  <div class="diagram-tools">
+    <a class="btn btn-sm btn-ghost" href="{{.Prefix}}/diagrams/architecture.svg?download=1" download>{{.Icon "download"}}SVG</a>
+    <a class="btn btn-sm btn-ghost" href="{{.Prefix}}/diagrams/architecture.mmd?download=1" download>{{.Icon "download"}}Mermaid</a>
+    {{template "dg-zoom" .}}
+    <button type="button" class="icon-btn icon-btn-sm" data-fullscreen data-js aria-label="{{.T "dg.fullscreen"}}" title="{{.T "dg.fullscreen"}}">{{.Icon "expand"}}</button>
+  </div>
+  <figure class="diagram" tabindex="0">{{.ArchSVG}}</figure>
+</div>
+
+<section class="section">
+  <h2 class="h-section">{{.T "arch.rules"}}</h2>
+  <ul class="rules" role="list">{{range .M.Architecture.Rules}}<li>{{$.Icon "shield"}}<span>{{$.Phrase .}}</span></li>{{end}}</ul>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <h2 class="h-section">{{.T "stat.usecases"}} <span class="count" data-list-count="usecases">{{count "usecases"}}</span></h2>
+    {{if gt (count "usecases") 8}}<div class="field-inline list-filter" data-js>
+      {{.Icon "filter"}}
+      <label for="usecases-filter" class="vh">{{.T "arch.filter"}}</label>
+      <input id="usecases-filter" type="search" placeholder="{{.T "arch.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="usecases">
+    </div>{{end}}
+  </div>
+  <div class="table-wrap">
+  <table class="tbl">
+    <thead><tr><th scope="col">{{.T "col.usecase"}}</th><th scope="col">{{.T "col.impl"}}</th><th scope="col">{{.T "nav.errors"}}</th><th scope="col">{{.T "nav.endpoints"}}</th></tr></thead>
+    <tbody data-list="usecases" data-page-size="25" data-empty="{{.T "arch.noMatch"}}">
+    {{range .M.UseCases}}
+    <tr data-item>
+      <td data-label="{{$.T "col.usecase"}}"><code class="pname mq"><span class="mq-t">{{.ID}}</span></code>{{if .Transactional}} <span class="tag">{{$.Icon "lock"}}{{$.T "arch.tx"}}</span>{{end}}{{if .Summary}}<div class="muted small">{{.Summary}}</div>{{end}}</td>
+      <td data-label="{{$.T "col.impl"}}"><code class="mq"><span class="mq-t">{{.Impl}}</span></code>{{if .Source}}<div class="muted small mq"><span class="mq-t">{{.Source}}</span></div>{{end}}</td>
+      <td data-label="{{$.T "nav.errors"}}">{{range .Errors}}<a class="code-link" href="{{$.Prefix}}/errors#err-{{.}}"><code class="mq"><span class="mq-t">{{.}}</span></code></a> {{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .ID}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4" class="muted">{{.T "arch.noUseCases"}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{{range $dir := (list "inbound" "outbound")}}
+<section class="section">
+  <h2 class="h-section">{{$.T (printf "arch.ports.%s" $dir)}}</h2>
+  <div class="ports" data-list="ports-{{$dir}}" data-page-size="6" data-mode="more">
+  {{range ports $dir}}
+  <article class="card port" data-item>
+    <h3><code>{{.Name}}</code> <span class="muted small">{{.Package}}</span></h3>
+    {{if .Doc}}<p>{{.Doc}}</p>{{end}}
+    {{if .Impls}}<p class="small">{{$.T "arch.implBy"}} {{range $i, $x := .Impls}}{{if $i}}, {{end}}<code>{{$x}}</code>{{end}}</p>{{end}}
+    <ul class="methods" role="list">
+      {{range .Methods}}
+      <li>
+        <code class="sig">{{.Name}}{{.Signature}}</code>
+        {{if .Doc}}<p class="muted small">{{.Doc}}</p>{{end}}
+        {{if .Tables}}<p class="small">{{$.Icon "database"}}{{$.TableOps .Tables}}</p>{{end}}
+        {{if .Errors}}<p class="small">{{$.Icon "alert"}}{{range .Errors}}<a class="code-link" href="{{$.Prefix}}/errors#err-{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
+      </li>
+      {{end}}
+    </ul>
+  </article>
+  {{else}}
+  <p class="muted">{{$.T "arch.none"}}</p>
+  {{end}}
+  </div>
+</section>
+{{end}}
+{{template "shell-end" .}}{{end}}
+
+
+{{define "errors"}}{{template "shell-start" .}}
+<header class="page-head">
+  <p class="eyebrow">{{.T "err.eyebrow"}}</p>
+  <h1>{{.T "nav.errors"}}</h1>
+  <p class="lede">{{.T "err.lede1"}} <code>application/problem+json</code>{{.T "err.lede2"}} <code>code</code> {{.T "err.lede3"}}</p>
+</header>
+<div class="toolbar" data-js>
+  <div class="field-inline">
+    {{.Icon "filter"}}
+    <label for="errors-filter" class="vh">{{.T "err.filter"}}</label>
+    <input id="errors-filter" type="search" placeholder="{{.T "err.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="errors builtin">
+  </div>
+</div>
+<section class="section">
+  <h2 class="h-section">{{.T "err.app"}} <span class="count" data-list-count="errors">{{count "errors"}}</span></h2>
+  <div class="table-wrap">
+  <table class="tbl err-table">
+    <thead><tr><th scope="col">{{.T "col.code"}}</th><th scope="col">{{.T "col.status"}}</th><th scope="col">{{.T "col.message"}}</th><th scope="col">{{.T "nav.endpoints"}}</th></tr></thead>
+    <tbody data-list="errors" data-page-size="25" data-empty="{{.T "err.noMatch"}}">
+    {{range userErrors}}
+    <tr id="err-{{.Code}}" data-item>
+      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{.Package}}.{{.Var}}</span></div></td>
+      <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
+      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
+      <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .Code}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4" class="muted">{{.T "err.none"}} <code>var ErrX = fault.NotFound("code", "Message.")</code>.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+<section class="section">
+  <h2 class="h-section">{{.T "err.framework"}} <span class="count" data-list-count="builtin">{{len builtinErrors}}</span></h2>
+  <p class="muted">{{.T "err.framework.text"}}</p>
+  <div class="table-wrap">
+  <table class="tbl err-table">
+    <thead><tr><th scope="col">{{.T "col.code"}}</th><th scope="col">{{.T "col.status"}}</th><th scope="col">{{.T "col.message"}}</th></tr></thead>
+    <tbody data-list="builtin" data-page-size="25" data-empty="{{.T "err.noMatch"}}">
+    {{range builtinErrors}}
+    <tr id="err-{{.Code}}" data-item>
+      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code></td>
+      <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
+      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{template "shell-end" .}}{{end}}
+
+{{define "deadletters"}}{{template "shell-start" .}}
+{{if .DeadTopic}}
+<p class="dl-back"><a class="btn btn-sm btn-ghost" href="{{.Prefix}}/dead-letters">{{.Icon "arrow-left"}}{{.T "dl.back"}}</a></p>
+<header class="page-head">
+  <p class="eyebrow">{{.T "nav.deadLetters"}}</p>
+  <h1 class="dl-topic-name"><code class="mq"><span class="mq-t">{{.DeadTopic}}</span></code></h1>
+  {{range .DeadTopics}}{{if eq .Topic $.DeadTopic}}
+  <ul class="chips" role="list">
+    <li class="chip"><span class="chip-k">{{$.T "dl.col.count"}}</span><span class="pill {{if gt .Count 0}}pill-warn{{else}}pill-ok{{end}}">{{.Count}}</span></li>
+    <li class="chip"><span class="chip-k">{{$.T "dl.col.oldest"}}</span>{{if .Since}}<time datetime="{{.Oldest.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Since}}</time>{{else}}<span>{{$.T "dl.none"}}</span>{{end}}</li>
+    <li class="chip"><span class="chip-k">{{$.T "dl.col.limit"}}</span>{{if gt .Limit 0}}<span class="dl-meter"><meter min="0" max="100" high="80" optimum="0" value="{{.Percent}}"></meter> <span>{{$.T "dl.limitUse" .Percent .Limit}}</span></span>{{else}}<span>{{$.T "dl.noLimit"}}</span>{{end}}</li>
+  </ul>
+  {{end}}{{end}}
+</header>
+{{else}}
+<header class="page-head">
+  <p class="eyebrow">{{.T "dl.eyebrow"}}</p>
+  <h1>{{.T "nav.deadLetters"}}</h1>
+  <p class="lede">{{.T "dl.lede"}}</p>
+</header>
+{{end}}
+{{if .Error}}<p class="alert" role="alert">{{.Icon "alert"}}<span>{{.Error}}</span></p>{{end}}
+{{with .DeadDone}}{{$ok := or (eq . "requeued") (eq . "discarded")}}<p class="{{if $ok}}notice{{else}}alert{{end}}" role="status">{{if $ok}}{{$.Icon "check"}}{{else}}{{$.Icon "alert"}}{{end}}<span>{{if eq . "requeued"}}{{$.T "dl.done.requeued" $.DeadCount}}{{else if eq . "discarded"}}{{$.T "dl.done.discarded" $.DeadCount}}{{else if eq . "none"}}{{$.T "dl.done.none"}}{{else if eq . "gone"}}{{$.T "dl.done.gone"}}{{else if eq . "partial"}}{{$.T "dl.done.partial" $.DeadCount}}{{else}}{{$.T "dl.done.error"}}{{end}}</span></p>{{end}}
+{{if not .Error}}
+{{if not .DeadTopic}}
+<section class="section">
+  <div class="section-head">
+    <h2 class="h-section">{{.T "dl.topics"}} <span class="count" data-list-count="topics">{{len .DeadTopics}}</span></h2>
+    {{if gt (len .DeadTopics) 8}}<div class="field-inline list-filter" data-js>
+      {{.Icon "filter"}}
+      <label for="topics-filter" class="vh">{{.T "dl.filterTopics"}}</label>
+      <input id="topics-filter" type="search" placeholder="{{.T "dl.filterTopics"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="topics">
+    </div>{{end}}
+  </div>
+  <div class="table-wrap">
+  <table class="tbl dl-topics">
+    <thead><tr><th scope="col">{{.T "dl.col.topic"}}</th><th scope="col">{{.T "dl.col.count"}}</th><th scope="col">{{.T "dl.col.oldest"}}</th><th scope="col">{{.T "dl.col.limit"}}</th><th scope="col"><span class="vh">{{.T "dl.open"}}</span></th></tr></thead>
+    <tbody data-list="topics" data-page-size="25" data-empty="{{.T "dl.noMatch"}}">
+    {{range .DeadTopics}}
+    <tr data-item>
+      <td data-label="{{$.T "dl.col.topic"}}"><code class="pname mq"><span class="mq-t">{{.Topic}}</span></code></td>
+      <td data-label="{{$.T "dl.col.count"}}"><span class="pill {{if gt .Count 0}}pill-warn{{else}}pill-ok{{end}}">{{.Count}}</span></td>
+      <td data-label="{{$.T "dl.col.oldest"}}">{{if .Since}}<time datetime="{{.Oldest.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Since}}</time>{{else}}<span class="muted">{{$.T "dl.none"}}</span>{{end}}</td>
+      <td data-label="{{$.T "dl.col.limit"}}">{{if gt .Limit 0}}<span class="dl-meter"><meter min="0" max="100" high="80" optimum="0" value="{{.Percent}}"></meter> <span class="muted small">{{$.T "dl.limitUse" .Percent .Limit}}</span></span>{{else}}<span class="muted">{{$.T "dl.noLimit"}}</span>{{end}}</td>
+      <td><a class="btn btn-sm btn-ghost" href="{{$.DeadURL .Topic ""}}">{{$.T "dl.open"}}{{$.Icon "arrow-right"}}</a></td>
+    </tr>
+    {{else}}
+    <tr><td colspan="5" class="muted">{{.T "dl.noTopics"}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+{{with .DeadTopic}}
+<section class="section" id="letters">
+  {{if $.DeadLetters}}
+  <div class="section-head">
+    <h2 class="h-section">{{$.T "dl.letters" .}} <span class="count" data-list-count="letters">{{len $.DeadLetters}}</span></h2>
+    <div class="field-inline list-filter" data-js>
+      {{$.Icon "filter"}}
+      <label for="letters-filter" class="vh">{{$.T "dl.filterPage"}}</label>
+      <input id="letters-filter" type="search" placeholder="{{$.T "dl.filterPage"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="letters">
+    </div>
+  </div>
+  <form method="post" action="{{$.Prefix}}/dead-letters" class="dl-form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="topic" value="{{.}}">
+    {{with $.DeadAfter}}<input type="hidden" name="after" value="{{.}}">{{end}}
+    {{if and $.DeadAfter $.DeadPage}}<input type="hidden" name="page" value="{{$.DeadPage}}">{{end}}
+    <div class="toolbar dl-actions">
+      <label class="dl-check-all" data-js><input type="checkbox" data-check-all="id"> {{$.T "dl.selectAll"}}</label>
+      <button class="btn btn-sm" type="submit" name="action" value="requeue" data-confirm="{{$.T "dl.confirmRequeue"}}">{{$.Icon "rotate"}}{{$.T "dl.requeue"}}</button>
+      <button class="btn btn-sm btn-ghost dl-danger" type="submit" name="action" value="discard" data-confirm="{{$.T "dl.confirmDiscard"}}">{{$.Icon "x"}}{{$.T "dl.discard"}}</button>
+    </div>
+    <noscript><p class="muted small">{{$.T "dl.noScript"}}</p></noscript>
+    <div class="table-wrap">
+    <table class="tbl dl-table">
+      <thead><tr><th scope="col"><span class="vh">{{$.T "dl.col.select"}}</span></th><th scope="col">{{$.T "dl.col.id"}}</th><th scope="col">{{$.T "dl.col.group"}}</th><th scope="col">{{$.T "dl.col.attempts"}}</th><th scope="col">{{$.T "dl.col.error"}}</th><th scope="col">{{$.T "dl.col.message"}}</th></tr></thead>
+      <tbody data-list="letters" data-empty="{{$.T "dl.noMatch"}}">
+      {{range $.DeadLetters}}
+      <tr data-item>
+        <td data-label="{{$.T "dl.col.select"}}"><input type="checkbox"{{if .Fixed}} disabled{{else}} name="id" value="{{.ID}}"{{end}} aria-label="{{$.T "dl.selectOne" .ID}}"></td>
+        <td data-label="{{$.T "dl.col.id"}}"><code class="mq"><span class="mq-t">{{.ID}}</span></code></td>
+        <td data-label="{{$.T "dl.col.group"}}"><code class="mq"><span class="mq-t">{{.Group}}</span></code></td>
+        <td data-label="{{$.T "dl.col.attempts"}}">{{.Attempts}}</td>
+        <td data-label="{{$.T "dl.col.error"}}" class="dl-error">{{.Error}}</td>
+        <td data-label="{{$.T "dl.col.message"}}">
+          <details class="dl-message">
+            <summary><code class="mq"><span class="mq-t">{{.MessageID}}</span></code></summary>
+            <dl class="dl-meta">
+              {{with .When}}<dt>{{$.T "dl.sent"}}</dt><dd>{{.}}</dd>{{end}}
+              {{with .Key}}<dt>{{$.T "dl.key"}}</dt><dd><code>{{.}}</code></dd>{{end}}
+              {{range .HeaderKVs}}<dt><code>{{index . 0}}</code></dt><dd><code>{{index . 1}}</code></dd>{{end}}
+              {{with .MoreHeaders}}<dt>{{$.T "dl.headers"}}</dt><dd class="muted">{{$.T "dl.moreHeaders" .}}</dd>{{end}}
+            </dl>
+            <p class="muted small">{{$.T "dl.payload"}}{{if .Truncated}} · {{$.T "dl.truncated" (len .Payload)}}{{end}}</p>
+            {{if .Binary}}<p class="muted">{{$.T "dl.binary" (len .Payload)}}</p>{{else}}<pre class="code dl-payload"><code>{{.Body}}</code></pre>{{end}}
+          </details>
+        </td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+  </form>
+  <nav class="pager dl-pager" aria-label="{{$.T "dl.pages"}}">
+    <span class="pager-status">{{if $.DeadPage}}<strong class="pager-of">{{$.T "dl.pageOf" $.DeadPage $.DeadPages}}</strong> · {{end}}{{$.T "dl.pageInfo" (len $.DeadLetters) $.DeadTotal}}</span>
+    {{if or $.DeadAfter $.DeadNext}}<span class="pager-btns">
+      {{if $.DeadAfter}}<a class="btn btn-sm btn-ghost" href="{{$.DeadURL . ""}}">{{$.Icon "chevrons-left"}}{{$.T "dl.first"}}</a>{{end}}
+      {{if $.DeadNext}}<a class="btn btn-sm" href="{{$.DeadNextURL}}">{{$.T "dl.next"}}{{$.Icon "arrow-right"}}</a>{{end}}
+    </span>{{end}}
+  </nav>
+  {{else}}
+  <h2 class="h-section">{{$.T "dl.letters" .}}</h2>
+  <p class="muted">{{$.T "dl.empty"}}</p>
+  {{if $.DeadAfter}}<p><a class="btn btn-sm btn-ghost" href="{{$.DeadURL . ""}}">{{$.Icon "chevrons-left"}}{{$.T "dl.first"}}</a></p>{{end}}
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{template "shell-end" .}}{{end}}
+
+{{define "tasks"}}{{template "shell-start" .}}
+{{if .Task}}
+<p class="dl-back"><a class="btn btn-sm btn-ghost" href="{{.Prefix}}/tasks">{{.Icon "arrow-left"}}{{.T "tk.back"}}</a></p>
+<header class="page-head">
+  <p class="eyebrow">{{.T "nav.tasks"}}</p>
+  <h1 class="dl-topic-name"><code class="mq"><span class="mq-t">{{.Task}}</span></code></h1>
+  {{range .Tasks}}{{if eq .Name $.Task}}
+  {{with .Description}}<p class="lede">{{.}}</p>{{end}}
+  <ul class="chips" role="list">
+    <li class="chip"><span class="chip-k">{{$.T "tk.col.schedule"}}</span><code>{{$.Schedule .When}}</code>{{with .Zone}}<span class="muted">{{.}}</span>{{end}}</li>
+    <li class="chip"><span class="chip-k">{{$.T "tk.col.next"}}</span>{{if .Running}}<span class="pill pill-ok">{{$.Icon "rotate"}}{{$.T "tk.running"}}</span>{{else if not .Requested.IsZero}}<span class="pill pill-ok">{{$.Icon "clock"}}{{$.T "tk.requested"}}</span>{{end}}{{if .Paused}}<span class="pill pill-warn">{{$.T "tk.paused"}}</span>{{else if .Next.IsZero}}<span class="muted">{{$.T "tk.none"}}</span>{{else}}<time datetime="{{.Next.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .Next}}</time>{{end}}</li>
+    <li class="chip"><span class="chip-k">{{$.T "tk.col.last"}}</span>{{if .LastOutcome}}<span class="pill {{$.OutcomePill .LastOutcome}}">{{$.Outcome .LastOutcome}}</span><time datetime="{{.LastStarted.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .LastStarted}}</time><span class="muted">{{$.T "tk.took" .Took}}</span>{{else}}<span class="muted">{{$.T "tk.never"}}</span>{{end}}</li>
+  </ul>
+  {{if .Running}}<p class="muted small tk-note">{{$.T "tk.runningSince" ($.When .Running.Started) .Running.Replica}}</p>{{end}}
+  {{if not .RetryAt.IsZero}}<p class="muted small tk-note">{{$.T "tk.retryAt" ($.When .RetryAt)}}</p>{{end}}
+  {{if and .LastOutcome (ne .LastOutcome "success")}}{{if .LastError}}<p class="small tk-note dl-error">{{$.Reason .LastOutcome .LastError}}</p>{{end}}{{if not .LastSuccess.IsZero}}<p class="muted small tk-note">{{$.T "tk.lastSuccess" ($.When .LastSuccess)}}</p>{{end}}{{end}}
+  <div class="tk-page-actions">
+    <form method="post" action="{{$.Prefix}}/tasks" class="tk-actions">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="task" value="{{.Name}}">
+      <button class="btn btn-sm" type="submit" name="action" value="run"{{if .Running}} disabled{{end}} data-confirm="{{$.T "tk.confirmRun" .Name}}">{{$.Icon "send"}}{{$.T "tk.run"}}</button>
+      {{if .Paused}}<button class="btn btn-sm btn-ghost" type="submit" name="action" value="resume">{{$.T "tk.resume"}}</button>{{else}}<button class="btn btn-sm btn-ghost" type="submit" name="action" value="pause" data-confirm="{{$.T "tk.confirmPause" .Name}}">{{$.T "tk.pause"}}</button>{{end}}
+    </form>
+    <a class="btn btn-sm btn-ghost" href="{{$.TaskURL .Name}}">{{$.Icon "rotate"}}{{$.T "tk.refresh"}}</a>
+  </div>
+  {{end}}{{end}}
+</header>
+{{else}}
+<header class="page-head">
+  <p class="eyebrow">{{.T "tk.eyebrow"}}</p>
+  <h1>{{.T "nav.tasks"}}</h1>
+  <p class="lede">{{.T "tk.lede"}}</p>
+</header>
+{{end}}
+{{if .Error}}<p class="alert" role="alert">{{.Icon "alert"}}<span>{{.Error}}</span></p>{{end}}
+{{with .TaskDone}}{{$ok := or (eq . "run") (eq . "pause") (eq . "resume")}}<p class="{{if $ok}}notice{{else}}alert{{end}}" role="status">{{if $ok}}{{$.Icon "check"}}{{else}}{{$.Icon "alert"}}{{end}}<span>{{if eq . "run"}}{{$.T "tk.done.run"}}{{else if eq . "running"}}{{$.T "tk.done.running"}}{{else if eq . "pause"}}{{$.T "tk.done.pause"}}{{else if eq . "resume"}}{{$.T "tk.done.resume"}}{{else}}{{$.T "tk.done.error"}}{{end}}</span></p>{{end}}
+{{if not .Error}}
+{{if not .Task}}
+<section class="section">
+  <div class="section-head tk-head">
+    <h2 class="h-section">{{.T "tk.tasks"}} <span class="count" data-list-count="tasks">{{len .Tasks}}</span></h2>
+    <div class="tk-tools">
+      {{if gt (len .Tasks) 8}}<div class="field-inline list-filter" data-js>
+        {{.Icon "filter"}}
+        <label for="tasks-filter" class="vh">{{.T "tk.filter"}}</label>
+        <input id="tasks-filter" type="search" placeholder="{{.T "tk.filter"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="tasks">
+      </div>{{end}}
+      <a class="btn btn-sm btn-ghost" href="{{.Prefix}}/tasks">{{.Icon "rotate"}}{{.T "tk.refresh"}}</a>
+    </div>
+  </div>
+  <div class="table-wrap">
+  <table class="tbl tk-tasks">
+    <thead><tr><th scope="col">{{.T "tk.col.task"}}</th><th scope="col">{{.T "tk.col.schedule"}}</th><th scope="col">{{.T "tk.col.next"}}</th><th scope="col">{{.T "tk.col.last"}}</th><th scope="col"><span class="vh">{{.T "tk.col.actions"}}</span></th></tr></thead>
+    <tbody data-list="tasks" data-page-size="25" data-empty="{{.T "tk.noMatch"}}">
+    {{range .Tasks}}
+    <tr data-item>
+      <td data-label="{{$.T "tk.col.task"}}"><a class="tk-name" href="{{$.TaskURL .Name}}"><code class="pname mq"><span class="mq-t">{{.Name}}</span></code></a>{{with .Description}}<p class="muted small tk-note">{{.}}</p>{{end}}</td>
+      <td data-label="{{$.T "tk.col.schedule"}}"><code>{{$.Schedule .When}}</code>{{with .Zone}}<p class="muted small tk-note">{{.}}</p>{{end}}</td>
+      <td data-label="{{$.T "tk.col.next"}}">
+        {{if .Running}}<span class="pill pill-ok">{{$.Icon "rotate"}}{{$.T "tk.running"}}</span><p class="muted small tk-note">{{$.T "tk.runningSince" ($.When .Running.Started) .Running.Replica}}</p>{{else if not .Requested.IsZero}}<span class="pill pill-ok">{{$.Icon "clock"}}{{$.T "tk.requested"}}</span>{{end}}
+        {{if .Paused}}<span class="pill pill-warn">{{$.T "tk.paused"}}</span>{{else if .Next.IsZero}}<span class="muted">{{$.T "tk.none"}}</span>{{else}}<time datetime="{{.Next.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .Next}}</time>{{end}}
+        {{if not .RetryAt.IsZero}}<p class="muted small tk-note">{{$.T "tk.retryAt" ($.When .RetryAt)}}</p>{{end}}
+      </td>
+      <td data-label="{{$.T "tk.col.last"}}">
+        {{if .LastOutcome}}<span class="pill {{$.OutcomePill .LastOutcome}}">{{$.Outcome .LastOutcome}}</span> <time datetime="{{.LastStarted.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .LastStarted}}</time> <span class="muted small">{{$.T "tk.took" .Took}}</span>
+        {{if ne .LastOutcome "success"}}{{if .LastError}}<p class="small tk-note dl-error">{{$.Reason .LastOutcome .LastError}}</p>{{end}}{{if not .LastSuccess.IsZero}}<p class="muted small tk-note">{{$.T "tk.lastSuccess" ($.When .LastSuccess)}}</p>{{end}}{{end}}
+        {{else}}<span class="muted">{{$.T "tk.never"}}</span>{{end}}
+      </td>
+      <td class="tk-cell">
+        <form method="post" action="{{$.Prefix}}/tasks" class="tk-actions">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="task" value="{{.Name}}">
+          <button class="btn btn-sm" type="submit" name="action" value="run"{{if .Running}} disabled{{end}} data-confirm="{{$.T "tk.confirmRun" .Name}}">{{$.Icon "send"}}{{$.T "tk.run"}}</button>
+          {{if .Paused}}<button class="btn btn-sm btn-ghost" type="submit" name="action" value="resume">{{$.T "tk.resume"}}</button>{{else}}<button class="btn btn-sm btn-ghost" type="submit" name="action" value="pause" data-confirm="{{$.T "tk.confirmPause" .Name}}">{{$.T "tk.pause"}}</button>{{end}}
+        </form>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="5" class="muted">{{.T "tk.noTasks"}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+{{with .Task}}
+<section class="section" id="runs">
+  {{if $.TaskRuns}}
+  <div class="section-head">
+    <h2 class="h-section">{{$.T "tk.runs" .}} <span class="count" data-list-count="runs">{{len $.TaskRuns}}</span></h2>
+    <div class="field-inline list-filter" data-js>
+      {{$.Icon "filter"}}
+      <label for="runs-filter" class="vh">{{$.T "tk.filterRuns"}}</label>
+      <input id="runs-filter" type="search" placeholder="{{$.T "tk.filterRuns"}}" autocomplete="off" spellcheck="false" enterkeyhint="search" data-list-filter="runs">
+    </div>
+  </div>
+  <div class="table-wrap">
+  <table class="tbl tk-runs">
+    <thead><tr><th scope="col">{{$.T "tk.col.number"}}</th><th scope="col">{{$.T "tk.col.outcome"}}</th><th scope="col">{{$.T "tk.col.trigger"}}</th><th scope="col">{{$.T "tk.col.due"}}</th><th scope="col">{{$.T "tk.col.started"}}</th><th scope="col">{{$.T "tk.col.took"}}</th><th scope="col">{{$.T "tk.col.replica"}}</th></tr></thead>
+    <tbody data-list="runs" data-page-size="15" data-empty="{{$.T "tk.noMatch"}}">
+    {{range $.TaskRuns}}
+    <tr data-item>
+      <td data-label="{{$.T "tk.col.number"}}">{{.Number}}</td>
+      <td data-label="{{$.T "tk.col.outcome"}}"><span class="pill {{$.OutcomePill .Outcome}}">{{$.Outcome .Outcome}}</span>{{if .Error}}<p class="small tk-note dl-error">{{$.Reason .Outcome .Error}}</p>{{end}}{{if not .RetryAt.IsZero}}<p class="muted small tk-note">{{$.T "tk.retryAt" ($.When .RetryAt)}}</p>{{end}}</td>
+      <td data-label="{{$.T "tk.col.trigger"}}">{{if eq .Trigger "manual"}}{{$.T "tk.trigger.manual"}}{{else}}{{$.T "tk.trigger.schedule"}}{{end}}{{if gt .Attempt 1}} <span class="muted small">{{$.T "tk.attempt" .Attempt}}</span>{{end}}</td>
+      <td data-label="{{$.T "tk.col.due"}}"><time datetime="{{.Due.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .Due}}</time></td>
+      <td data-label="{{$.T "tk.col.started"}}"><time datetime="{{.Started.UTC.Format "2006-01-02T15:04:05Z"}}">{{$.When .Started}}</time></td>
+      <td data-label="{{$.T "tk.col.took"}}">{{.Took}}</td>
+      <td data-label="{{$.T "tk.col.replica"}}"><code class="mq"><span class="mq-t">{{.Replica}}</span></code></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}
+  <h2 class="h-section">{{$.T "tk.runs" .}}</h2>
+  <p class="muted">{{$.T "tk.noRuns"}}</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{template "shell-end" .}}{{end}}
+
+{{/* ep-minis lists the endpoints that use something: the first six, then the
+     rest behind a disclosure, so a code used everywhere stays one cell. */}}
+{{define "ep-minis"}}{{$p := .p}}{{range first 6 .eps}}{{template "ep-mini" (args "p" $p "ep" .)}}{{end}}{{with rest 6 .eps}}<details class="more-list"><summary>{{$p.T "list.more" (len .)}}</summary>{{range .}}{{template "ep-mini" (args "p" $p "ep" .)}}{{end}}</details>{{end}}{{end}}
+
+{{define "ep-mini"}}<a class="ep-mini" href="{{.p.Prefix}}/endpoints/{{.ep.ID}}"><span class="method {{methodClass .ep.Method}}">{{.ep.Method}}</span><code class="mq"><span class="mq-t">{{.ep.Path}}</span></code></a>{{end}}
+
+{{/* dg-zoom: the zoom of a diagram box (app.js). The middle button shows the
+     scale and fits the diagram back into the box. */}}
+{{define "dg-zoom"}}<span class="dg-hint" data-js>{{.T "dg.hint"}}</span>
+<span class="dg-zoom" role="group" aria-label="{{.T "dg.zoom"}}" data-js>
+  <button type="button" class="icon-btn icon-btn-sm" data-zoom="out" aria-label="{{.T "dg.zoomOut"}}" title="{{.T "dg.zoomOut"}} (−)">{{.Icon "minus"}}</button>
+  <button type="button" class="btn btn-sm btn-ghost dg-level" data-zoom="fit" aria-label="{{.T "dg.zoomFit"}}" title="{{.T "dg.zoomFit"}} (0)">100%</button>
+  <button type="button" class="icon-btn icon-btn-sm" data-zoom="in" aria-label="{{.T "dg.zoomIn"}}" title="{{.T "dg.zoomIn"}} (+)">{{.Icon "plus"}}</button>
+</span>{{end}}

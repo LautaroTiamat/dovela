@@ -1,0 +1,93 @@
+# Results of gosec and CodeQL that were reviewed and are not vulnerabilities.
+# scripts/security/security.sh marks every other result NEW and fails.
+#
+# Format: tool rule path # why it is safe
+# Lines are matched without line numbers, so a reason must hold for every
+# use of the rule in the file. Review a file's entry again when it changes.
+
+# --- gosec ---
+
+# Integer conversions whose range is known.
+gosec G115 messaging/messaging.go # UUIDv7 layout: the millisecond clock is split into 16 and 32 bits on purpose.
+gosec G115 messaging/signing.go # the timestamp's bits are hashed as they are; signer and verifier encode it alike.
+gosec G115 rt/strict.go # byte(r) only after r < utf8.RuneSelf, so r is ASCII.
+gosec G115 contrib/grpcdovela/convert.go # nanos of google.protobuf.Timestamp is an int32 field: its value fits.
+gosec G115 contrib/grpcdovela/json.go # nanos of google.protobuf.Timestamp is an int32 field: its value fits.
+gosec G115 contrib/grpcdovela/grpcdovela.go # MaxConcurrentStreams is clamped to 1<<31-1 before the conversion.
+gosec G115 contrib/grpcdovela/describe.go # oneof indexes count the fields of one message, far below 2^31.
+gosec G115 contrib/sqldovela/internal/dialect/dialect.go # the bits of a hash become the key of an advisory lock: any value will do.
+gosec G115 schedule/cron.go # a remainder of a division by a positive time.Duration: it is smaller, so it fits.
+
+# math/rand where unpredictability is not a security property.
+gosec G404 middleware.go # request IDs correlate logs and are no secret (CHANGELOG: math/rand/v2, seeded by the OS).
+gosec G404 events.go # spreads the reconnections and checks of event streams over time; nothing secret.
+gosec G118 live/hub.go # the cancel function is kept in the hub, and Close calls it.
+gosec G404 live/hub.go # random wait before following the broadcaster again, so replicas do not all return at once; nothing secret.
+gosec G101 sockets.go # the prefixes of the subprotocols in which browsers send credentials, not credentials.
+gosec G404 messaging/outbox.go # jitter of the retry backoff.
+gosec G404 contrib/sqldovela/queue/consume.go # spreads the retries over time, and the replicas over the jobs that are due; nothing secret.
+gosec G404 messaging/consumer.go # delay of the first inbox purge, so replicas started together do not purge at once.
+
+# Hard-coded "credentials" that are message texts and defaults.
+gosec G101 internal/ui/i18n.go # translations of the docs UI that mention keys and passwords.
+gosec G101 internal/config/config.go # the default dovela.json of a new project; it holds no secret.
+gosec G101 env/env.go # error messages about secret variables.
+
+# The dovela CLI runs tools and writes files of the user's own project.
+gosec G204 cmd/dovela/main.go # "dovela build" runs "go build" with the arguments the user typed.
+gosec G702 cmd/dovela/main.go # same call as G204.
+gosec G304 cmd/dovela/main.go # reads files of the project it is pointed at.
+gosec G304 internal/config/config.go # reads dovela.json of the project.
+gosec G304 internal/codegen/codegen.go # compares generated files with those on disk.
+gosec G304 internal/apicheck/apicheck.go # reads the API snapshot of the repository.
+gosec G304 internal/analyzer/analyzer.go # reads the sources of the project being analyzed.
+gosec G304 contrib/redisdovela/internal/redisopt/redisopt.go # reads REDIS_CA_FILE, a path set by the operator.
+gosec G301 internal/codegen/codegen.go # source directories of the project: 0755 like any checkout.
+gosec G301 internal/scaffold/scaffold.go # directories of a new project: 0755.
+gosec G301 internal/testmod/testmod.go # temporary modules of the tests.
+gosec G306 cmd/dovela/main.go # generated sources and dovela.json: 0644 like any source file.
+gosec G306 internal/codegen/codegen.go # generated sources: 0644.
+gosec G306 internal/apicheck/apicheck.go # the API snapshot, a source file: 0644.
+gosec G306 internal/testmod/testmod.go # temporary modules of the tests.
+
+# Docs UI output and cookies.
+gosec G203 internal/ui/render.go # template.HTML only for markup built here, with every value escaped (html.EscapeString, html/template).
+gosec G705 internal/ui/ui.go # the body is rendered by html/template or marshalled JSON, sent with its Content-Type and nosniff.
+gosec G124 internal/ui/ui.go # preference cookies (language, theme): Secure as configured, SameSite=Lax; the theme is read by app.js, so not HttpOnly.
+gosec G124 contrib/oidcdovela/docs.go # the sign-on flow cookie: HttpOnly, Secure as configured, SameSite=Lax because the provider redirects back cross-site.
+gosec G710 internal/ui/ui.go # targets go through safeNext and stay under the docs prefix.
+gosec G710 internal/ui/signin.go # safeNext and returnPath keep targets under the docs prefix; Start's URL is the configured provider's, checked to be http(s) with a host.
+
+# Errors that cannot happen or do not matter.
+gosec G104 contrib/grpcdovela/describe.go # hash.Hash.Write never returns an error.
+gosec G104 contrib/sqldovela/outbox/outbox.go # rows.Close on a path that already returns the Scan error.
+gosec G104 contrib/oteldovela/oteldovela.go # shutting down partial setup while returning the setup error.
+
+# The website generator (site/): a build tool run by CI on this repository's
+# own files; its output is static pages, never served by a Dovela application.
+gosec G203 site/site.go # template.HTML only for markup built here (sprite, icons, scripts whose hashes are in the CSP) and for HTML rendered by goldmark, which escapes raw HTML.
+gosec G203 site/home.go # template.HTML for the README rendered by goldmark (raw HTML escaped) and code escaped by codeBlock.
+gosec G203 site/showcase.go # template.HTML for SVG diagrams drawn by internal/diagram, which escapes every text.
+gosec G304 site/docs.go # reads the documents of the repository it is pointed at.
+gosec G304 site/site.go # reads the assets of site/ and the pages it has just written, to check their links.
+gosec G122 site/site.go # walks the directory it has just written, to check its links; nothing else writes there.
+gosec G304 site/main.go # the local preview reads 404.html from the directory it built.
+gosec G703 site/main.go # the local preview: the path is cleaned and joined under the built directory.
+gosec G301 site/site.go # the website is public: 0755 directories, as GitHub Pages publishes them.
+gosec G306 site/site.go # the website is public: 0644 pages, as GitHub Pages publishes them.
+
+# --- CodeQL ---
+
+codeql go/unvalidated-url-redirection internal/ui/ui.go # targets go through safeNext and stay under the docs prefix.
+codeql go/unvalidated-url-redirection internal/ui/signin.go # safeNext and returnPath; Start's URL is the configured provider's.
+codeql go/disabled-certificate-check run.go # the healthcheck command probes 127.0.0.1, sends nothing secret, and the certificate names the public host.
+codeql go/weak-sensitive-data-hashing options.go # SHA-256 of API keys, which must be long and random (weak ones are refused or warned about); not passwords.
+codeql go/clear-text-logging middleware.go # the access log and panic log carry route, status and validated request IDs, never credentials.
+codeql go/clear-text-logging contrib/redisdovela/redisdovela.go # logs the Redis key name and refresh interval of the revocation list, not keys.
+codeql go/log-injection middleware.go # slog's JSON and text handlers quote and escape every value.
+codeql go/log-injection internal/ui/signin.go # slog escapes values; the error comes from the provider exchange.
+codeql go/log-injection internal/ui/store.go # slog escapes values; the path is the request's.
+codeql go/log-injection internal/ui/deadletters.go # slog escapes values; the topic is one of the configured ones and the error may quote an ID of at most 64 bytes.
+codeql go/log-injection internal/ui/tasks.go # slog escapes values; the task is one of the registered ones, or at most 100 bytes of the form when they could not be read.
+gosec G404 contrib/kafkadovela/publish.go # picks the partition the first message goes to, to spread the load; nothing secret.
+gosec G404 contrib/kafkadovela/deadletters.go # random wait before trying a transaction again; nothing secret.

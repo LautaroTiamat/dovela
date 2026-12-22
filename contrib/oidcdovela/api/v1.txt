@@ -1,0 +1,38 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.ClientID string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.ClientSecret string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.Issuer string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.RedirectURL string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.RequireVerifiedEmail bool
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.RolesClaim []string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field DocsSettings.Scopes []string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.Algorithms []string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.Audience []string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.CAFile string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.ClockSkew time.Duration
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.Docs DocsSettings
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.HTTPTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.Issuer string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.JWKSURL string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.ScopesClaim []string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.SubjectClaim string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: field Settings.TokenType string
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: func New(Settings, ...Option) (*Verifier, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: func NewDocsSignIn(Settings, ...Option) (*DocsSignIn, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings, ...Option) (*Verifier, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: func WithHTTPClient(*net/http.Client) Option
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (*DocsSignIn) Finish(net/http.ResponseWriter, *net/http.Request) (github.com/LautaroTiamat/dovela.DocsReader, string, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (*DocsSignIn) Start(net/http.ResponseWriter, *net/http.Request, string) (string, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (*DocsSignIn) UseDocsStore(github.com/LautaroTiamat/dovela.DocsStore)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (*Verifier) Ready(context.Context) error
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (*Verifier) Verify(context.Context, string) (github.com/LautaroTiamat/dovela.Principal, error)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (DocsSettings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: method (Settings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: type DocsSettings struct
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: type DocsSignIn struct
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: type Option func(*Verifier)
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/oidcdovela: type Verifier struct

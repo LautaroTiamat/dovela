@@ -1,0 +1,454 @@
+// Package model defines the Dovela manifest: the description of an application
+// that the analyzer extracts at build time, the generator embeds in the
+// application, and the runtime serves (docs UI, meta API, OpenAPI).
+//
+// Compatibility: the manifest is versioned by Schema. Fields are only ever
+// added (with omitempty), never renamed, removed or repurposed, so a newer
+// runtime always understands a manifest produced by an older generator. If a
+// breaking change were ever unavoidable, it would get a new Schema number and
+// the runtime would keep a decoder for every older one.
+package model
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// SchemaVersion is the manifest schema produced by this version of Dovela.
+const SchemaVersion = 1
+
+// Manifest describes a whole application.
+type Manifest struct {
+	Schema       int          `json:"schema"`
+	Generator    string       `json:"generator"`
+	App          AppInfo      `json:"app"`
+	Security     Security     `json:"security"`
+	Endpoints    []Endpoint   `json:"endpoints"`
+	UseCases     []UseCase    `json:"use_cases"`
+	Ports        []Port       `json:"ports"`
+	Errors       []ErrorDef   `json:"errors"`
+	Tables       []Table      `json:"tables"`
+	Schemas      []Schema     `json:"schemas"`
+	Architecture Architecture `json:"architecture"`
+	Simulation   Simulation   `json:"simulation"`
+	SourceDigest string       `json:"source_digest,omitempty"`
+}
+
+// AppInfo is the application identity from dovela.json.
+type AppInfo struct {
+	Name        string `json:"name"`
+	Version     string `json:"version,omitempty"`
+	Description string `json:"description,omitempty"`
+	Module      string `json:"module"`
+}
+
+// Security describes how endpoints authenticate.
+type Security struct {
+	// APIKeyHeader is the header that carries the API key ("X-API-Key").
+	APIKeyHeader string `json:"api_key_header"`
+}
+
+// Security schemes of an endpoint. An endpoint's Security is "none" or the
+// schemes it accepts, in this order and space separated ("apikey bearer"
+// accepts either).
+const (
+	SecurityNone   = "none"
+	SecurityAPIKey = "apikey"
+	SecurityBearer = "bearer"
+)
+
+// ParseSecurity validates a security value ("none", or schemes separated by
+// spaces) and returns it in canonical form: "bearer apikey" becomes
+// "apikey bearer".
+func ParseSecurity(s string) (string, bool) {
+	f := strings.Fields(s)
+	if len(f) == 1 && f[0] == SecurityNone {
+		return SecurityNone, true
+	}
+	var key, bearer bool
+	for _, x := range f {
+		switch {
+		case x == SecurityAPIKey && !key:
+			key = true
+		case x == SecurityBearer && !bearer:
+			bearer = true
+		default:
+			return "", false
+		}
+	}
+	switch {
+	case key && bearer:
+		return SecurityAPIKey + " " + SecurityBearer, true
+	case key:
+		return SecurityAPIKey, true
+	case bearer:
+		return SecurityBearer, true
+	}
+	return "", false
+}
+
+// HasScheme reports whether security accepts scheme.
+func HasScheme(security, scheme string) bool {
+	return slices.Contains(strings.Fields(security), scheme)
+}
+
+// ValidScope reports whether s is an OAuth 2.0 scope token (RFC 6749 §3.3):
+// printable ASCII without spaces, quotes or backslashes.
+func ValidScope(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// Endpoint is one HTTP route.
+type Endpoint struct {
+	ID          string `json:"id"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Summary     string `json:"summary"`
+	Description string `json:"description,omitempty"`
+	Tag         string `json:"tag"`
+	Security    string `json:"security"`
+	// Scopes are the scopes a bearer token, or a named API key that has
+	// scopes, must grant, all of them.
+	Scopes  []string `json:"scopes,omitempty"`
+	Handler string   `json:"handler"`
+	Package string   `json:"package"`
+	Source  string   `json:"source,omitempty"`
+	Status  int      `json:"status"`
+	Params  []Param  `json:"params,omitempty"`
+	Body    *TypeRef `json:"body,omitempty"`
+	Output  *TypeRef `json:"output,omitempty"`
+	// Stream reports that the response is a stream of events (text/event-stream)
+	// with Output as the data of each.
+	Stream bool `json:"stream,omitempty"`
+	// Message is what the client sends; only a WebSocket has it, and its
+	// Stream is true.
+	Message    *TypeRef `json:"message,omitempty"`
+	UseCases   []string `json:"use_cases,omitempty"`
+	Errors     []string `json:"errors,omitempty"`
+	Responses  []Reply  `json:"responses"`
+	Flow       []Step   `json:"flow"`
+	Deprecated bool     `json:"deprecated,omitempty"`
+	Simulable  bool     `json:"simulable"`
+}
+
+// Param is a path, query or header parameter.
+type Param struct {
+	Name        string `json:"name"`
+	In          string `json:"in"`
+	Field       string `json:"field"`
+	Schema      Schema `json:"schema"`
+	Required    bool   `json:"required,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// TypeRef points to a schema; Name is set for named types (see Manifest.Schemas).
+type TypeRef struct {
+	Name   string  `json:"name,omitempty"`
+	GoType string  `json:"go_type"`
+	Schema *Schema `json:"schema,omitempty"`
+}
+
+// Reply is one documented response of an endpoint.
+type Reply struct {
+	Status      int      `json:"status"`
+	Description string   `json:"description"`
+	Codes       []string `json:"codes,omitempty"`
+	Body        *TypeRef `json:"body,omitempty"`
+	Problem     bool     `json:"problem,omitempty"`
+	Headers     []Header `json:"headers,omitempty"`
+}
+
+// Header is a response header that a handler documents with //dovela:header.
+type Header struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// Step kinds of a flow.
+const (
+	StepHandler  = "handler"   // The HTTP handler itself.
+	StepUseCase  = "use_case"  // A call to an inbound port (a use case).
+	StepCall     = "call"      // A call to an outbound port.
+	StepDomain   = "domain"    // A call into the domain layer.
+	StepGuard    = "guard"     // A check that can end the flow with an error.
+	StepTxBegin  = "tx_begin"  // A unit of work starts.
+	StepTxCommit = "tx_commit" // The unit of work commits (rolls back on error).
+	StepReturn   = "return"    // The flow ends with a response.
+)
+
+// Step is one node of an endpoint's flow, in execution order.
+type Step struct {
+	Kind      string        `json:"kind"`
+	Text      string        `json:"text"`
+	Target    string        `json:"target,omitempty"`
+	Layer     string        `json:"layer,omitempty"`
+	Condition string        `json:"condition,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Impl      string        `json:"impl,omitempty"`
+	Tables    []TableAccess `json:"tables,omitempty"`
+	Errors    []string      `json:"errors,omitempty"` // codes the step can fail with (calls and domain operations)
+	Depth     int           `json:"depth,omitempty"`
+	Source    string        `json:"source,omitempty"`
+}
+
+// TableAccess is a table touched by an adapter method and how.
+type TableAccess struct {
+	Table      string   `json:"table"`
+	Operations []string `json:"operations"`
+}
+
+// UseCase is one method of an inbound port and its implementation.
+type UseCase struct {
+	ID            string   `json:"id"`
+	Port          string   `json:"port"`
+	Method        string   `json:"method"`
+	Summary       string   `json:"summary"`
+	Impl          string   `json:"impl"`
+	Package       string   `json:"package"`
+	Source        string   `json:"source,omitempty"`
+	Transactional bool     `json:"transactional,omitempty"`
+	Steps         []Step   `json:"steps"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+// Port directions.
+const (
+	PortInbound  = "inbound"
+	PortOutbound = "outbound"
+)
+
+// Port is an interface of the ports layer.
+type Port struct {
+	Name      string       `json:"name"`
+	Package   string       `json:"package"`
+	Direction string       `json:"direction"`
+	Doc       string       `json:"doc,omitempty"`
+	Methods   []PortMethod `json:"methods"`
+	Impls     []string     `json:"impls,omitempty"`
+	Source    string       `json:"source,omitempty"`
+}
+
+// PortMethod is one method of a port.
+type PortMethod struct {
+	Name      string        `json:"name"`
+	Signature string        `json:"signature"`
+	Doc       string        `json:"doc,omitempty"`
+	Tables    []TableAccess `json:"tables,omitempty"`
+	Errors    []string      `json:"errors,omitempty"`
+}
+
+// ErrorDef is a fault error variable discovered in the code.
+type ErrorDef struct {
+	Code    string `json:"code"`
+	Kind    string `json:"kind"`
+	Status  int    `json:"status"`
+	Message string `json:"message"`
+	Var     string `json:"var"`
+	Package string `json:"package"`
+	Source  string `json:"source,omitempty"`
+	Builtin bool   `json:"builtin,omitempty"`
+}
+
+// Table is a persistence model (a GORM model).
+type Table struct {
+	Name       string     `json:"name"`
+	Model      string     `json:"model"`
+	Package    string     `json:"package"`
+	Doc        string     `json:"doc,omitempty"`
+	Columns    []Column   `json:"columns"`
+	Relations  []Relation `json:"relations,omitempty"`
+	SoftDelete bool       `json:"soft_delete,omitempty"`
+	Source     string     `json:"source,omitempty"`
+}
+
+// Column is a column of a table.
+type Column struct {
+	Name          string `json:"name"`
+	Field         string `json:"field"`
+	Type          string `json:"type"`
+	GoType        string `json:"go_type"`
+	PrimaryKey    bool   `json:"primary_key,omitempty"`
+	AutoIncrement bool   `json:"auto_increment,omitempty"`
+	Nullable      bool   `json:"nullable,omitempty"`
+	Unique        bool   `json:"unique,omitempty"`
+	Index         string `json:"index,omitempty"`
+	Default       string `json:"default,omitempty"`
+	Description   string `json:"description,omitempty"`
+	ForeignKey    string `json:"foreign_key,omitempty"`
+}
+
+// Relation kinds.
+const (
+	RelBelongsTo = "belongs_to"
+	RelHasMany   = "has_many"
+	RelHasOne    = "has_one"
+)
+
+// Relation links two tables.
+type Relation struct {
+	Kind       string `json:"kind"`
+	Table      string `json:"table"`
+	Field      string `json:"field"`
+	ForeignKey string `json:"foreign_key"`
+	References string `json:"references"`
+}
+
+// FormatUint64 is the format of a Go uint or uint64, whose values do not all
+// fit in an int64. The OpenAPI document writes it as int64.
+const FormatUint64 = "uint64"
+
+// Schema is the JSON Schema subset Dovela emits. Properties keep source order.
+type Schema struct {
+	Name                 string     `json:"name,omitempty"`
+	Type                 string     `json:"type,omitempty"`
+	Format               string     `json:"format,omitempty"`
+	Description          string     `json:"description,omitempty"`
+	Ref                  string     `json:"ref,omitempty"`
+	Properties           []Property `json:"properties,omitempty"`
+	Required             []string   `json:"required,omitempty"`
+	Items                *Schema    `json:"items,omitempty"`
+	AdditionalProperties *Schema    `json:"additional_properties,omitempty"`
+	Enum                 []string   `json:"enum,omitempty"`
+	Minimum              *float64   `json:"minimum,omitempty"`
+	Maximum              *float64   `json:"maximum,omitempty"`
+	MinLength            *int       `json:"min_length,omitempty"`
+	MaxLength            *int       `json:"max_length,omitempty"`
+	MinItems             *int       `json:"min_items,omitempty"`
+	MaxItems             *int       `json:"max_items,omitempty"`
+	MinProperties        *int       `json:"min_properties,omitempty"`
+	MaxProperties        *int       `json:"max_properties,omitempty"`
+	Pattern              string     `json:"pattern,omitempty"`
+	Nullable             bool       `json:"nullable,omitempty"`
+	Example              any        `json:"example,omitempty"`
+	Default              any        `json:"default,omitempty"`
+	GoType               string     `json:"go_type,omitempty"`
+}
+
+// Property is a named property of an object schema.
+type Property struct {
+	Name   string `json:"name"`
+	Schema Schema `json:"schema"`
+}
+
+// Architecture describes the layers of the application and their contents.
+type Architecture struct {
+	Layers []Layer   `json:"layers"`
+	Rules  []string  `json:"rules"`
+	Edges  []DepEdge `json:"edges,omitempty"`
+}
+
+// Layer names, matching the layers of dovela.json.
+const (
+	LayerDomain      = "domain"
+	LayerPorts       = "ports"
+	LayerApplication = "application"
+	LayerInbound     = "inbound"
+	LayerOutbound    = "outbound"
+)
+
+// Layer is one architectural layer.
+type Layer struct {
+	Name       string      `json:"name"`
+	Packages   []string    `json:"packages"`
+	Components []Component `json:"components"`
+}
+
+// Component is a notable type of a layer (handler, use case, port, adapter, model, entity).
+type Component struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Package string `json:"package"`
+	Doc     string `json:"doc,omitempty"`
+}
+
+// DepEdge is an import between two layers, with how many package imports back it.
+type DepEdge struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Count int    `json:"count"`
+}
+
+// Simulation reports whether endpoints can be simulated safely (every database
+// access goes through the request context, so a rolled-back transaction covers
+// it) and why not otherwise.
+type Simulation struct {
+	Safe    bool     `json:"safe"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// Decode parses a manifest of any supported schema version.
+func Decode(data []byte) (*Manifest, error) {
+	var head struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, fmt.Errorf("dovela: invalid manifest: %w", err)
+	}
+	switch {
+	case head.Schema < 1:
+		return nil, errors.New("dovela: invalid manifest: missing schema version; regenerate it with `dovela generate`")
+	case head.Schema == 1:
+		var m Manifest
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber() // examples and defaults above 2^53 stay exact
+		if err := dec.Decode(&m); err != nil {
+			return nil, fmt.Errorf("dovela: invalid manifest: %w", err)
+		}
+		return &m, nil
+	default:
+		return nil, fmt.Errorf("dovela: manifest schema %d is newer than this runtime supports (%d); upgrade github.com/LautaroTiamat/dovela", head.Schema, SchemaVersion)
+	}
+}
+
+// Endpoint returns the endpoint with the given ID.
+func (m *Manifest) Endpoint(id string) (*Endpoint, bool) {
+	for i := range m.Endpoints {
+		if m.Endpoints[i].ID == id {
+			return &m.Endpoints[i], true
+		}
+	}
+	return nil, false
+}
+
+// ErrorByCode returns the error definition with the given code.
+func (m *Manifest) ErrorByCode(code string) (*ErrorDef, bool) {
+	for i := range m.Errors {
+		if m.Errors[i].Code == code {
+			return &m.Errors[i], true
+		}
+	}
+	return nil, false
+}
+
+// SchemaByName returns the named schema.
+func (m *Manifest) SchemaByName(name string) (*Schema, bool) {
+	for i := range m.Schemas {
+		if m.Schemas[i].Name == name {
+			return &m.Schemas[i], true
+		}
+	}
+	return nil, false
+}
+
+// Table returns the table with the given name.
+func (m *Manifest) Table(name string) (*Table, bool) {
+	for i := range m.Tables {
+		if m.Tables[i].Name == name {
+			return &m.Tables[i], true
+		}
+	}
+	return nil, false
+}

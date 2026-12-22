@@ -1,0 +1,44 @@
+name: Bug report / Reporte de error
+description: Something does not work as documented. / Algo no funciona como dice la documentación.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Spanish. Never paste secrets: API keys, access keys, passwords, tokens or connection strings.
+        Puedes escribir en inglés o en español. Nunca pegues secretos: claves de API, claves de acceso, contraseñas, tokens ni cadenas de conexión.
+        Security vulnerabilities go through private reporting, not here. / Las vulnerabilidades se reportan en privado, no aquí.
+  - type: input
+    id: version
+    attributes:
+      label: Dovela version / Versión de Dovela
+      description: "`go list -m github.com/LautaroTiamat/dovela` and the contrib modules you use."
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: go
+    attributes:
+      label: Go version and OS / Versión de Go y sistema operativo
+      placeholder: go1.27.0 linux/amd64
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / Qué pasó
+      description: What you did, what you expected and what happened instead. / Qué hiciste, qué esperabas y qué pasó en cambio.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce / Cómo reproducirlo
+      description: The smallest code, configuration (without secrets) and commands that show it. / El código, la configuración (sin secretos) y los comandos mínimos que lo muestran.
+      render: go
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output / Salida
+      description: Logs, the output of `go tool dovela check`, or the error response. / Logs, la salida de `go tool dovela check` o la respuesta de error.
+      render: text

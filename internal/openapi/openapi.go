@@ -1,0 +1,490 @@
+// Package openapi renders a Dovela manifest as an OpenAPI 3.1 document.
+//
+// The output is deterministic (keys keep a fixed order) so that generated
+// files only change when the API does.
+package openapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/LautaroTiamat/dovela/internal/model"
+)
+
+// Version is the OpenAPI version emitted.
+const Version = "3.1.0"
+
+// obj is a JSON object that keeps insertion order.
+type obj struct {
+	keys []string
+	vals map[string]any
+}
+
+func newObj() *obj { return &obj{vals: map[string]any{}} }
+
+func (o *obj) set(k string, v any) *obj {
+	if _, ok := o.vals[k]; !ok {
+		o.keys = append(o.keys, k)
+	}
+	o.vals[k] = v
+	return o
+}
+
+func (o *obj) get(k string) (any, bool) {
+	v, ok := o.vals[k]
+	return v, ok
+}
+
+func (o *obj) has(k string) bool {
+	_, ok := o.vals[k]
+	return ok
+}
+
+func (o *obj) MarshalJSON() ([]byte, error) {
+	var b bytes.Buffer
+	b.WriteByte('{')
+	for i, k := range o.keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		kb, _ := json.Marshal(k)
+		b.Write(kb)
+		b.WriteByte(':')
+		vb, err := marshal(o.vals[k])
+		if err != nil {
+			return nil, err
+		}
+		b.Write(vb)
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
+}
+
+func marshal(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// Generate renders the manifest as an indented OpenAPI 3.1 JSON document.
+func Generate(m *model.Manifest) ([]byte, error) {
+	doc := build(m)
+	raw, err := marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, raw, "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
+}
+
+func build(m *model.Manifest) *obj {
+	doc := newObj().set("openapi", Version)
+	info := newObj()
+	title := m.App.Name
+	if title == "" {
+		title = m.App.Module
+	}
+	info.set("title", title)
+	version := m.App.Version
+	if version == "" {
+		version = "0.0.0"
+	}
+	info.set("version", version)
+	if m.App.Description != "" {
+		info.set("description", m.App.Description)
+	}
+	doc.set("info", info)
+	doc.set("jsonSchemaDialect", "https://spec.openapis.org/oas/3.1/dialect/base")
+
+	var tags []any
+	seenTag := map[string]bool{}
+	for _, ep := range m.Endpoints {
+		if !seenTag[ep.Tag] {
+			seenTag[ep.Tag] = true
+			tags = append(tags, newObj().set("name", ep.Tag))
+		}
+	}
+	if len(tags) > 0 {
+		doc.set("tags", tags)
+	}
+
+	paths := newObj()
+	shapes := map[string]string{} // path without its parameter names -> first path with that shape
+	usesKey, usesBearer := false, false
+	for i := range m.Endpoints {
+		ep := &m.Endpoints[i]
+		p, method := Path(ep.Path), strings.ToLower(ep.Method)
+		var rename map[string]string
+		shape := paramRe.ReplaceAllString(p, "{}")
+		if first, ok := shapes[shape]; !ok {
+			shapes[shape] = p
+		} else if item, _ := paths.get(first); first != p && !item.(*obj).has(method) {
+			// OpenAPI takes /notes/{id} and /notes/{note_id} for the same
+			// path, which a document may have only once: the operations share
+			// the first one, and its parameter names.
+			rename = map[string]string{}
+			names := paramRe.FindAllString(first, -1)
+			for i, n := range paramRe.FindAllString(p, -1) {
+				rename[strings.Trim(n, "{}")] = strings.Trim(names[i], "{}")
+			}
+			p = first
+		}
+		item, ok := paths.get(p)
+		if !ok {
+			item = newObj()
+			paths.set(p, item)
+		}
+		item.(*obj).set(method, operation(m, ep, rename))
+		if model.HasScheme(ep.Security, model.SecurityAPIKey) {
+			usesKey = true
+		}
+		if model.HasScheme(ep.Security, model.SecurityBearer) {
+			usesBearer = true
+		}
+	}
+	doc.set("paths", paths)
+
+	comps := newObj()
+	schemas := newObj()
+	for i := range m.Schemas {
+		schemas.set(m.Schemas[i].Name, Schema(&m.Schemas[i]))
+	}
+	schemas.set("DovelaProblem", problemSchema())
+	comps.set("schemas", schemas)
+	if usesKey || usesBearer {
+		schemes := newObj()
+		if usesKey {
+			header := m.Security.APIKeyHeader
+			if header == "" {
+				header = "X-API-Key"
+			}
+			schemes.set("apiKey", newObj().set("type", "apiKey").set("in", "header").set("name", header))
+		}
+		if usesBearer {
+			schemes.set("bearer", newObj().set("type", "http").set("scheme", "bearer").set("bearerFormat", "JWT").
+				set("description", "An access token from the OpenID Connect provider, in Authorization: Bearer <token>."))
+		}
+		comps.set("securitySchemes", schemes)
+	}
+	doc.set("components", comps)
+	return doc
+}
+
+// Path converts a net/http pattern path to an OpenAPI path template:
+// "{path...}" becomes "{path}" and a trailing "{$}" is dropped.
+func Path(p string) string {
+	p = strings.TrimSuffix(p, "{$}")
+	return strings.ReplaceAll(p, "...}", "}")
+}
+
+// paramRe matches a parameter of a path template.
+var paramRe = regexp.MustCompile(`\{[^{}]*\}`)
+
+// operation documents ep; rename gives other names to its path parameters.
+func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) *obj {
+	op := newObj()
+	op.set("operationId", ep.ID)
+	op.set("tags", []string{ep.Tag})
+	op.set("summary", ep.Summary)
+	if ep.Description != "" {
+		op.set("description", ep.Description)
+	}
+	if ep.Deprecated {
+		op.set("deprecated", true)
+	}
+	var params []any
+	for i := range ep.Params {
+		pr := &ep.Params[i]
+		name := pr.Name
+		if n, ok := rename[name]; ok && pr.In == "path" {
+			name = n
+		}
+		po := newObj().set("name", name).set("in", pr.In)
+		if pr.Description != "" {
+			po.set("description", pr.Description)
+		}
+		if pr.Required || pr.In == "path" {
+			po.set("required", true)
+		}
+		s := pr.Schema
+		if s.Type == "array" && pr.In == "query" {
+			po.set("style", "form").set("explode", true)
+		}
+		po.set("schema", Schema(&s))
+		params = append(params, po)
+	}
+	if len(params) > 0 {
+		op.set("parameters", params)
+	}
+	if ep.Body != nil {
+		op.set("requestBody", newObj().set("required", true).set("content",
+			newObj().set("application/json", newObj().set("schema", typeRef(ep.Body)))))
+	}
+	responses := newObj()
+	for _, r := range ep.Responses {
+		ro := newObj()
+		desc := r.Description
+		if desc == "" {
+			desc = statusText(r.Status)
+		}
+		ro.set("description", desc)
+		switch {
+		case r.Problem:
+			ro.set("content", newObj().set("application/problem+json", newObj().
+				set("schema", ref("DovelaProblem"))))
+			if len(r.Codes) > 0 {
+				ro.set("x-dovela-codes", r.Codes)
+			}
+		case ep.Message != nil && r.Status == ep.Status:
+			// OpenAPI does not describe WebSockets.
+			ro.set("x-dovela-message-data", typeRef(ep.Message))
+			if r.Body != nil {
+				ro.set("x-dovela-event-data", typeRef(r.Body))
+			}
+		case ep.Stream && r.Status == ep.Status:
+			// OpenAPI 3.1 describes the body as a whole: the type of the data
+			// goes in an extension.
+			content := newObj().set("schema", newObj().set("type", "string").
+				set("description", "Server-sent events. The data of each is JSON, of the type in x-dovela-event-data."))
+			if r.Body != nil {
+				content.set("x-dovela-event-data", typeRef(r.Body))
+			}
+			ro.set("content", newObj().set("text/event-stream", content))
+		case r.Body != nil:
+			ro.set("content", newObj().set("application/json", newObj().set("schema", typeRef(r.Body))))
+		}
+		if len(r.Headers) > 0 {
+			hs := newObj()
+			for _, h := range r.Headers {
+				ho := newObj()
+				if h.Description != "" {
+					ho.set("description", h.Description)
+				}
+				hs.set(h.Name, ho.set("schema", newObj().set("type", "string")))
+			}
+			ro.set("headers", hs)
+		}
+		responses.set(strconv.Itoa(r.Status), ro)
+	}
+	op.set("responses", responses)
+	// Alternatives: any one of the listed requirements is enough. For bearer
+	// tokens, OpenAPI 3.1 lists the required scopes as the scheme's roles.
+	// An endpoint that takes API keys alone lists its scopes as the roles of
+	// apiKey, which named keys must hold; with bearer tokens too, the bearer
+	// requirement lists them.
+	security := []any{}
+	if model.HasScheme(ep.Security, model.SecurityAPIKey) {
+		roles := []string{}
+		if !model.HasScheme(ep.Security, model.SecurityBearer) && len(ep.Scopes) > 0 {
+			roles = ep.Scopes
+		}
+		security = append(security, newObj().set("apiKey", roles))
+	}
+	if model.HasScheme(ep.Security, model.SecurityBearer) {
+		scopes := ep.Scopes
+		if scopes == nil {
+			scopes = []string{}
+		}
+		security = append(security, newObj().set("bearer", scopes))
+	}
+	op.set("security", security)
+	if len(ep.Errors) > 0 {
+		op.set("x-dovela-errors", ep.Errors)
+	}
+	return op
+}
+
+func statusText(code int) string {
+	switch {
+	case code >= 200 && code < 300:
+		return "Success."
+	case code >= 300 && code < 400:
+		return http.StatusText(code) + "."
+	case code >= 400 && code < 500:
+		return "Client error."
+	default:
+		return "Server error."
+	}
+}
+
+func ref(name string) *obj {
+	return newObj().set("$ref", "#/components/schemas/"+name)
+}
+
+func typeRef(t *model.TypeRef) any {
+	if t.Name != "" {
+		return ref(t.Name)
+	}
+	if t.Schema != nil {
+		return Schema(t.Schema)
+	}
+	return newObj()
+}
+
+// Schema converts a manifest schema to a JSON Schema 2020-12 object.
+func Schema(s *model.Schema) *obj {
+	if s.Ref != "" {
+		r := ref(s.Ref)
+		if s.Nullable {
+			r = newObj().set("oneOf", []any{r, newObj().set("type", "null")})
+		}
+		if s.Description != "" {
+			r.set("description", s.Description)
+		}
+		addConstraints(r, s)
+		return r
+	}
+	o := newObj()
+	if s.Type != "" {
+		if s.Nullable {
+			o.set("type", []string{s.Type, "null"})
+		} else {
+			o.set("type", s.Type)
+		}
+	}
+	switch s.Format {
+	case "":
+	case model.FormatUint64:
+		// Generators of clients that do not know "uint64" fall back to 32
+		// bits; "int64" with a minimum of 0 is what all of them read.
+		o.set("format", "int64")
+	default:
+		o.set("format", s.Format)
+	}
+	if s.Description != "" {
+		o.set("description", s.Description)
+	}
+	if len(s.Enum) > 0 {
+		vals := enumValues(s)
+		if s.Nullable { // null must be one of the values too
+			vals = append(vals, nil)
+		}
+		o.set("enum", vals)
+	}
+	if len(s.Properties) > 0 || s.Type == "object" && s.AdditionalProperties == nil {
+		props := newObj()
+		for i := range s.Properties {
+			props.set(s.Properties[i].Name, Schema(&s.Properties[i].Schema))
+		}
+		o.set("properties", props)
+	}
+	if len(s.Required) > 0 {
+		o.set("required", s.Required)
+	}
+	if s.Items != nil {
+		o.set("items", Schema(s.Items))
+	}
+	if s.AdditionalProperties != nil {
+		o.set("additionalProperties", Schema(s.AdditionalProperties))
+	}
+	addConstraints(o, s)
+	return o
+}
+
+func addConstraints(o *obj, s *model.Schema) {
+	if s.Minimum != nil {
+		o.set("minimum", *s.Minimum)
+	}
+	if s.Maximum != nil {
+		o.set("maximum", *s.Maximum)
+	}
+	if s.MinLength != nil {
+		o.set("minLength", *s.MinLength)
+	}
+	if s.MaxLength != nil {
+		o.set("maxLength", *s.MaxLength)
+	}
+	if s.MinItems != nil {
+		o.set("minItems", *s.MinItems)
+	}
+	if s.MaxItems != nil {
+		o.set("maxItems", *s.MaxItems)
+	}
+	if s.MinProperties != nil {
+		o.set("minProperties", *s.MinProperties)
+	}
+	if s.MaxProperties != nil {
+		o.set("maxProperties", *s.MaxProperties)
+	}
+	if s.Pattern != "" {
+		o.set("pattern", s.Pattern)
+	}
+	if s.Default != nil {
+		o.set("default", s.Default)
+	}
+	if s.Example != nil {
+		o.set("examples", []any{s.Example})
+	}
+}
+
+func enumValues(s *model.Schema) []any {
+	out := make([]any, 0, len(s.Enum))
+	for _, e := range s.Enum {
+		switch s.Type {
+		case "integer":
+			if n, err := strconv.ParseInt(e, 10, 64); err == nil {
+				out = append(out, n)
+				continue
+			}
+			if n, err := strconv.ParseUint(e, 10, 64); err == nil {
+				out = append(out, n)
+				continue
+			}
+		case "number":
+			if f, err := strconv.ParseFloat(e, 64); err == nil {
+				out = append(out, f)
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func problemSchema() *obj {
+	str := func(desc string) *obj { return newObj().set("type", "string").set("description", desc) }
+	fieldErr := newObj().set("type", "object").
+		set("properties", newObj().
+			set("field", str("Path of the offending field.")).
+			set("rule", str("Rule that failed.")).
+			set("message", str("Human-readable explanation."))).
+		set("required", []string{"field", "message"})
+	props := newObj().
+		set("type", str("Problem type URI.")).
+		set("title", str("Short summary of the problem type.")).
+		set("status", newObj().set("type", "integer").set("description", "HTTP status code.")).
+		set("detail", str("Explanation of this occurrence.")).
+		set("instance", str("Request path.")).
+		set("code", str("Stable, machine-readable error code.")).
+		set("request_id", str("Request identifier, also sent in the X-Request-ID header.")).
+		set("errors", newObj().set("type", "array").set("items", fieldErr))
+	return newObj().set("type", "object").
+		set("description", "An RFC 9457 problem detail.").
+		set("properties", props).
+		set("required", []string{"type", "title", "status", "code"})
+}
+
+// Tags returns the endpoint tags in first-appearance order.
+func Tags(m *model.Manifest) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ep := range m.Endpoints {
+		if !seen[ep.Tag] {
+			seen[ep.Tag] = true
+			out = append(out, ep.Tag)
+		}
+	}
+	return out
+}

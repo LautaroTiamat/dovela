@@ -1,0 +1,198 @@
+# =============================================================================
+# Local environment: SQL Server + migrations + API. Nothing is installed on
+# your machine: Go and the tools run in containers.
+#
+#   cp .env.example .env               then fill in the secrets
+#   docker compose run --rm generate   resolves the dependencies and generates
+#                                      internal/dovelagen (again after changing
+#                                      handlers, ports, services, adapters or errors)
+#   docker compose up -d --build       starts everything (the first time takes 1-2 min)
+#   docker compose run --rm test       dovela check + vet + tests
+#   docker compose logs -f api         API logs
+#   docker compose down                stops (keeps the data)
+#   docker compose down -v             stops and DELETES the data
+#
+# API docs: http://localhost:8080/_dovela (key: DOCS_ACCESS_KEY of .env).
+# Ports are published on 127.0.0.1 only. Every service has a memory and process
+# cap, so a bug or an attack affects that container, not your machine.
+# Secrets reach the containers as files, never as environment variables (see
+# deploy/secrets.sh).
+# =============================================================================
+name: {{.Name}}
+
+# The secrets of .env, for the "secrets" service only. It gets them as a file
+# (mode 0400), not as environment variables.
+configs:
+  secrets:
+    content: |
+      MSSQL_SA_PASSWORD=${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env}
+      DB_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD in .env}
+      API_KEYS=${API_KEYS:?set API_KEYS in .env}
+      DOCS_ACCESS_KEY=${DOCS_ACCESS_KEY:?set DOCS_ACCESS_KEY in .env}
+
+services:
+  # Writes the secrets into the secrets volume, one directory per service,
+  # readable by that service's user only; each service mounts only its own,
+  # read-only. Runs on every up, before the others. It never prints a value.
+  secrets:
+    image: alpine:3.22
+    entrypoint: ["sh", "/secrets.sh"]
+    configs:
+      - source: secrets
+        target: /in/secrets
+        mode: 0400
+    volumes:
+      - ./deploy/secrets.sh:/secrets.sh:ro
+      - secrets:/out
+    network_mode: none
+    cap_drop: [ALL]
+    # Only to give each file the group of its service's user.
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 32
+    restart: "no"
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    # The image reads the sa password from a variable (only when it creates the
+    # server): it is exported to the process from the file, so it does not stay
+    # in the container's configuration.
+    entrypoint: ["/bin/bash", "-c", "export MSSQL_SA_PASSWORD=\"$$(cat /run/secrets/sa_password)\"; exec /opt/mssql/bin/launch_sqlservr.sh /opt/mssql/bin/sqlservr"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      # SQL Server takes the memory it sees: keep it below mem_limit.
+      MSSQL_MEMORY_LIMIT_MB: "2560"
+    ports:
+      - "127.0.0.1:${SQLSERVER_PORT:-14333}:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume: {subpath: sqlserver}
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$(cat /run/secrets/sa_password)\" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q 'SELECT 1' -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 2048
+    restart: unless-stopped
+
+  migrate:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/db/migrate.sh"]
+    environment:
+      DB_HOST: sqlserver
+      DB_NAME: ${DB_NAME:-{{.DBName}}}
+      SA_PASSWORD_FILE: /run/secrets/sa_password
+      APP_DB_USER: ${DB_USER:-{{.DBName}}_app}
+      APP_DB_PASSWORD_FILE: /run/secrets/db_password
+      DB_TRUST_CERT: "true"
+    volumes:
+      - ./db:/db:ro
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume: {subpath: migrate}
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+      args:
+        VERSION: local
+    image: {{.Name}}:local
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+    # Only what the API needs: the sa password never reaches it. The secrets
+    # are files, read through the _FILE variables, as in a cluster.
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_LANGUAGE: ${APP_LANGUAGE:-en}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      HTTP_PORT: "8080"
+      HTTP_CORS_ORIGINS: ${HTTP_CORS_ORIGINS:-}
+      API_KEYS_FILE: /run/secrets/api_keys
+      DOCS_ENABLED: ${DOCS_ENABLED:-true}
+      DOCS_ACCESS_KEY_FILE: /run/secrets/docs_access_key
+      DOCS_SIMULATION: ${DOCS_SIMULATION:-true}
+      # Local over plain HTTP: the /_dovela cookie cannot be Secure.
+      DOCS_INSECURE_COOKIE: ${DOCS_INSECURE_COOKIE:-true}
+      DB_HOST: sqlserver
+      DB_NAME: ${DB_NAME:-{{.DBName}}}
+      DB_USER: ${DB_USER:-{{.DBName}}_app}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      # The local SQL Server certificate is self-signed.
+      DB_TRUST_SERVER_CERTIFICATE: "true"
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume: {subpath: api}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Dovela reads this limit and keeps within it (MEMORY_GUARD): 75 % for Go,
+    # a cap on connections and a budget for request bodies.
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    restart: unless-stopped
+
+  generate:
+    profiles: [tools]
+    image: golang:1.27-alpine
+    working_dir: /src
+    volumes:
+      - .:/src
+      - go-modules:/go/pkg/mod
+      - go-cache:/root/.cache/go-build
+    environment:
+      CGO_ENABLED: "0"
+    # The first tidy tolerates the missing internal/dovelagen; the second one
+    # adds what the generated code imports. The container runs as root: the files
+    # it writes are handed back to the owner of the project directory.
+    command: ["sh", "-c", "go mod tidy -e && go tool dovela generate && go mod tidy && chown -R \"$$(stat -c %u:%g /src)\" go.mod go.sum internal/dovelagen"]
+
+  test:
+    profiles: [tools]
+    image: golang:1.27-alpine
+    working_dir: /src
+    volumes:
+      - .:/src:ro
+      - go-modules:/go/pkg/mod
+      - go-cache:/root/.cache/go-build
+    environment:
+      CGO_ENABLED: "0"
+    command: ["sh", "-c", "go tool dovela check && go vet ./... && go test -count=1 -cover ./..."]
+
+volumes:
+  sqlserver-data:
+  # The secrets as files (see the secrets service).
+  secrets:
+  go-modules:
+  go-cache:

@@ -1,0 +1,199 @@
+# Reglas
+
+[English](../RULES.md) · **Español**
+
+Los comandos `dovela generate` y `dovela check` aplican estas reglas. Los comandos `dovela openapi`, `dovela diagram` y `dovela build` también las ejecutan. Un **error** hace fallar el comando. Una **advertencia** se muestra, pero el comando no falla. Los IDs de las reglas son estables y nunca se reutilizan. Para mostrar esta lista, ejecuta `go tool dovela rules`.
+
+Los diagnósticos usan el mismo formato que los errores del compilador, por lo que los editores y las herramientas de CI pueden marcar la línea correcta. Cada diagnóstico indica su gravedad, su regla y el problema. La mayoría también incluye una pista:
+
+```
+internal/adapters/store/books.go:41:9: error DOV500: (*example.com/bookstore/internal/adapters/store.BookStore).FindByID queries the database without the request context's transaction
+	hint: start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work
+```
+
+Cuando hay errores, el comando muestra la cantidad de errores y advertencias y termina con el estado 1. El código solo se genera cuando no hay errores.
+
+| Regla | Título | Gravedad | Se silencia con |
+|---|---|---|---|
+| DOV001 | Archivo de proyecto inválido | error | |
+| DOV002 | El paquete no compila | error | |
+| DOV003 | Capa vacía | error | |
+| DOV004 | Paquete en varias capas | error | |
+| DOV005 | Archivo excluido por restricciones de build | advertencia | |
+| DOV010 | Importación prohibida | error | |
+| DOV100 | Directiva mal formada | error, o advertencia en algunos casos | |
+| DOV101 | Firma de handler inválida | error | |
+| DOV102 | Método de handler sin ruta | error | `//dovela:ignore` |
+| DOV103 | Ruta duplicada | error, o advertencia en algunos casos | |
+| DOV104 | ID de endpoint duplicado | error | |
+| DOV105 | Parámetros de path que no coinciden | error, o advertencia en algunos casos | |
+| DOV106 | Campo de entrada inválido | error | |
+| DOV107 | Regla de validación inválida | error, o advertencia en algunos casos | |
+| DOV108 | Falta documentación | error | `rules.allowUndocumented` (la convierte en advertencia) |
+| DOV109 | Cuerpo no permitido | error | |
+| DOV111 | Tipo de salida inválido | error | |
+| DOV112 | Ruta reservada | error | |
+| DOV200 | Puerto sin implementación | error | |
+| DOV201 | Implementación ambigua | error | |
+| DOV202 | Puerto no admitido | error | |
+| DOV300 | Falta el constructor | error | |
+| DOV301 | Dependencia ambigua | error | `//dovela:primary` en un constructor |
+| DOV302 | Ciclo de dependencias | error | |
+| DOV303 | Constructor inválido | error | |
+| DOV304 | Dependencia no admitida | error | |
+| DOV305 | Valor de dependencia compartido | advertencia | |
+| DOV400 | Declaración de error inválida | error, o advertencia en algunos casos | |
+| DOV401 | Código de error duplicado | error, o advertencia para los códigos propios de Dovela | |
+| DOV500 | Unidad de trabajo eludida | error | `simulation.disabled` (desactiva la comprobación) |
+| DOV600 | Símbolo exportado sin documentar | advertencia | |
+| DOV700 | Autorización a nivel de objeto sin comprobar | advertencia | `//dovela:shared` |
+| DOV701 | SQL construido a partir de texto | advertencia | `//dovela:trustedsql` |
+| DOV702 | Secreto en una respuesta | advertencia | `//dovela:public` |
+| DOV703 | Secreto en un log | advertencia | `//dovela:logsafe` |
+
+## Proyecto
+
+**DOV001 — Archivo de proyecto inválido.** El archivo `dovela.json` no existe o está mal formado, o tiene campos desconocidos o valores inválidos. El mensaje indica el campo. [CONVENTIONS.md](CONVENTIONS.md#dovelajson) enumera los valores aceptados.
+
+**DOV002 — El paquete no compila.** Un paquete de una capa no se pudo cargar o no pasó la comprobación de tipos. Corrige primero el error del compilador. El analizador solo lee código que compila.
+
+**DOV003 — Capa vacía.** Un patrón de `layers` no coincide con ningún paquete. Corrige la ruta o crea el paquete.
+
+**DOV004 — Paquete en varias capas.** Un paquete coincide con los patrones de dos capas. Cada paquete debe pertenecer a una sola capa.
+
+**DOV005 — Archivo excluido por restricciones de build** (advertencia). Un archivo Go de un paquete de una capa queda fuera del build, por lo que el analizador no lo lee. El archivo queda excluido por una línea `//go:build` o por un nombre propio de un sistema operativo o de una arquitectura, como `store_windows.go`. Consulta [Restricciones de build](#restricciones-de-build). Los archivos de prueba y los programas marcados con `//go:build ignore` no se informan.
+
+## Arquitectura
+
+**DOV010 — Importación prohibida.** Un paquete importa una capa de la que no debe depender. La regla también se aplica cuando un paquete importa el paquete generado, que solo puede importar la raíz de composición (`main`). [CONVENTIONS.md](CONVENTIONS.md#capas-e-importaciones) enumera las direcciones permitidas. Para corregir el error, mueve el código a la capa correcta o depende de un puerto en lugar de un adaptador concreto. La regla también sigue las importaciones a través de paquetes del módulo que no pertenecen a ninguna capa. Por ejemplo, si `internal/rest` importa `internal/shared`, e `internal/shared` importa el adaptador de salida `internal/store`, la regla informa la importación de `internal/shared`.
+
+## Endpoints
+
+**DOV100 — Directiva mal formada.** Un comentario `//dovela:` tiene un nombre desconocido o argumentos inválidos. Algunos ejemplos son `//dovela:status 302`, `//dovela:rout` y `//dovela:response 404`, que es inválido porque los errores se documentan a partir de los valores de `fault`. Otro ejemplo es `//dovela:header` en un handler que no devuelve `dovela.Response`. Los argumentos son inválidos en estos casos:
+
+- Una ruta no tiene la forma `METHOD /path`, donde el método es uno de `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` u `OPTIONS`.
+- El path de una ruta contiene espacios, `?` o `#`, un comodín que no ocupa un segmento entero, un comodín `{name...}` que no es el último segmento, o un nombre de comodín que no es un identificador.
+- `net/http` rechaza la ruta. Esto ocurre cuando un comodín aparece dos veces (`/a/{id}/b/{id}`), o cuando un segmento está vacío o es `.` o `..`.
+- El valor de seguridad no es `apikey`, `bearer`, `apikey bearer` ni `none`.
+- Un alcance está vacío, no es ASCII imprimible, o contiene espacios, comillas o barras invertidas. Un alcance también es inválido si tiene más de 128 caracteres o si está en un endpoint con seguridad `none`.
+- El estado de `//dovela:status` no es 2xx. El estado de `//dovela:response` no es 2xx ni 3xx, es el estado por defecto o está declarado dos veces.
+- Un nombre de cabecera no es un nombre de cabecera HTTP válido, o está declarado dos veces.
+- Un ID no está formado por palabras en minúsculas separadas por puntos, como `books.create`.
+- Una etiqueta no es un nombre corto. Un nombre corto es una letra seguida de hasta 40 letras, dígitos, espacios, `_` o `-`.
+
+Un nombre desconocido en una sentencia, un campo o un tipo produce una advertencia. Un segundo `//dovela:route` en el mismo método también produce una advertencia. En ese caso, solo cuenta la última ruta.
+
+**DOV101 — Firma de handler inválida.** El handler no tiene la forma `func(ctx context.Context[, in In]) ([Out, ]error)`, o su entrada no es un tipo struct con nombre pasado por valor. Un handler que devuelve `live.Events[T]` tiene dos requisitos más. Debe tener una ruta `GET` o `POST`, y no debe tener un `//dovela:status` distinto de 200, porque un [stream de eventos](REALTIME.md) siempre responde `200`. Un handler que devuelve `live.Socket[In, Out]` es un [WebSocket](REALTIME.md#websockets). Necesita una ruta `GET`, ningún `//dovela:status` y un tipo struct exportado como `In`.
+
+**DOV102 — Método de handler sin ruta.** Un método exportado de un tipo que tiene rutas parece un handler, porque su primer parámetro es `context.Context`. Sin embargo, no tiene `//dovela:route`. Agrega la ruta o marca el método con `//dovela:ignore`.
+
+**DOV103 — Ruta duplicada.** Dos endpoints tienen el mismo método y el mismo path. La regla también se aplica cuando dos patrones coinciden con las mismas solicitudes y ninguno es más específico. Algunos ejemplos son `GET /items/{id}` y `GET /items/{name}`, o `GET /a/{x}/b` y `GET /a/c/{y}`. `net/http` se niega a registrar esos pares. El par `GET /items/{id}` y `GET /items/search` es válido, porque tiene prioridad el patrón más específico. Dos rutas que solo difieren en `{$}`, o solo en los `...` de un comodín con el mismo nombre, también son un error, porque OpenAPI no puede distinguirlas. Un ejemplo es `GET /files/{path}` y `GET /files/{path...}`. Dos rutas que solo difieren en el nombre o el tipo de un comodín, como `GET /files/{id}` y `GET /files/{path...}`, funcionan correctamente. Sin embargo, OpenAPI las trata como un solo path, por lo que la regla informa una advertencia.
+
+**DOV104 — ID de endpoint duplicado.** Dos endpoints tienen el mismo ID. Esto suele ocurrir a causa de `//dovela:id`.
+
+**DOV105 — Parámetros de path que no coinciden.** Un `{param}` de la ruta no tiene un campo de entrada con la etiqueta `path:"param"`, o un campo así nombra un parámetro que no está en la ruta. La regla también informa un handler sin entrada cuando su ruta tiene parámetros. Si esa ruta termina en `{$}`, el informe es una advertencia.
+
+**DOV106 — Campo de entrada inválido.** Un campo de entrada tiene uno de estos problemas:
+
+- Tiene una etiqueta de enlace pero no es exportado, o está oculto o promovido desde más de una struct incrustada.
+- No tiene etiqueta de enlace, o tiene más de una.
+- Su nombre de parámetro está vacío o es inválido.
+- Su origen no admite su tipo (consulta [Entrada](CONVENTIONS.md#entrada)), o su tipo de elemento no es exportado.
+- Enlaza un parámetro que otro campo ya enlaza.
+- Fija un valor por defecto en un puntero o en un campo de path, o fija un valor por defecto que no se puede interpretar como el tipo del campo.
+- Es un cuerpo que no se puede decodificar desde JSON, o es un segundo campo de cuerpo.
+
+Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese tipo no se puede decodificar desde JSON.
+
+**DOV107 — Regla de validación inválida.** Una etiqueta `validate` usa una regla desconocida, o una regla que no corresponde al tipo del campo, como `email` en un `int`. Algunas reglas se aceptan pero nunca se comprueban, y estas producen una advertencia. Esto ocurre en dos casos. El primer caso es una regla que no corresponde, ubicada en el propio campo del cuerpo o dentro de una lista con nombre (`type Items []Item`). El segundo caso es una regla en un campo de una struct no exportada incrustada, cuando el tipo exterior tiene otro campo o método con el mismo nombre en Go. Consulta [VALIDATION.md](VALIDATION.md).
+
+**DOV108 — Falta documentación.** Un endpoint, un puerto o un método de puerto no tiene comentario de documentación. Estos comentarios se convierten en la documentación de tu API. Para convertir este error en una advertencia, activa `rules.allowUndocumented`. Cuando un puerto obtiene un método al incrustar otra interfaz, el método toma su comentario de documentación de esa interfaz. La falta del comentario se informa allí, una sola vez. Los métodos de interfaces de otros paquetes, como `io.Reader`, no se comprueban, porque su documentación pertenece a esos paquetes.
+
+**DOV109 — Cuerpo no permitido.** Los endpoints `GET`, `HEAD` y `DELETE` no pueden leer un cuerpo. Usa parámetros de consulta u otro método.
+
+**DOV111 — Tipo de salida inválido.** La salida del handler no se puede codificar como JSON. Esto incluye canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no son cadenas, enteros ni tipos que se codifican como texto.
+
+**DOV112 — Ruta reservada.** Una ruta usa `/healthz`, `/readyz` o un path bajo `/_dovela`. El runtime sirve estos paths por sí mismo, antes que las rutas de la aplicación, por lo que el handler nunca se ejecutaría. Si la documentación se monta en otro prefijo (`DOCS_PREFIX`), `dovela.New` también rechaza las rutas bajo ese prefijo.
+
+## Puertos y cableado
+
+**DOV200 — Puerto sin implementación.** Nada implementa el puerto. Un puerto de entrada necesita un tipo de la aplicación que lo implemente. Un puerto de salida necesita un adaptador de salida que lo implemente. El adaptador puede declararse fuera de las capas si un constructor de la capa de salida lo devuelve, ya sea con su propio tipo o como el puerto: `func NewStore() ports.NoteStore { return shared.NewStore() }`. El código generado cablea ese adaptador como cualquier otro. Sin embargo, el analizador no lee el código de los paquetes fuera de las capas, por lo que los errores y las tablas de esos paquetes no se documentan.
+
+**DOV201 — Implementación ambigua.** Más de un tipo de la aplicación implementa el mismo puerto de entrada. Mantén una sola implementación de caso de uso por puerto. Si un tipo de la aplicación y un adaptador de salida implementan el mismo puerto, el puerto cuenta como puerto de entrada cuando un adaptador de entrada depende de él. En otro caso, cuenta como puerto de salida.
+
+**DOV202 — Puerto no admitido.** El puerto es genérico o tiene métodos no exportados.
+
+**DOV300 — Falta el constructor.** Un handler o la implementación de un puerto no tiene un constructor exportado `NewXxx`, por lo que el código generado no puede construirlo.
+
+**DOV301 — Dependencia ambigua.** Más de un constructor puede satisfacer la misma dependencia. Marca el constructor que se debe usar con `//dovela:primary`.
+
+**DOV302 — Ciclo de dependencias.** Los constructores dependen unos de otros en un ciclo. Usa un puerto para romper el ciclo. Algunos constructores envuelven un puerto, como `NewCache(next ports.NoteStore) ports.NoteStore`. Un constructor así necesita otro constructor que provea el valor que envuelve. Marca el constructor exterior con `//dovela:primary`.
+
+**DOV303 — Constructor inválido.** Un constructor no devuelve `T` ni `(T, error)`, es variádico, o devuelve un valor donde los métodos del handler necesitan un receptor puntero.
+
+**DOV304 — Dependencia no admitida.** Un parámetro de un constructor es un `context.Context`, un `error`, o un valor de un tipo función o canal, aunque ese tipo tenga nombre. Los constructores se ejecutan una sola vez, al arrancar. Pasa los datos de la solicitud a los métodos. Envuelve las funciones de callback en un tipo struct o en un puerto.
+
+**DOV305 — Valor de dependencia compartido** (advertencia). Cuando ningún constructor provee una dependencia, la dependencia se convierte en un campo del `Deps` generado. Hay un campo por cada tipo con nombre. Parámetros con nombres distintos pueden tener el mismo tipo con nombre, con un tipo subyacente básico. En ese caso, los parámetros comparten el campo y reciben el mismo valor. Por ejemplo, con `NewCache(ttl time.Duration)` y `NewClient(timeout time.Duration)`, `Deps.Duration` fija a la vez el TTL y el timeout. Dale a cada configuración su propio tipo, como `type CacheTTL time.Duration`, para que cada una tenga su propio campo. La regla no informa los parámetros con el mismo nombre. Tampoco informa los tipos cuyo tipo subyacente no es básico, como un `*sql.DB` o una struct `Config`. Estos valores están pensados para compartirse.
+
+## Errores
+
+**DOV400 — Declaración de error inválida.** Un error de `fault` declarado como variable de nivel de paquete tiene uno de estos problemas:
+
+- Su código o su mensaje no es una cadena constante.
+- Su código no está en snake_case. Un código válido empieza con una letra minúscula, sigue con letras minúsculas, dígitos y `_`, y tiene como máximo 64 caracteres en total.
+
+Los códigos de error deben conocerse en el build para que se puedan documentar. La variable puede agregar información al error, como en `fault.Unavailable("code", "Message.").WithRetryAfter(d)`. También puede construirse a partir de otro error, como en `ErrX.WithDetail("…")`. Si una declaración agrega información al error y el analizador no puede leerla, la regla informa una advertencia. Un error creado dentro de una función, en lugar de en una variable de nivel de paquete, funciona, pero ningún endpoint lo documenta. La regla también informa una advertencia en ese caso.
+
+**DOV401 — Código de error duplicado.** Dos errores tienen el mismo código. Los códigos son parte del contrato de la API, y cada código debe identificar un solo error. Si el código es uno que responde el propio framework, como `invalid_input`, la regla informa una advertencia.
+
+## Datos
+
+**DOV500 — Unidad de trabajo eludida.** Un adaptador de salida consulta un `*gorm.DB` sin `gormdovela.Conn(ctx, db)`. La consulta ignoraría la transacción de la solicitud, y una simulación escribiría datos reales.
+
+Las funciones auxiliares pueden recibir el handle como parámetro y construir sobre él. En `filter(gormdovela.Conn(ctx, r.db), f).Count(&n)`, el resultado de `filter` es seguro cuando cada `*gorm.DB` que devuelve se construye a partir de sus parámetros. Lo mismo vale para las funciones auxiliares que devuelven más de un valor, como en `q, err := conditional(gormdovela.Conn(ctx, r.db), v)`, y para los métodos que inician la consulta, como en `r.conn(ctx)`.
+
+Con `database/sql`, en los módulos que importan `contrib/sqldovela`, la regla también rechaza dos cosas. La primera es una llamada a un método de sentencias de `*sql.DB`: `ExecContext`, `QueryContext`, `QueryRowContext`, `PrepareContext`, sus formas cortas, `Begin`, `BeginTx` o `Conn`. La segunda es pasar un `*sql.DB` a una interfaz con métodos de consulta, como en `queries.New(r.db)` de sqlc. Empieza con `sqldovela.Conn(ctx, r.db)` en su lugar.
+
+El contexto que se pasa a `Conn`, `WithinTx` o `TxManager.WithinTx` debe ser el contexto de la solicitud, o un contexto derivado de él, como `context.WithTimeout(ctx, d)` o `context.WithoutCancel(ctx)`. El contexto determina la transacción. Por eso, una llamada con `context.Background()`, `context.TODO()`, o un contexto guardado en un campo o en una variable global, se ejecuta fuera de la transacción.
+
+La regla también sigue el handle dentro de las llamadas. Informa cuando se pasa el `r.db` directo a una función auxiliar, a una función literal o a `gorm.G[T]`. Una variable solo sigue siendo segura mientras contiene un handle seguro. Por ejemplo, la regla informa `q = r.db` después de `q := gormdovela.Conn(ctx, r.db)`. Esto debe cumplirse en cada camino que lleva a la consulta. Si solo una rama de un `if` asigna el handle seguro, la regla informa el código que sigue. Los métodos que una struct obtiene al incrustar `*gorm.DB` o `*sql.DB` cuentan como métodos del handle. Una función auxiliar que recibe un `*sql.DB` no puede obtener la transacción de la solicitud. Desde un adaptador, pasa `sqldovela.Conn(ctx, r.db)` a una función auxiliar que reciba un `sqldovela.Querier`.
+
+La parte de la regla sobre GORM se aplica a los módulos que usan GORM, es decir, cuando una capa importa `gorm.io/gorm` o la capa de salida tiene modelos de GORM. La parte sobre `database/sql` se aplica a los módulos que importan `contrib/sqldovela`. Las simulaciones siguen desactivadas mientras algún adaptador tenga este problema. Con `simulation.disabled`, la regla no se comprueba en absoluto. Actívalo solo si no quieres simulaciones.
+
+## Documentación
+
+**DOV600 — Símbolo exportado sin documentar** (advertencia). Un tipo exportado de una capa no tiene comentario de documentación.
+
+## Seguridad
+
+Estas reglas buscan errores de seguridad comunes. Son heurísticas, por lo que producen advertencias. Cada regla tiene una directiva que registra tu decisión de que un caso informado es aceptable. Escribe el motivo junto a la directiva.
+
+**DOV700 — Autorización a nivel de objeto sin comprobar** (advertencia). Un endpoint acepta tokens bearer (`bearer` o `apikey bearer`) y tiene parámetros de path, como en `GET /orders/{id}`. Sin embargo, nada de lo que alcanza el endpoint lee el llamador. Ninguna función de su flujo usa `dovela.PrincipalFrom` o un `dovela.Principal`. El flujo incluye el handler, los casos de uso y los adaptadores que llama, y cada implementación a la que se llega a través de los puertos. Como resultado, cualquiera que tenga un token válido puede leer o cambiar cualquier pedido adivinando IDs. Este problema se llama autorización a nivel de objeto rota, o IDOR. Carga el recurso por su ID *y* su dueño, y responde 404 cuando el recurso no pertenece al llamador. Consulta [Autorización a nivel de objeto](AUTHENTICATION.md#autorización-a-nivel-de-objeto). Si cualquier llamador autenticado puede acceder a cualquier recurso, como en un catálogo compartido, marca el handler con `//dovela:shared`. La regla no informa los endpoints que solo aceptan claves de API, porque una clave de API identifica a un servicio de confianza y no a un usuario. Tampoco informa los endpoints públicos. Una llamada a un paquete del módulo fuera de las capas cuenta como lectura del llamador cuando ese paquete importa el paquete `dovela`, porque el analizador no lee el código de ese paquete.
+
+**DOV701 — SQL construido a partir de texto** (advertencia). La regla informa el texto SQL que se construye a partir de valores que no son constantes. El texto puede construirse por concatenación, con formato (`fmt.Sprintf`), con una unión (`strings.Join`), o escribiéndolo en un `strings.Builder` o un `bytes.Buffer`. La regla comprueba el texto SQL que se pasa a estas API:
+
+- `database/sql`: `Query`, `QueryRow`, `Exec`, `Prepare` y sus formas `Context`, en `*sql.DB`, `*sql.Tx`, `*sql.Conn` y en interfaces de consulta como `sqldovela.Querier` o el `DBTX` de sqlc.
+- sqlx y pgx.
+- GORM: `Raw`, `Exec`, `Where`, `Or`, `Not`, `Order`, `Group`, `Having`, `Select`, `Joins`, `InnerJoins`, `Distinct`, `Table` y `Pluck`, cuando el argumento es una cadena.
+
+El SQL construido de esta forma permite la inyección de SQL. Mantén el SQL constante y pasa los valores como argumentos, con marcadores `?` o `$1`. La regla sigue las variables locales de la función, por lo que no informa los patrones habituales. Algunos ejemplos son `q += " AND author = ?"` para un filtro opcional, los marcadores construidos con `strconv.Itoa` o `strings.Repeat`, y los números formateados con `%d`. La regla tampoco informa el texto que la función recibe como parámetro, porque el origen de ese texto no se ve dentro de la función. A veces solo entran en el texto identificadores de una lista fija permitida, como una columna de orden. En ese caso, marca la sentencia o la función entera con `//dovela:trustedsql` y escribe el motivo. Coloca la directiva en la línea anterior a la sentencia o al final de su línea:
+
+```go
+// La columna es una de sortColumns, comprobada más arriba.
+//dovela:trustedsql
+rows, err := q.QueryContext(ctx, "SELECT id, title FROM books ORDER BY "+column)
+```
+
+**DOV702 — Secreto en una respuesta** (advertencia). Un campo de un tipo que devuelve un handler tiene un nombre que parece de un secreto, por lo que cada respuesta envía ese campo al cliente. La búsqueda sigue structs anidadas, punteros, slices, maps y structs incrustadas. Comprueba tanto el nombre en Go como el nombre en JSON. La regla omite los campos con la etiqueta `json:"-"`, los campos que no contienen texto, bytes ni un entero, como los campos booleanos (`HasPassword`), los campos cuyo tipo se codifica a sí mismo (`MarshalJSON`, `MarshalText`) y los campos de tipos declarados fuera de las capas. Quita el campo del tipo de la respuesta, o agrégale la etiqueta `json:"-"`. A veces el cliente debe recibir el campo, como el token que emite un endpoint de inicio de sesión. En ese caso, marca el campo con `//dovela:public`, en su comentario de documentación o al final de su línea.
+
+**DOV703 — Secreto en un log** (advertencia). Una llamada de registro escribe un valor cuyo nombre parece de un secreto. La regla comprueba las llamadas a `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... y `With`, `Group`), y las llamadas a las funciones `Print`, `Fatal` y `Panic` de `log`. El valor puede ser una variable o un campo (`password`, `req.Token`). También puede ser un valor registrado bajo una clave con ese tipo de nombre (`slog.Info("login", "api_key", k)`). La regla no informa las constantes (un marcador `"***"`), los booleanos ni los valores que implementan `slog.LogValuer`, porque esos valores eligen cómo se registran. Registra una forma ocultada del valor, o deja el valor fuera. Si el valor no es un secreto, marca la sentencia o la función con `//dovela:logsafe`.
+
+### Nombres que parecen secretos
+
+DOV702 y DOV703 dividen un nombre en palabras. Por ejemplo, `APIKey`, `api_key`, `x-api-key` y `user.apiKey` terminan todos en las palabras `api key`. Luego, las reglas comparan las últimas palabras del nombre con esta lista: `password`, `passwd`, `passphrase`, `pwd`, `password hash`, `pwd hash`, `secret`, `api key`, `private key`, `secret key`, `signing key`, `salt`, `otp`, `pin`, `ssn`, `card number`, `cvv`, `cvc` y `token`. La palabra `token` no cuenta cuando sigue a `page`, `next`, `prev`, `previous`, `continuation`, `cursor`, `sync`, `resume` o `csrf`. Por eso, `PasswordHash`, `client_secret` y `AccessToken` se tratan como secretos, mientras que `PasswordChangedAt`, `TokenType` y `next_page_token` no.
+
+## Restricciones de build
+
+Dovela carga los paquetes de las capas de la misma forma que `go build` en la máquina que lo ejecuta, sin etiquetas de build adicionales. Carga los archivos del build por defecto para ese sistema operativo y esa arquitectura. No analiza los archivos que quedan excluidos por una línea `//go:build` o por un nombre como `store_linux.go`. Las reglas y el código generado no ven las rutas, los puertos, los constructores ni los errores de esos archivos. Estos archivos tampoco forman parte del digest que compara `dovela check`, por lo que editarlos no marca el código generado como desactualizado. Un paquete con `x_linux.go` y `x_windows.go` podría incluso producir código generado distinto en cada plataforma.
+
+No uses etiquetas de build ni nombres de archivo propios de un sistema operativo en el código de las capas. Mueve el código específico de una plataforma a un paquete fuera de las capas, y llama a ese paquete desde un adaptador de salida. Ejecuta `dovela generate` y `dovela check` en la misma plataforma que la CI. DOV005 informa una advertencia por cada archivo excluido de un paquete de una capa.

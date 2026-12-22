@@ -1,0 +1,119 @@
+// Package store is the outbound database adapter: it implements the storage
+// ports with GORM on SQL Server.
+//
+// Every query starts from gormdovela.Conn(ctx, db), so it joins the
+// transaction of the context (UnitOfWork.WithinTx or a simulation in /_dovela)
+// and is cancelled with the request. Values always travel as parameters (?):
+// never build SQL from client text.
+package store
+
+import (
+	"context"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/LautaroTiamat/dovela/contrib/gormdovela"
+
+	"{{.Module}}/internal/domain"
+	"{{.Module}}/internal/ports"
+)
+
+// taskRow is a row of dbo.tasks (db/migrations/001_tasks.sql).
+type taskRow struct {
+	ID        int64 `gorm:"primaryKey"`
+	Title     string
+	Done      bool
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName is the table of the rows.
+func (taskRow) TableName() string { return "tasks" }
+
+func (r taskRow) toDomain() domain.Task {
+	return domain.Task{
+		ID: r.ID, Title: r.Title, Done: r.Done, Version: domain.Version(r.Version),
+		CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
+	}
+}
+
+// TaskRepository implements ports.TaskRepository.
+type TaskRepository struct{ db *gorm.DB }
+
+var _ ports.TaskRepository = (*TaskRepository)(nil)
+
+// NewTaskRepository creates the repository.
+func NewTaskRepository(db *gorm.DB) *TaskRepository { return &TaskRepository{db: db} }
+
+// List counts the tasks the filter selects and loads one page, newest first
+// (index ix_tasks_done serves the filter).
+func (r *TaskRepository) List(ctx context.Context, f domain.Filter) ([]domain.Task, int64, error) {
+	q := gormdovela.Conn(ctx, r.db).Model(&taskRow{})
+	if f.Done != nil {
+		q = q.Where("done = ?", *f.Done)
+	}
+	var rows []taskRow
+	total, err := gormdovela.FindPage(q, f.Page, &rows, func(q *gorm.DB) *gorm.DB { return q.Order("id DESC") })
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]domain.Task, len(rows))
+	for i, row := range rows {
+		items[i] = row.toDomain()
+	}
+	return items, total, nil
+}
+
+// Get loads a task.
+func (r *TaskRepository) Get(ctx context.Context, id int64) (domain.Task, error) {
+	row, err := gormdovela.Get[taskRow](gormdovela.Conn(ctx, r.db).Where("id = ?", id), domain.ErrTaskNotFound)
+	return row.toDomain(), err
+}
+
+// now is the current time in UTC, at the precision of the columns
+// (DATETIME2(3)), so a task reads back as it was written.
+func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+
+// Create inserts a task at version 1.
+func (r *TaskRepository) Create(ctx context.Context, t *domain.Task) error {
+	at := now()
+	row := taskRow{Title: t.Title, Done: t.Done, Version: 1, CreatedAt: at, UpdatedAt: at}
+	if err := gormdovela.Conn(ctx, r.db).Create(&row).Error; err != nil {
+		return err
+	}
+	*t = row.toDomain()
+	return nil
+}
+
+// Update saves a task if it is still at version from, and moves it to the
+// next version.
+func (r *TaskRepository) Update(ctx context.Context, t *domain.Task, from domain.Version) error {
+	at := now()
+	res := gormdovela.Conn(ctx, r.db).Model(&taskRow{}).
+		Where("id = ? AND version = ?", t.ID, int64(from)).
+		Updates(map[string]any{"title": t.Title, "done": t.Done, "version": gorm.Expr("version + 1"), "updated_at": at})
+	// No row: someone changed or deleted the task since it was read.
+	if err := gormdovela.Applied(res, domain.ErrTaskChanged, nil); err != nil {
+		return err
+	}
+	t.Version, t.UpdatedAt = from+1, at
+	return nil
+}
+
+// Delete removes a task if it is still at version from.
+func (r *TaskRepository) Delete(ctx context.Context, id int64, from domain.Version) error {
+	res := gormdovela.Conn(ctx, r.db).Where("version = ?", int64(from)).Delete(&taskRow{}, id)
+	return gormdovela.Applied(res, domain.ErrTaskChanged, nil)
+}
+
+// UnitOfWork implements ports.UnitOfWork with database transactions. If the
+// context already has one, it joins it; if the database is down, it returns
+// 503 database_unavailable.
+type UnitOfWork struct{ *gormdovela.TxManager }
+
+var _ ports.UnitOfWork = (*UnitOfWork)(nil)
+
+// NewUnitOfWork creates the unit of work.
+func NewUnitOfWork(db *gorm.DB) *UnitOfWork { return &UnitOfWork{gormdovela.NewTxManager(db)} }

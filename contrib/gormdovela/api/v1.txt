@@ -1,0 +1,57 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/gormdovela/mysql: field Settings.Settings embedded github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql.Settings
+github.com/LautaroTiamat/dovela/contrib/gormdovela/mysql: method (Settings) Dialector(string) (gorm.io/gorm.Dialector, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela/mysql: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela/outbox: func New(*gorm.io/gorm.DB, ...github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox.Option) (*github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox.Store, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela/postgres: field Settings.Settings embedded github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres.Settings
+github.com/LautaroTiamat/dovela/contrib/gormdovela/postgres: method (Settings) Dialector(string) gorm.io/gorm.Dialector
+github.com/LautaroTiamat/dovela/contrib/gormdovela/postgres: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela/queue: func New(*gorm.io/gorm.DB, github.com/LautaroTiamat/dovela/contrib/sqldovela/queue.Settings, ...github.com/LautaroTiamat/dovela/contrib/sqldovela/queue.Option) (*github.com/LautaroTiamat/dovela/contrib/sqldovela/queue.Queue, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.CACertFile string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.Encrypt string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.Host string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.HostNameInCertificate string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.Name string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.Password string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.Port int
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.TrustServerCertificate bool
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: field Settings.User string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: method (Settings) DSN(string) string
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: method (Settings) Dialector(string) gorm.io/gorm.Dialector
+github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela/tasks: func New(*gorm.io/gorm.DB, ...github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks.Option) (*github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks.Store, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Key.Column string
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Key.Desc bool
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.ConnMaxIdleTime time.Duration
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.ConnMaxLifetime time.Duration
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.MaxIdleConns int
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.MaxOpenConns int
+github.com/LautaroTiamat/dovela/contrib/gormdovela: field Settings.SlowQuery time.Duration
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Applied(*gorm.io/gorm.DB, error, error) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Close(*gorm.io/gorm.DB) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Conn(context.Context, *gorm.io/gorm.DB) *gorm.io/gorm.DB
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func CursorAfter(*gorm.io/gorm.DB, any, []Key) (string, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func DefaultSettings() Settings
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func FindAfter(*gorm.io/gorm.DB, github.com/LautaroTiamat/dovela/page.After, any, []Key, ...func(*gorm.io/gorm.DB) *gorm.io/gorm.DB) (string, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func FindPage(*gorm.io/gorm.DB, github.com/LautaroTiamat/dovela/page.Request, any, ...func(*gorm.io/gorm.DB) *gorm.io/gorm.DB) (int64, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func FindPageByKeys(*gorm.io/gorm.DB, github.com/LautaroTiamat/dovela/page.Request, any, []Key, ...func(*gorm.io/gorm.DB) *gorm.io/gorm.DB) (int64, string, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Get[M any](*gorm.io/gorm.DB, error) (M, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func HealthCheck(*gorm.io/gorm.DB) func(ctx context.Context) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func InTx(context.Context, *gorm.io/gorm.DB) bool
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Instrument(*gorm.io/gorm.DB) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func NewTxManager(*gorm.io/gorm.DB) *TxManager
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Open(context.Context, gorm.io/gorm.Dialector, Settings, *log/slog.Logger) (*gorm.io/gorm.DB, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, gorm.io/gorm.Dialector, Settings) (*gorm.io/gorm.DB, error)
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func Simulator(*gorm.io/gorm.DB) github.com/LautaroTiamat/dovela.Simulator
+github.com/LautaroTiamat/dovela/contrib/gormdovela: func WithinTx(context.Context, *gorm.io/gorm.DB, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: method (*TxManager) WithinTx(context.Context, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: type Key struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela: type TxManager struct
+github.com/LautaroTiamat/dovela/contrib/gormdovela: var ErrTransactionConflict *github.com/LautaroTiamat/dovela/fault.Error
+github.com/LautaroTiamat/dovela/contrib/gormdovela: var ErrUnavailable *github.com/LautaroTiamat/dovela/fault.Error

@@ -1,0 +1,53 @@
+// Package app is the composition root: the configuration of the service and
+// the assembly of its server. With cmd/api, it is the only package that imports
+// the generated code (internal/dovelagen).
+//
+// Dovela does most of the work:
+//   - dovela.Run reads and checks the configuration, builds the logger, starts
+//     the server and shuts it down gracefully (see cmd/api).
+//   - gormdovela.Setup opens SQL Server with the pool, SQL logs without values,
+//     the /readyz health check and the /_dovela simulator.
+//   - The wiring of handlers, services and repositories is generated from the
+//     NewXxx constructors.
+package app
+
+import (
+	"github.com/LautaroTiamat/dovela"
+	"github.com/LautaroTiamat/dovela/contrib/gormdovela"
+	"github.com/LautaroTiamat/dovela/contrib/gormdovela/sqlserver"
+
+	"{{.Module}}/internal/dovelagen"
+)
+
+// Config is the whole configuration of the service. It comes from environment
+// variables; any secret can also come from a file, with the suffix _FILE
+// (DB_PASSWORD_FILE=/run/secrets/db_password).
+//
+//   - dovela.Settings: APP_*, HTTP_*, API_KEYS, DOCS_* and LOG_*.
+//   - DB: the SQL Server connection (DB_HOST, DB_NAME, DB_USER, DB_PASSWORD,
+//     DB_ENCRYPT…), with TLS by default.
+//   - Pool: the connection pool and the slow query threshold (DB_MAX_*,
+//     DB_CONN_*, DB_SLOW_QUERY_THRESHOLD).
+//
+// If something is unsafe or inconsistent, the service does not start and lists
+// every problem at once.
+type Config struct {
+	dovela.Settings
+	DB   sqlserver.Settings
+	Pool gormdovela.Settings
+}
+
+// Defaults returns the values of this project that differ from Dovela's.
+// Environment variables can still change them.
+func Defaults() Config {
+	return Config{Settings: dovela.Settings{Name: "{{.Name}}"}}
+}
+
+// Start opens the database and builds the server; dovela.Run calls it.
+func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
+	db, err := gormdovela.Setup(svc, c.DB.Dialector(c.Name), c.Pool)
+	if err != nil {
+		return nil, err
+	}
+	return dovelagen.New(dovelagen.Deps{DB: db}, svc.Options()...)
+}

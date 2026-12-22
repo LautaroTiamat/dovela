@@ -1,0 +1,107 @@
+// Package services implements the use cases. They orchestrate the domain and
+// the outbound ports, and know nothing of HTTP or SQL.
+//
+// Dovela reads this code when it builds: the comment above each statement is a
+// step of the endpoint's flow diagram, the calls to UnitOfWork.WithinTx draw
+// the transaction, and the domain errors each method can return are
+// documented by themselves.
+package services
+
+import (
+	"context"
+
+	"github.com/LautaroTiamat/dovela/page"
+
+	"{{.Module}}/internal/domain"
+	"{{.Module}}/internal/ports"
+)
+
+// TaskService implements ports.TaskService.
+type TaskService struct {
+	tasks ports.TaskRepository
+	uow   ports.UnitOfWork
+}
+
+var _ ports.TaskService = (*TaskService)(nil)
+
+// NewTaskService creates the use cases of tasks.
+func NewTaskService(tasks ports.TaskRepository, uow ports.UnitOfWork) *TaskService {
+	return &TaskService{tasks: tasks, uow: uow}
+}
+
+// List returns a page of tasks.
+func (s *TaskService) List(ctx context.Context, f domain.Filter) (page.Result[domain.Task], error) {
+	// Applies the page defaults and limits.
+	f = f.Normalize()
+	// Loads the page and the total.
+	items, total, err := s.tasks.List(ctx, f)
+	if err != nil {
+		return page.Result[domain.Task]{}, err
+	}
+	return page.Result[domain.Task]{Items: items, Total: total, Page: f.Page}, nil
+}
+
+// Get returns a task.
+func (s *TaskService) Get(ctx context.Context, id int64) (domain.Task, error) {
+	return s.tasks.Get(ctx, id)
+}
+
+// Create checks the data and adds a task.
+func (s *TaskService) Create(ctx context.Context, d domain.TaskData) (domain.Task, error) {
+	var t domain.Task
+	// Checks the data.
+	if err := t.Apply(d); err != nil {
+		return domain.Task{}, err
+	}
+	// Inserts the task.
+	if err := s.tasks.Create(ctx, &t); err != nil {
+		return domain.Task{}, err
+	}
+	return t, nil
+}
+
+// Update replaces the data of a task.
+func (s *TaskService) Update(ctx context.Context, id int64, d domain.TaskData, expected domain.Expected) (domain.Task, error) {
+	var t domain.Task
+	// Reading and writing are one unit.
+	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		// Loads the task.
+		current, err := s.tasks.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		// The client read the current version (If-Match).
+		if !expected.Admits(current.Version) {
+			return domain.ErrTaskChanged
+		}
+		// Checks the data.
+		t = current
+		if err := t.Apply(d); err != nil {
+			return err
+		}
+		// Saves it, unless someone changed it since it was loaded.
+		return s.tasks.Update(ctx, &t, current.Version)
+	})
+	if err != nil {
+		return domain.Task{}, err
+	}
+	return t, nil
+}
+
+// Delete removes a task.
+func (s *TaskService) Delete(ctx context.Context, id int64, expected domain.Expected) error {
+	// Reading and deleting are one unit.
+	return s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		// Loads the task.
+		current, err := s.tasks.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		// The client read the current version (If-Match).
+		if !expected.Admits(current.Version) {
+			return domain.ErrTaskChanged
+		}
+		// Deletes it, unless someone changed it since it was loaded.
+		return s.tasks.Delete(ctx, id, current.Version)
+	})
+}

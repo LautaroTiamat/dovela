@@ -1,0 +1,97 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/LautaroTiamat/dovela/page"
+
+	"{{.Module}}/internal/domain"
+)
+
+// memory is an in-memory TaskRepository and UnitOfWork.
+type memory struct {
+	tasks  map[int64]domain.Task
+	nextID int64
+}
+
+func newMemory() *memory { return &memory{tasks: map[int64]domain.Task{}} }
+
+func (m *memory) WithinTx(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+
+func (m *memory) List(_ context.Context, f domain.Filter) ([]domain.Task, int64, error) {
+	var out []domain.Task
+	for _, t := range m.tasks {
+		if f.Done == nil || t.Done == *f.Done {
+			out = append(out, t)
+		}
+	}
+	return out, int64(len(out)), nil
+}
+
+func (m *memory) Get(_ context.Context, id int64) (domain.Task, error) {
+	t, ok := m.tasks[id]
+	if !ok {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return t, nil
+}
+
+func (m *memory) Create(_ context.Context, t *domain.Task) error {
+	m.nextID++
+	t.ID, t.Version = m.nextID, 1
+	m.tasks[t.ID] = *t
+	return nil
+}
+
+func (m *memory) Update(_ context.Context, t *domain.Task, from domain.Version) error {
+	if m.tasks[t.ID].Version != from {
+		return domain.ErrTaskChanged
+	}
+	t.Version = from + 1
+	m.tasks[t.ID] = *t
+	return nil
+}
+
+func (m *memory) Delete(_ context.Context, id int64, from domain.Version) error {
+	if m.tasks[id].Version != from {
+		return domain.ErrTaskChanged
+	}
+	delete(m.tasks, id)
+	return nil
+}
+
+func TestTasks(t *testing.T) {
+	ctx := context.Background()
+	mem := newMemory()
+	s := NewTaskService(mem, mem)
+
+	if _, err := s.Create(ctx, domain.TaskData{Title: " "}); !errors.Is(err, domain.ErrInvalidTask) {
+		t.Errorf("an empty title: %v", err)
+	}
+	task, err := s.Create(ctx, domain.TaskData{Title: "Plan"})
+	if err != nil || task.ID == 0 || task.Version != 1 {
+		t.Fatalf("create: %+v %v", task, err)
+	}
+	if _, err := s.Update(ctx, task.ID, domain.TaskData{Title: "Plan", Done: true}, domain.Expected{7}); !errors.Is(err, domain.ErrTaskChanged) {
+		t.Errorf("a stale If-Match: %v", err)
+	}
+	done, err := s.Update(ctx, task.ID, domain.TaskData{Title: "Plan", Done: true}, domain.Expected{1})
+	if err != nil || !done.Done || done.Version != 2 {
+		t.Errorf("update: %+v %v", done, err)
+	}
+	res, err := s.List(ctx, domain.Filter{Page: page.Request{Size: 1000}})
+	if err != nil || res.Total != 1 || res.Page.Size != domain.MaxPageSize {
+		t.Errorf("list: %+v %v", res, err)
+	}
+	if err := s.Delete(ctx, task.ID, domain.Expected{1}); !errors.Is(err, domain.ErrTaskChanged) {
+		t.Errorf("delete with a stale version: %v", err)
+	}
+	if err := s.Delete(ctx, task.ID, nil); err != nil {
+		t.Errorf("delete: %v", err)
+	}
+	if _, err := s.Get(ctx, task.ID); !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Errorf("get after delete: %v", err)
+	}
+}

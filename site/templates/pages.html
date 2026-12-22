@@ -1,0 +1,251 @@
+{{define "home"}}{{template "head" .}}{{template "body-start" .}}
+<div class="app" id="app" data-kind="home">
+{{template "sidebar" .}}
+<main id="content" class="home" tabindex="-1">
+  <section class="hero">
+    <div class="hero-glow" aria-hidden="true"></div>
+    <div class="wrap hero-in">
+      <div class="hero-text">
+        <p class="kicker rise">{{.T.heroKicker}}{{with .Version}} · <a href="{{$.Href (print $.Lang "/changelog/")}}">{{.}}</a>{{end}}</p>
+        <h1 class="hero-title rise"><span class="hero-name">Dovela</span><span class="hero-lead">{{.Home.Lead}}</span></h1>
+        {{with .Home.Tagline}}<p class="hero-tagline rise">{{.}}</p>{{end}}
+        <div class="hero-cta rise">
+          <a class="btn btn-primary" href="{{.Href (print .Lang "/docs/getting-started/")}}">{{.T.getStarted}}{{icon "arrow-right"}}</a>
+          <a class="btn" href="{{.Href (print .Lang "/docs/")}}">{{icon "book"}}{{.T.readDocs}}</a>
+          <a class="btn btn-ghost" href="{{.Repo}}" rel="noopener">{{icon "github"}}{{.T.github}}</a>
+        </div>
+        <div class="hero-install rise">
+          <p class="hero-install-label">{{.T.install}}</p>
+          {{.Home.Install}}
+        </div>
+      </div>
+      <div class="hero-art rise" aria-hidden="true">
+        <svg class="arch" viewBox="0 0 32 32" focusable="false">{{.Mark}}</svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="features-title">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2 id="features-title">{{.T.featuresTitle}}</h2>
+        <p>{{.Home.FeaturesLede}}</p>
+      </header>
+      <ul class="features" role="list">
+        {{range .Home.Features}}
+        <li class="feature reveal">
+          <span class="feature-icon">{{icon .Icon}}</span>
+          <h3>{{.Title}}</h3>
+          <p>{{.Body}}</p>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+  </section>
+
+  <section class="section section-alt" aria-labelledby="code-title">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2 id="code-title">{{.T.codeTitle}}</h2>
+        <p>{{.T.codeLede}}</p>
+      </header>
+      <div class="showcase">
+        <div class="showcase-code reveal">
+          {{.Home.Code}}
+          <p class="showcase-lede">{{.Home.CodeLede}}:</p>
+          <div class="generated">{{.Home.Generated}}</div>
+        </div>
+        <figure class="showcase-diagrams reveal">
+          <div class="tabs" role="tablist" aria-label="{{.T.diagrams}}">
+            {{range $i, $d := .Home.Diagrams}}<button type="button" role="tab" id="tab-{{$d.ID}}" aria-controls="dg-{{$d.ID}}" aria-selected="{{if eq $i 0}}true{{else}}false{{end}}" tabindex="{{if eq $i 0}}0{{else}}-1{{end}}">{{$d.Label}}</button>{{end}}
+          </div>
+          {{range $i, $d := .Home.Diagrams}}
+          <div class="diagram" id="dg-{{$d.ID}}" role="tabpanel" aria-labelledby="tab-{{$d.ID}}" tabindex="0"{{if ne $i 0}} hidden{{end}}>{{$d.SVG}}</div>
+          {{end}}
+          <figcaption>{{.T.diagramAlt}} · <a href="{{.Repo}}/tree/{{.Ref}}/examples/bookstore" rel="noopener" class="ext">examples/bookstore</a></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="quick-title">
+    <div class="wrap quick">
+      <header class="section-head reveal">
+        <h2 id="quick-title">{{.T.quickTitle}}</h2>
+        <p>{{.T.quickLede}}</p>
+        <a class="link-arrow" href="{{.Href (print .Lang "/docs/getting-started/")}}">{{.T.quickMore}}{{icon "arrow-right"}}</a>
+      </header>
+      <div class="reveal">{{.Home.Quick}}</div>
+    </div>
+  </section>
+
+  <section class="section section-alt" aria-labelledby="integrations-title">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2 id="integrations-title">{{.T.integrations}}</h2>
+        <p>{{.T.integrLede}}</p>
+      </header>
+      <ul class="cards" role="list">
+        {{range .Home.Integrations}}
+        <li class="reveal"><a class="card" href="{{.URL}}" rel="noopener">
+          <span class="card-icon">{{icon .Icon}}</span>
+          <span class="card-title">{{.Title}}</span>
+          <code class="card-path">{{.Path}}</code>
+          <span class="card-text">{{.Text}}</span>
+        </a></li>
+        {{end}}
+      </ul>
+      <header class="section-head section-head-sub reveal">
+        <h2>{{.T.examples}}</h2>
+        <p>{{.T.examplesLede}}</p>
+      </header>
+      <ul class="cards cards-2" role="list">
+        {{range .Home.Examples}}
+        <li class="reveal"><a class="card" href="{{.URL}}" rel="noopener">
+          <span class="card-icon">{{icon .Icon}}</span>
+          <span class="card-title">{{.Title}}</span>
+          <code class="card-path">{{.Path}}</code>
+          <span class="card-text">{{.Text}}</span>
+        </a></li>
+        {{end}}
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="docs-title">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2 id="docs-title">{{.T.docsTitle}}</h2>
+        <p>{{.T.docsLede}}</p>
+      </header>
+      <div class="doc-groups">
+        {{range .Home.Groups}}
+        <section class="doc-group reveal">
+          <h3>{{.Title}}</h3>
+          <ul role="list">{{range .Items}}<li><a href="{{$.Href .URL}}"{{if .External}} class="ext" rel="noopener"{{end}}>{{.Title}}</a></li>{{end}}</ul>
+        </section>
+        {{end}}
+      </div>
+    </div>
+  </section>
+</main>
+{{template "search" .}}
+</div>
+{{template "body-end" .}}{{end}}
+
+
+{{define "doc"}}{{template "head" .}}{{template "body-start" .}}
+<div class="app" id="app" data-kind="doc">
+<div class="layout{{if not .TOC}} no-toc{{end}}">
+  {{template "sidebar" .}}
+  <main id="content" class="doc-main" tabindex="-1">
+    <article class="doc">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <a href="{{.Href (print .Lang "/")}}">{{.T.home}}</a>
+        {{range .Crumbs}}{{icon "chevron-right"}}{{if .URL}}<a href="{{$.Href .URL}}">{{.Title}}</a>{{else}}<span>{{.Title}}</span>{{end}}{{end}}
+      </nav>
+      <header class="doc-head">
+        <h1>{{.H1}}</h1>
+        {{with .Lede}}<p class="lede">{{.}}</p>{{end}}
+        {{if .ContentLang}}{{with .T.changelogNote}}<p class="note">{{icon "globe"}}{{.}}</p>{{end}}{{end}}
+      </header>
+      {{if .Body}}
+      <div class="prose"{{with .ContentLang}} lang="{{.}}"{{end}}>{{.Body}}</div>
+      {{else}}
+      <div class="overview">
+        {{range .Nav}}
+        <section class="ov-group">
+          <h2 id="{{.Anchor}}">{{.Title}}</h2>
+          <ul class="ov-cards" role="list">
+            {{range .Items}}{{if ne .URL $.Path}}<li><a class="ov-card{{if .External}} ext{{end}}" href="{{$.Href .URL}}"{{if .External}} rel="noopener"{{end}}>
+              <span class="ov-title">{{.Title}}{{icon "arrow-right"}}</span>
+              {{with .Desc}}<span class="ov-desc">{{.}}</span>{{end}}
+            </a></li>{{end}}{{end}}
+          </ul>
+        </section>
+        {{end}}
+      </div>
+      {{end}}
+      <footer class="doc-foot">
+        {{with .Edit}}<a class="edit" href="{{.}}" rel="noopener">{{icon "send"}}{{$.T.edit}}</a>{{end}}
+        <nav class="pager" aria-label="{{.T.prev}} / {{.T.next}}">
+          {{with .Prev}}<a class="pager-link prev" href="{{$.Href .URL}}" rel="prev"><span class="pager-dir">{{icon "arrow-left"}}{{$.T.prev}}</span><span class="pager-title">{{.Title}}</span></a>{{end}}
+          {{with .Next}}<a class="pager-link next" href="{{$.Href .URL}}" rel="next"><span class="pager-dir">{{$.T.next}}{{icon "arrow-right"}}</span><span class="pager-title">{{.Title}}</span></a>{{end}}
+        </nav>
+      </footer>
+    </article>
+  </main>
+  {{if .TOC}}
+  <aside class="toc" aria-label="{{.T.onThisPage}}">
+    <div class="toc-in">
+      <p class="toc-title">{{.T.onThisPage}}</p>
+      <ul role="list">
+        {{range .TOC}}<li class="toc-l{{.Level}}"><a href="#{{.Anchor}}">{{.Text}}</a></li>{{end}}
+      </ul>
+      <a class="toc-top" href="#top">{{icon "chevron-up"}}{{.T.backToTop}}</a>
+    </div>
+  </aside>
+  {{end}}
+</div>
+{{template "search" .}}
+</div>
+{{template "body-end" .}}{{end}}
+
+
+{{/* root: the address of the site sends the reader to a language (inline
+     script, allowed by its hash); without JavaScript it offers both. */}}
+{{define "root"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<title>{{.Title}}</title>
+<meta name="description" content="{{.Description}}">
+<link rel="canonical" href="{{.Abs ""}}">
+<link rel="alternate" hreflang="en" href="{{.Abs "en/"}}">
+<link rel="alternate" hreflang="es" href="{{.Abs "es/"}}">
+<link rel="alternate" hreflang="x-default" href="{{.Abs ""}}">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="{{.Asset "mark.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{.Asset "site.css"}}">
+<script>{{.ThemeScript}}</script>
+<script>{{.LangScript}}</script>
+</head>
+<body class="center-page">
+<main class="choose">
+  {{template "mark" .}}
+  <h1>Dovela</h1>
+  <p>{{.Description}}</p>
+  <p class="choose-langs"><a class="btn btn-primary" href="{{.Href "en/"}}" hreflang="en" lang="en">English</a> <a class="btn" href="{{.Href "es/"}}" hreflang="es" lang="es">Español</a></p>
+</main>
+</body>
+</html>{{end}}
+
+
+{{/* notfound: 404.html. GitHub Pages answers every missing address with it,
+     at that address: every link is absolute. */}}
+{{define "notfound"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="{{.Asset "mark.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{.Asset "site.css"}}">
+<script>{{.ThemeScript}}</script>
+<script src="{{.Asset "site.js"}}" defer></script>
+</head>
+<body class="center-page">
+{{.Sprite}}
+<main class="choose" id="content">
+  {{template "mark" .}}
+  <p class="code-404">404</p>
+  <div class="missing" lang="en"><h1>Page not found</h1><p>The page you are looking for does not exist or has moved.</p><p><a class="btn btn-primary" href="{{.Href "en/"}}" hreflang="en">{{icon "home"}}Go to the home page</a></p></div>
+  <div class="missing" lang="es"><h2>Página no encontrada</h2><p>La página que buscas no existe o cambió de lugar.</p><p><a class="btn" href="{{.Href "es/"}}" hreflang="es">{{icon "home"}}Ir al inicio</a></p></div>
+</main>
+</body>
+</html>{{end}}

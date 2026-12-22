@@ -1,0 +1,81 @@
+name: Website
+
+# Builds the website (site/, a static generator in Go) from the documents of
+# the repository and publishes it on GitHub Pages. Pull requests only build and
+# check it: every link and anchor of every page must resolve. Pages must use
+# "GitHub Actions" as its source (scripts/github/setup.sh sets it).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "README.es.md"
+      - "CHANGELOG.md"
+      - ".github/CONTRIBUTING.md"
+      - "docs/**"
+      - "site/**"
+      - "examples/bookstore/**"
+      - "internal/analyzer/**"
+      - "internal/diagram/**"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "README.md"
+      - "README.es.md"
+      - "CHANGELOG.md"
+      - ".github/CONTRIBUTING.md"
+      - "docs/**"
+      - "site/**"
+      - "examples/bookstore/**"
+      - "internal/analyzer/**"
+      - "internal/diagram/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Build and check
+        working-directory: site
+        # The edit links of the pages point to the branch that was built.
+        run: |
+          go vet ./...
+          go run . -out "$RUNNER_TEMP/site" -repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -ref "$GITHUB_REF_NAME"
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

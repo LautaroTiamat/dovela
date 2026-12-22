@@ -1,0 +1,526 @@
+# Real time: event streams and WebSockets
+
+**English** · [Español](es/REALTIME.md)
+
+An endpoint can keep its response open and send events as they happen. Examples are a price that changes, the progress of a job or a notification. Dovela uses server-sent events (`text/event-stream`) for this. Browsers read them with `EventSource`, and they work through ordinary HTTP infrastructure. You do not need to enable anything. An application without such endpoints behaves as before. If the client also needs to send data continuously, use [WebSockets](#websockets).
+
+- [The endpoint](#the-endpoint)
+- [The hub](#the-hub)
+- [Resuming and resets](#resuming-and-resets)
+- [When to publish](#when-to-publish)
+- [Several replicas](#several-replicas)
+- [Browsers and other clients](#browsers-and-other-clients)
+- [How a stream ends](#how-a-stream-ends)
+- [WebSockets](#websockets)
+- [Limits and settings](#limits-and-settings)
+- [Security](#security)
+- [Behind a proxy](#behind-a-proxy)
+- [Logs, metrics and tools](#logs-metrics-and-tools)
+- [What to expect](#what-to-expect)
+
+Events travel from the server to the client. When the client needs to send data, it uses normal requests to other endpoints, which have their own validation and errors, or a [WebSocket](#websockets).
+
+## The endpoint
+
+A handler that returns `live.Events[T]` defines an event stream:
+
+```go
+// StockChange is the new stock of a book.
+type StockChange struct {
+	// BookID is the book.
+	BookID int64 `json:"book_id" example:"42"`
+	// Stock is the number of copies left.
+	Stock int `json:"stock" example:"10"`
+}
+
+// WatchStockInput is the input of WatchStock.
+type WatchStockInput struct {
+	// LastEventID is the last event received. Browsers send it when they connect again.
+	LastEventID string `header:"Last-Event-ID" validate:"max=100"`
+}
+
+// WatchStock sends the stock of the books as it changes.
+//
+//dovela:route GET /api/v1/books/stock/events
+func (h *BookHandler) WatchStock(ctx context.Context, in WatchStockInput) (live.Events[StockChange], error) {
+	return live.Map(h.catalog.WatchStock(ctx, in.LastEventID), toStockChange), nil
+}
+```
+
+The client receives each event with its data as JSON:
+
+```
+retry: 3120
+
+id: RYEEEKFO7W-44
+event: stock
+data: {"book_id":1,"stock":956}
+```
+
+- The method must be `GET` or `POST`. The status is always `200` (DOV101).
+- Everything that happens before the first byte works as in any other endpoint. This includes authentication, scopes, rate limits, validation and the handler timeout. If the handler returns an error, the client receives a normal problem response with its own status. For this reason, perform your checks in the handler, for example that the resource exists and that the caller may see it.
+- The response has `Content-Type: text/event-stream` and starts with a `retry:` line. Each event is sent as JSON in a single `data:` line. When the event has an ID or a name, they are sent in the `id:` and `event:` lines. An event without a name is a `message`, which is the event that `EventSource.onmessage` receives.
+- `live.Events[T]` is an iterator of type `iter.Seq2[live.Event[T], error]`, so the events can come from any source. If the iterator waits for something, it must also wait on `ctx`. This context ends when the client disconnects:
+
+```go
+return func(yield func(live.Event[Progress], error) bool) {
+	for p := range job.Progress(ctx) {
+		if !yield(live.Event[Progress]{Name: "progress", Data: p}, nil) {
+			return // the client left
+		}
+	}
+}, nil
+```
+
+- If the iterator yields an error, the stream ends with a `dovela.problem` event. Its data is the problem document that a normal response would have contained. Internal causes are written to the log and are not sent to the client. A handler that returns nil events and no error is a bug, and the client receives a `500`.
+- The `live` package does not import the server (the `dovela` package) or any third-party library. Ports and use cases can therefore return `live.Events` of their domain types, and the handler converts them with `live.Map`. The [bookstore](../examples/bookstore) example works this way.
+
+## The hub
+
+A `live.Hub` is the usual source of events. The application publishes to a topic, and every client subscribed to that topic receives what was published:
+
+```go
+hub := live.NewHub[domain.StockChange](live.WithLogger(svc.Logger))
+svc.OnStop(hub.Close)
+return dovelagen.New(dovelagen.Deps{DB: db, Hub: hub}, svc.Options()...)
+```
+
+```go
+// In an outbound adapter, behind ports of the application:
+func (f *StockFeed) Publish(ctx context.Context, c domain.StockChange) error {
+	return f.hub.Publish(ctx, "stock", "stock", c) // topic, event name, data
+}
+
+func (f *StockFeed) Watch(ctx context.Context, after string) live.Events[domain.StockChange] {
+	return f.hub.Subscribe(ctx, after, "stock")
+}
+```
+
+Call `Subscribe` in the handler, or in code that the handler calls. Do not call it inside your own iterator. The client receives everything published after the call to `Subscribe`, and that call must happen before the response starts.
+
+Topics have no cost until they are used. You can therefore have one topic for each thing that clients follow, such as `order:42` or `tenant:7`. A subscription can include several topics. Your code chooses the topics. Never take a topic from the client without checking it (see [Security](#security)).
+
+The hub keeps the last 1,000 events of all its topics in one shared history (`live.WithHistory(n)`, at least 1). This history is stored once for all clients. A client that reads slowly falls behind within that history. It never delays the other clients and does not use more memory.
+
+- `Publish(ctx, topic, name, data)` delivers the same value to every subscriber. Do not modify what that value points to after you publish it. An empty name sends a `message`. Names that start with `dovela.` are reserved.
+- `PublishOnce(ctx, key, topic, name, data)` works like `Publish`. It is meant for code that may retry without knowing whether the previous attempt succeeded. If the key of the event is among the last 10,000 keys that this replica received, the event is skipped. Keys must be unique across all topics, for example the ID of a message. A [`messaging.Feed`](#when-to-publish) uses this method.
+- `Subscribers()` returns the number of open subscriptions. You can use it for a metric of your own.
+- `Close()` ends every subscription. After that, `Publish` returns `live.ErrClosed`, and the events that `Subscribe` returns end with that error. Register it with `svc.OnStop(hub.Close)`.
+- `live.WithLogger` sets the logger that the hub uses. The default is `slog.Default()`.
+
+## Resuming and resets
+
+Connections can break. For example, a phone changes network, a proxy restarts or you deploy a new version. The client then reconnects and sends the ID of the last event it received in `Last-Event-ID`. The hub sends the events that were published in the meantime. From time to time, clients also receive an event that contains only an `id`. The event listeners of the client never receive this event. It keeps the position of the client recent when only other topics have activity.
+
+Sometimes events are lost permanently, because the client was disconnected for longer than the history covers. In that case, the hub first sends `dovela.reset`, and the client must load the state it follows again. A client also receives `dovela.reset` when the process restarted and the hub has no broadcaster.
+
+For this reason, a client that displays state follows these steps in order:
+
+1. Connect to the stream.
+2. Load the state with a normal request and apply the events to it. Because the state is loaded after connecting, no change can be missed between the two steps.
+3. When `dovela.reset` arrives, repeat step 2.
+
+An event may describe a change that the loaded state already includes. Send the new value (`stock: 9`) instead of the difference (`-1`). In this way, applying the same event twice causes no harm.
+
+## When to publish
+
+Publish the event after the change is committed, outside the unit of work. If you publish inside it, a client could load the old state after it receives the event, or learn about a change that is later rolled back:
+
+```go
+err := s.uow.WithinTx(ctx, func(ctx context.Context) error { ... })
+if err != nil {
+	return err
+}
+if err := s.feed.Publish(ctx, change); err != nil {
+	// The sale is done. Log it; do not fail the request.
+}
+```
+
+With this approach, an event is lost if the process stops between the commit and `Publish`, or while Valkey is unavailable.
+
+**If no event may be lost**, publish with a `messaging.Feed`. It stores the event in the [outbox](TRANSPORTS.md#messaging-outbox-relay-and-consumer), within the same transaction as the change:
+
+```go
+store, err := outbox.New(db, outbox.Postgres) // contrib/sqldovela/outbox, or gormdovela's
+…
+feed := messaging.NewFeed(messaging.NewOutbox(store), hub, "stock")
+relay := messaging.NewRelay(store, messaging.PublishFeeds(broker, feed), cfg.Outbox) // broker may be nil
+svc.Use(dovela.WithTransport(relay))
+```
+
+```go
+err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	…
+	return s.feed.Publish(ctx, "stock", "stock", change) // topic, event name, data
+})
+```
+
+- The event exists only if the change is committed, and the change always produces the event. After the commit, the relay of the same process delivers the event to the hub. If the process stopped, or Valkey is unavailable, the relay of any replica delivers it later.
+- The event arrives a few hundredths of a second after the commit instead of immediately. Each event uses one row in the database.
+- The relay may publish an event twice when a process stops. Each replica remembers the last 10,000 events and skips the duplicate. Clients therefore receive the event once, unless more than 10,000 events arrived in between. The relay of another replica retries once `OUTBOX_LEASE` has passed, which is 30 seconds by default.
+- After a failure, or when several replicas publish, events may arrive in a different order from the commits. If the order matters, include a version or the time of the change in the event. The client must then ignore data that is older than the data it already has.
+- During a deploy, a replica that runs the previous version may not have the feed. Its relay leaves the event for the other replicas. After the usual number of attempts (`OUTBOX_MAX_ATTEMPTS`), it sets the event aside. For this reason, add `PublishFeeds` to the relay one deploy before the version that first publishes events. A relay without any feed hands the event to the broker.
+- In the outbox, the events of a feed have the topic `dovela.live.<name>`. The name is the third argument of `NewFeed`. Each feed of an outbox needs its own name, and `PublishFeeds` panics if two feeds have the same name. The name must not change while events are waiting. If you use only feeds, pass a nil broker to `PublishFeeds`. In that case, a message with any other topic is set aside immediately.
+- Subscribers use the hub as before. `feed.Subscribe` is the same as `hub.Subscribe`.
+
+In a simulation from the documentation, `Hub.Publish` does nothing. Anything that a `Feed` stores is rolled back together with the rest of the transaction.
+
+## Several replicas
+
+By default, a hub reaches only the clients connected to its own process. With several replicas, share the hub through Valkey or Redis:
+
+```go
+import "github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast"
+
+c, err := redisdovela.Setup(svc, cfg.Redis) // REDIS_URL
+if err != nil {
+	return nil, err
+}
+hub := live.NewHub[domain.StockChange](
+	live.WithLogger(svc.Logger),
+	live.WithBroadcaster(broadcast.New(c, "stock", broadcast.Options{})),
+)
+```
+
+- Every replica receives every event in the same order and with the same ID. A client that reconnects to a different replica therefore resumes where it stopped. Clients do not notice deploys or replica crashes.
+- `name` (`"stock"` in the example) identifies the hub. It must be the same in every replica and different for each hub. The events are stored in a stream named `dovela:live:<name>`. `Options.Prefix` replaces the `dovela:live:` prefix. The stream keeps approximately the last 10,000 events (`Options.MaxLen`, at least 1,000). If a hub was disconnected for longer than this history covers, it tells its clients to load their state again.
+- While `REDIS_URL` is not set, `redisdovela.Setup` returns no client and `New` returns no broadcaster. The hub then works only within its own process. This allows the same code to run in development.
+- When a hub starts, it first reads the last events of the stream. During that time, `Subscribe` waits for those events for up to 3 seconds.
+- While the server is unavailable, the streams stay open and `Publish` fails within 5 seconds. The hub resumes by itself when the server returns. If the network stops responding without closing the connection, the hub detects it within about 3 seconds. Events resume between 1 and 3 seconds after the network recovers. Events are as durable as the server configuration makes them (`appendfsync`).
+- If you use an ACL, the user needs `+xadd +xread +xrange +xrevrange` on `dovela:live:*`.
+
+**With a cluster** or Sentinel, create the client yourself and pass it to `broadcast.New`, which accepts any `redis.UniversalClient`. Short dial settings help the client find the new primary sooner:
+
+```go
+c := redis.NewClusterClient(&redis.ClusterOptions{
+	Addrs: nodes, DialTimeout: time.Second, DialerRetries: 1, ReadTimeout: time.Second,
+})
+```
+
+In a test, the primary that held the events was stopped abruptly. Publishing failed for 5 seconds (20 seconds with the default settings). The streams then continued without losing or repeating any confirmed event. Replication is asynchronous, so a primary that fails may lose what it confirmed just before it failed. In that case, those events, or the clients that received them, get a reset.
+
+You can replace Valkey with another system by implementing `live.Broadcaster`.
+
+## Browsers and other clients
+
+For a public endpoint, `EventSource` handles everything, including reconnections:
+
+```js
+const events = new EventSource("/api/v1/books/stock/events");
+events.addEventListener("open", load);            // also after each reconnection
+events.addEventListener("stock", (e) => apply(JSON.parse(e.data)));
+events.addEventListener("dovela.reset", load);
+```
+
+Keep two points in mind:
+
+- `EventSource` stops on any response other than `200`. Examples are the `502` that a proxy returns while the service restarts, or a `429`. Firefox over HTTP/1.1 also stops when the computer changes network. In `onerror`, check `events.readyState === EventSource.CLOSED` and create a new `EventSource` after a few seconds. The new instance does not know the position of the old one, so load the state again, as the `open` listener does in the example. You can also use `watch`, described below, which never stops trying.
+- `EventSource` reconnects when the server ends the stream. If your stream has an end, such as a job that finishes, send an event that indicates the end. When that event arrives, call `events.close()`.
+
+**`EventSource` cannot send headers**, so it cannot send an API key or an access token. Do not put credentials in the URL, because URLs are stored in logs, browser histories and proxies. Read the stream with `fetch` instead:
+
+```js
+// watch reads an event stream with headers of its own, which EventSource
+// cannot send. It reconnects by itself until signal is aborted, or the server
+// refuses the request.
+async function watch(url, { headers = {}, signal, onEvent }) {
+  let last = "", wait = 2000;
+  while (!signal.aborted) {
+    let refused, reader;
+    try {
+      const res = await fetch(url, { signal, headers: last ? { ...headers, "Last-Event-ID": last } : headers });
+      if (!res.ok) {
+        if (res.status < 500 && res.status !== 429) refused = new Error(`HTTP ${res.status}`);
+        await res.body?.cancel();
+      } else {
+        reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        for (let buf = ""; ; ) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const blocks = (buf + value).split("\n\n");
+          buf = blocks.pop();
+          for (const block of blocks) {
+            let name = "message", data;
+            for (const line of block.split("\n")) {
+              const at = line.indexOf(": "), v = line.slice(at + 2);
+              switch (line.slice(0, at)) {
+                case "id": last = v; break;
+                case "event": name = v; break;
+                case "data": data = v; break;
+                case "retry": wait = Number(v);
+              }
+            }
+            if (data !== undefined) onEvent(name, JSON.parse(data));
+          }
+        }
+      }
+    } catch { /* the connection was lost */ } finally {
+      reader?.cancel().catch(() => {}); // or a connection of which one is done stays open
+    }
+    if (refused) throw refused;
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+```
+
+```js
+const stop = new AbortController();
+watch("/api/v1/orders/42/events", {
+  headers: { Authorization: `Bearer ${token}` },
+  signal: stop.signal,
+  onEvent(name, data) { ... },   // also "dovela.reset" and "dovela.problem"
+});
+```
+
+`watch` reads the format that Dovela sends. It does not support every variant that the format allows. If `onEvent` throws an error, `watch` treats it as a lost connection, so catch your own errors. When the token is renewed, abort the current call and call `watch` again with the new token.
+
+From a terminal, use `curl -N -H "X-API-Key: …" https://…/events`.
+
+## How a stream ends
+
+| `stream_end` | Why | What the client sees |
+|---|---|---|
+| `client` | The client disconnected. | |
+| `done` | The iterator returned. | The end of the response. |
+| `error` | The iterator yielded an error or panicked. | A `dovela.problem` event with the problem document, followed by the end of the stream. |
+| `max_duration` | The stream reached `HTTP_STREAM_MAX_DURATION`. | The end of the stream. The client reconnects and resumes. |
+| `credentials` | The API key or token is no longer valid. | A `dovela.problem` event with `401`, followed by the end of the stream. The status is `403` when a named key lost a scope that the endpoint requires. |
+| `shutdown` | The service is stopping. | The end of the stream. The client reconnects to another replica and resumes. |
+| `slow` | The client did not read for 15 seconds, or a WebSocket did not answer a ping within 15 seconds. | The connection is closed. |
+| `refused` | The client of a [WebSocket](#websockets) sent a binary message, or a message longer than `WS_MAX_MESSAGE_BYTES`. | Close code `1008` or `1009`. |
+
+Names that start with `dovela.` are reserved. If one of your events uses such a name, the stream ends with an error. The same happens with an ID or a name that contains a line break. The time that clients wait before they reconnect (`retry:`) is different for each client, between 1 and 5 seconds. This prevents all clients from reconnecting at the same moment after a deploy. `HTTP_STREAM_MAX_DURATION` also varies. Each stream ends up to one tenth earlier, so streams that started together do not end together.
+
+## WebSockets
+
+Event streams work in one direction only. The client sends data in normal requests, which have validation, errors, `Idempotency-Key` and caching. This is enough for most applications. A WebSocket is useful when the client also sends data continuously, in small parts and in order. Examples are a till, a shared editor, a game or a device.
+
+WebSockets are optional. A separate module implements the protocol, and its only dependency is [coder/websocket](https://github.com/coder/websocket). An application that does not use this module behaves as before:
+
+```go
+import "github.com/LautaroTiamat/dovela/contrib/wsdovela"
+
+type Settings struct {
+	dovela.Settings
+	WebSocket wsdovela.Settings // WS_MAX_MESSAGE_BYTES, WS_MESSAGE_RPS…
+}
+
+func start(svc *dovela.Service, s *Settings) (*dovela.Server, error) {
+	if err := wsdovela.Setup(svc, s.WebSocket); err != nil {
+		return nil, err
+	}
+	…
+}
+```
+
+A handler that returns `live.Socket[In, Out]` defines a WebSocket. `Events` is what the client receives, as in an event stream. `Receive` handles each message that the client sends:
+
+```go
+// Sale is a message of a till.
+type Sale struct {
+	// BookID is the book sold.
+	BookID int64 `json:"book_id" validate:"min=1" example:"42"`
+	// Quantity is the number of copies sold.
+	Quantity int `json:"quantity" validate:"required,min=1,max=100" example:"2"`
+}
+
+// Till sells books from a till that stays connected.
+//
+//dovela:route GET /api/v1/books/till
+func (h *BookHandler) Till(ctx context.Context, in TillInput) (live.Socket[Sale, StockChange], error) {
+	return live.Socket[Sale, StockChange]{
+		Events: live.Map(h.catalog.WatchStock(ctx, in.After), toStockChange),
+		Receive: func(ctx context.Context, s Sale) error {
+			_, err := h.catalog.SellBook(ctx, s.BookID, s.Quantity)
+			return err
+		},
+	}, nil
+}
+```
+
+- The route is always `GET` (DOV101). Everything that happens before the connection opens works as in any other endpoint. If the handler returns an error, the client receives a normal problem response. A request that is not a WebSocket handshake receives `426 upgrade_required` with `Upgrade: websocket`. The handshake must use HTTP/1.1 and must not have a body.
+- A server with a WebSocket route does not start without `wsdovela.Setup` (or `dovela.WithWebSockets`). The startup error names the route.
+- **Each message is handled as a separate request.** It is validated with the `validate` tags of its type. `Receive` has the handler timeout and uses one slot of `HTTP_MAX_IN_FLIGHT`. Each message produces a line in the access log, a trace and an audit record. These records contain the request ID of the connection followed by a number (`5f3c…-12`), and the transport `websocket`. `PrincipalFrom` returns the caller.
+- Messages are handled one at a time and in order, and each one receives an answer. An error is returned as the same problem document that a request would have received. The conversation then continues.
+- Write `Receive` in the handler, or as a method, so that the documentation and the rules can follow what it does.
+- `Receive` is required. Without it, the client receives a `500`. `Events` may be nil when there is nothing to send apart from the answers. In that case, the conversation lasts until the client disconnects. To answer with data, publish an event.
+- The `ctx` of `Receive` belongs to the message. It is canceled if the client disconnects, but not when the service stops. During shutdown, the server waits for the message in progress, up to `HTTP_SHUTDOWN_TIMEOUT`.
+
+Everything described above about the hub, resuming, resets and replicas also applies to WebSockets. Browsers cannot send headers, so the ID of the last event comes in the query string: `` After string `query:"after" validate:"max=100"` ``.
+
+### Messages
+
+Each message is a JSON object in a text frame:
+
+| From | Message | |
+|---|---|---|
+| Client | `{"id":"7","data":{"book_id":42,"quantity":2}}` | `id` is optional, has at most 64 bytes and is returned in the answer. `data` is required. |
+| Server | `{"re":"7","event":"dovela.ok"}` | Message 7 was handled. This answer is not sent for messages without an `id`. |
+| Server | `{"re":"7","event":"dovela.problem","data":{…}}` | Message 7 failed. Failures always receive an answer. If the message had no `id`, `re` is empty. |
+| Server | `{"id":"RYEEEKFO7W-44","event":"stock","data":{…}}` | An event. |
+| Server | `{"id":"RYEEEKFO7W-60"}` | A position from which the client can resume. |
+| Server | `{"id":"…","event":"dovela.reset"}` | Events were lost. Load the state again. |
+| Server | `{"event":"dovela.problem","data":{…}}` | The reason the conversation ends, sent just before it ends. |
+
+The server answers with `invalid_json` when a message is not JSON, has keys other than `id` and `data`, or has an `id` longer than 64 bytes. A message without `data` receives `body_required`. Data that does not meet the `validate` tags receives `invalid_input`, as a request body would. None of these errors ends the conversation.
+
+| Close code | Why | What to do |
+|---|---|---|
+| `1000` | `Events` ended, or the client disconnected. | |
+| `1001` | The service is stopping, or the connection reached `HTTP_STREAM_MAX_DURATION`. The message in progress was handled and answered. | Connect again. |
+| `1006` | The server never sends this code. A browser shows it when the connection broke, and also when the connection was refused, because the browser does not give pages the status. | Connect again, and wait longer each time. |
+| `1008`, `1009` | The client sent a binary message, or a message that is too long. | Fix the client. |
+| `1011` | An error occurred. | Connect again. |
+| `3000` | The credentials are no longer valid. | Obtain new credentials before you connect again. |
+
+### A client for browsers
+
+```js
+// connect holds a conversation with a WebSocket of Dovela. It connects again
+// by itself, from the last event it received, until signal is aborted or the
+// server no longer accepts the credentials (onEnd). send returns a promise:
+// it settles when the message was handled, or fails with the problem document.
+function connect(url, { token, apiKey, signal, onEvent, onEnd = () => {} }) {
+  const coded = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const protocols = ["dovela.v1"];
+  if (token) protocols.push("dovela.bearer." + coded(token));
+  if (apiKey) protocols.push("dovela.apikey." + coded(apiKey));
+  const answers = new Map();
+  let ws, last = "", next = 0, failures = 0;
+  (function open() {
+    if (signal.aborted) return;
+    const at = new URL(url, location.href);
+    at.protocol = at.protocol === "https:" || at.protocol === "wss:" ? "wss:" : "ws:";
+    if (last) at.searchParams.set("after", last);
+    ws = new WebSocket(at, protocols);
+    ws.onopen = () => { failures = 0; };
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id) last = m.id;
+      if (m.re !== undefined) {
+        const a = answers.get(m.re);
+        answers.delete(m.re);
+        if (m.event === "dovela.ok") a?.resolve(); else a?.reject(m.data);
+      } else if (m.event || m.data !== undefined) onEvent(m.event ?? "message", m.data);
+    };
+    ws.onclose = (e) => {
+      // Whether these were handled is not known.
+      for (const a of answers.values()) a.reject({ code: "connection_lost" });
+      answers.clear();
+      if (e.code === 3000) return onEnd(e);
+      setTimeout(open, Math.min(30000, 1000 * 2 ** failures++) * (0.5 + Math.random()));
+    };
+  })();
+  signal.addEventListener("abort", () => ws.close());
+  return {
+    send(data) {
+      return new Promise((resolve, reject) => {
+        if (ws.readyState !== WebSocket.OPEN) return reject({ code: "not_connected" });
+        const id = String(++next);
+        answers.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, data }));
+      });
+    },
+  };
+}
+```
+
+```js
+const stop = new AbortController();
+const till = connect("/api/v1/books/till", {
+  token,                          // or apiKey
+  signal: stop.signal,
+  onEvent(name, data) { … },      // also "dovela.reset" and "dovela.problem"
+  onEnd() { … },                  // sign in again
+});
+try {
+  await till.send({ book_id: 42, quantity: 2 });
+} catch (problem) {
+  show(problem.code);             // "out_of_stock", "invalid_input", "connection_lost"…
+}
+```
+
+- **A message without an answer may or may not have been handled.** The connection broke before the server could answer. Do not send the same message again if handling it twice would cause a problem. Instead, include an operation ID in the data and have the use case ignore an operation that it already performed. You can also use a `POST` with `Idempotency-Key`.
+- **Credentials.** Browsers cannot send headers here either, so `connect` sends the credentials as subprotocols. Each one is `dovela.bearer.` or `dovela.apikey.` followed by the credential in base64url. They are sent together with `dovela.v1`, which is the subprotocol that the server selects. The credentials travel in the `Sec-WebSocket-Protocol` header, not in the URL. The server removes them before your code sees the request. If a proxy logs all headers, exclude this header, as you would exclude `Authorization`. Clients that can send headers use the usual ones.
+- **Cookies do not authenticate anything** in Dovela, so a page on another site cannot open a WebSocket on behalf of the user. The server still checks the origin. The page must be on the same host or listed in `HTTP_CORS_ORIGINS`. Otherwise, it receives `403 cors_origin_not_allowed`. The proxy must forward the original `Host` header.
+
+## Limits and settings
+
+These settings are part of `dovela.Settings`, in the `HTTP` field of type `dovela.HTTPSettings`:
+
+| Variable | Field | Default | |
+|---|---|---|---|
+| `HTTP_MAX_STREAMS` | `MaxStreams` | `1000` | The number of streams open at the same time in each replica. Above this number, new streams receive `503 overloaded`. `0` means no limit. When the [memory guard](RESILIENCE.md#memory) sets the connection cap, streams can use at most three quarters of it, also when this value is `0`. This ensures that requests always find a free connection. |
+| `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | The same limit for each client. The client is the caller (the API key or the token subject). If there is no caller, it is the IP address (the `/64` network for IPv6). Above this number, new streams receive `429 too_many_streams`. `0` means no limit. |
+| `HTTP_STREAM_MAX_DURATION` | `StreamMaxDuration` | `1h` | A stream ends after approximately this time, and the client reconnects. `0` means never. |
+| `HTTP_STREAM_HEARTBEAT` | `StreamHeartbeat` | `15s` | When there are no events, a comment is sent at this interval to keep the connection open. The minimum is `1s`. The value must be shorter than the idle timeout of any proxy between the client and the service. |
+
+None of these values may be negative. Simulations from the documentation do not count toward the limits.
+
+Each stream uses about 45 KB of memory (45 MB for 1,000 streams) and one connection. Take this into account when you increase `HTTP_MAX_STREAMS`. When `HTTP_MAX_CONNECTIONS` is set, keep `HTTP_MAX_STREAMS` below it. Otherwise, streams could take every connection, and the warning `event streams can take every connection` appears at startup. For `HTTP_MAX_STREAMS_PER_CLIENT`, all users of a web application that shares one API key count as one client. On a public endpoint, all users behind one address also count as one client.
+
+A client that does not read delays only its own stream. When 64 KiB of events are waiting for that client, the iterator of its stream also waits. After 15 seconds without reading, the stream ends (`slow`).
+
+A WebSocket counts as a stream for all of these limits. `HTTP_STREAM_HEARTBEAT` sets how often the server sends it a ping. A client that does not answer within 15 seconds is disconnected. Each WebSocket uses about 50 KB of memory. The following settings apply only to WebSockets and are part of `wsdovela.Settings`:
+
+| Variable | Field | Default | |
+|---|---|---|---|
+| `WS_MAX_MESSAGE_BYTES` | `MaxMessageBytes` | `65536` | The maximum size of a client message, from 1 to 67108864 (64 MiB). A client that sends a larger message is disconnected. Each connection may hold two messages in memory. |
+| `WS_MESSAGE_RPS`, `WS_MESSAGE_BURST` | `MessageRPS`, `MessageBurst` | `20`, `40` | The number of messages handled per second on each connection, after an initial burst of at least 1. Additional messages wait, because the server stops reading. No message is refused or lost. `WS_MESSAGE_RPS=0` means no limit. |
+| `WS_COMPRESSION` | `Compression` | `false` | Compresses messages larger than 512 bytes for clients that support compression. It uses CPU and about 1 MB for each message that is compressed at the same time. Keep it disabled if a message may contain a secret together with data that a client chose. |
+
+Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTTP_REQUEST_TIMEOUT` and `HTTP_WRITE_TIMEOUT` no longer apply to it. `Idempotency-Key` has no effect on these endpoints.
+
+**With your own `http.Server`** (`srv.Handler()` instead of `srv.ListenAndServe`), streams work the same way, and its `Shutdown` method ends them. However, it does not wait for WebSockets, because net/http does not track the connections that it hands over. `srv.ListenAndServe` does wait, so each message in progress finishes. Middleware that wraps the `ResponseWriter` must implement `Unwrap() http.ResponseWriter`. Otherwise, events cannot be flushed and the stream fails. In that case, the log shows `a middleware around the handler hides http.Flusher`. A WebSocket fails in the same way when `http.Hijacker` cannot be reached.
+
+## Security
+
+- **Credentials are checked again** every 30 seconds while the stream is open. A token that expired, or a key that was revoked or deleted, ends the stream. If the verifier cannot answer, for example because the provider is unavailable, the stream continues until the verifier can answer. A change of scopes or roles in your own data is not detected. `HTTP_STREAM_MAX_DURATION` limits how long such a change can go unnoticed, because each reconnection runs the handler again.
+- **Topics are the authorization mechanism.** A subscriber receives everything published to its topics. Check in the handler that the caller may see those topics. Build the topic names from the principal or from data that you checked, for example `"tenant:" + tenantID`. Do not publish the data of several tenants to one topic with the intention of filtering it later.
+- Event IDs reveal nothing about other topics. If a client sends an ID that it made up, it only receives a reset.
+- Data is written as JSON, which contains no line breaks. IDs or names that contain a line break are rejected. As a result, data from users cannot forge an event. In the browser, however, the data is still text from third parties, so display it with `textContent`.
+- Event stream endpoints follow the same CORS settings as other endpoints. CORS does not apply to WebSockets, so the server checks their origin itself (see [above](#a-client-for-browsers)).
+- WebSocket messages come from outside, like any request body. They are validated. You must check what each caller may do in `Receive` or in the use case, for every message.
+
+## Behind a proxy
+
+- **Buffering.** A proxy that buffers responses delays the events. Dovela sends `X-Accel-Buffering: no`, which nginx respects. In other proxies, disable response buffering for these routes. Also disable compression if it buffers the data.
+- **Idle timeouts.** They must be longer than `HTTP_STREAM_HEARTBEAT`. The common value of 60 seconds is suitable.
+- **HTTP/2.** Over HTTP/1.1, browsers open at most 6 connections to each host, shared by all tabs, and each stream uses one of them. Serve HTTP/2 to browsers. The framework does so over TLS, and so do most proxies. Otherwise, pages stop loading when a few tabs are open.
+- **Long connections in nginx.** When `max_fails` has its default value of 1, nginx uses a failed server again only when a request to that server *finishes*. Streams do not finish. As a result, after a replica restarts, its clients reconnect one at a time and the others receive `502`. Set `max_fails=0` in the `upstream` block of these routes.
+- **WebSockets** must be allowed through the proxy, over HTTP/1.1 to the service. The proxy can still offer HTTP/2 to the browser. The browser then opens each WebSocket on a separate connection:
+
+  | Proxy | |
+  |---|---|
+  | nginx | `proxy_http_version 1.1; proxy_set_header Host $host; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;` with `map $http_upgrade $connection_upgrade { default upgrade; '' ''; }`, and `proxy_read_timeout` |
+  | HAProxy | Only `timeout tunnel`, which replaces the other timeouts once the connection is open |
+  | Caddy, Traefik | No configuration needed |
+  | Envoy | `upgrade_configs: [{ upgrade_type: websocket }]`, and `timeout: 0s` in the route, also for event streams |
+- **Deploys.** Streams end as soon as the service is told to stop, so they do not use up `HTTP_SHUTDOWN_TIMEOUT`.
+
+## Logs, metrics and tools
+
+- The access log has one line for each stream, written when the stream ends. The line includes `events` (the number of events sent) and `stream_end` (the reason the stream ended, as described above). For a WebSocket, the line also includes `messages` (the number of messages received), and the status is `101`. Each message has its own line with `transport=websocket` and the request ID of the connection followed by the message number. When a WebSocket is closed because of what its client sent, the warning `dovela: a WebSocket was closed for what its client sent` is also logged. See [the access log](OBSERVABILITY.md#the-access-log).
+- `oteldovela` exports `dovela.stream.open`, `dovela.stream.ended`, `dovela.stream.events` and `dovela.stream.messages` by route (see [the list](OBSERVABILITY.md#metrics)). The duration of a stream is not included in `http.server.request.duration`, because it would make that metric meaningless. WebSocket messages are measured in that metric, with `dovela.transport=websocket`. `Observer.StreamStart` and `StreamEnd` provide the same data to an exporter of your own, as a `dovela.StreamEvent`. `hub.Subscribers()` counts subscriptions.
+- A steady number of `slow` endings means that clients cannot keep up with the events. Send fewer events, or smaller ones.
+- The documentation shows the events of the endpoint. In OpenAPI, the endpoint has a `text/event-stream` response, and the schema of the data is in `x-dovela-event-data`. **Send** and **Simulate** listen for 4 seconds and show the events that arrived.
+- OpenAPI has no way to describe WebSockets, so a WebSocket appears as a `101` response. The schemas are in `x-dovela-message-data` and `x-dovela-event-data`. The documentation console sends one message and shows the answer and the events.
+- Event streams and WebSockets are available only over HTTP. `grpcdovela` leaves these operations out of its contract, and `Server.Invoke` returns `ErrStreamOperation`. A messaging route that points to one of these operations is rejected at startup.
+
+## What to expect
+
+These results were measured on a developer's machine. The server was limited to 4 CPUs, and the clients ran on the same machine. Treat the results as orders of magnitude:
+
+| Clients | Deliveries per second | Median | 99th percentile |
+|---|---|---|---|
+| 500 | 500,000 | 0.8 ms | 4 ms |
+| 2,000 | 397,000 | 6 ms | 34 ms |
+| 10,000 | 298,000 | 92 ms | 303 ms |
+
+Through Valkey with `appendfsync always`, three replicas shared about 10,000 events per second. In a test with two replicas behind nginx and 400 clients, the replicas were stopped abruptly one after the other. No client lost or repeated an event.
+
+With WebSockets, 1,000 clients repeatedly sent a message and waited for its answer. They received about 200,000 answers per second (median 4 ms, 99th percentile 13 ms). 20,000 connections used 1 GB. In a test with 200 clients and two replicas behind nginx, the replicas and Valkey were stopped abruptly in turn. Every confirmed message produced its event exactly once in every client.
+
+In a test with a `Feed` on PostgreSQL, two replicas committed 500 changes per second and were stopped abruptly every 4 seconds, as was Valkey. None of the 32,000 events was lost or repeated, and the median delay was 40 ms. In the same test, publishing after the commit lost 304 events.
+
+The clients on this page were tested with Chromium, Firefox and WebKit (the engine of Safari). The tests ran with direct connections and through nginx, HAProxy, Caddy, Traefik and Envoy. They included idle periods longer than the proxy timeouts, and reconnections.

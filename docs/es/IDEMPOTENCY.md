@@ -1,0 +1,74 @@
+# Claves de idempotencia
+
+[English](../IDEMPOTENCY.md) · **Español**
+
+Supón que un cliente envía `POST /orders` y no recibe respuesta, por un tiempo agotado, una conexión cortada o una falla del lado del cliente. El cliente no puede saber si el pedido se creó. Si reintenta, puede crear el pedido dos veces. Si no reintenta, el pedido puede perderse. Una clave de idempotencia resuelve este problema. El cliente le asigna un nombre a la solicitud, y el servidor ejecuta la solicitud una sola vez por cada nombre.
+
+Dovela admite el encabezado `Idempotency-Key` en los endpoints `POST` y `PATCH`. Esta función está desactivada por defecto.
+
+```sh
+HTTP_IDEMPOTENCY=true      # lo activa
+HTTP_IDEMPOTENCY_TTL=24h   # cuánto tiempo se repite una respuesta (al menos 1s)
+```
+
+Los settings construidos en código la activan de la misma manera, con los campos `HTTP.Idempotency` y `HTTP.IdempotencyTTL`. Para usar otro almacén, pásalo en código con `dovela.WithIdempotency(store, ttl)`, como hace `contrib/redisdovela`. Un almacén nil guarda las claves en memoria. Un ttl de `0` significa 24 horas, y un ttl negativo es un error. `GET`, `HEAD`, `PUT` y `DELETE` son idempotentes por definición, así que ignoran el encabezado. Los endpoints `POST` que devuelven un stream de eventos también lo ignoran.
+
+## El contrato del cliente
+
+1. Genera una clave nueva, como un UUID v4, para cada operación que deba ejecutarse una sola vez: `Idempotency-Key: 6f1c1c64-1b4e-4a53-9f0b-8b5a2f9e5d10`. Una clave tiene de 1 a 255 caracteres ASCII imprimibles (del espacio a `~`) y se envía en un único encabezado `Idempotency-Key`. Cualquier otro valor recibe `400 invalid_idempotency_key`.
+2. Envía la solicitud con la clave. Si no recibes respuesta, o recibes un `5xx` o un `429`, envía otra vez **la misma solicitud con la misma clave**.
+3. Usa una clave nueva para cada operación nueva, aunque el cuerpo sea el mismo. Por ejemplo, dos pedidos del mismo libro necesitan dos claves.
+
+El servidor responde de la siguiente manera:
+
+| Situación | Respuesta |
+|---|---|
+| Primera solicitud con la clave | La operación se ejecuta, y su respuesta se guarda. |
+| Misma clave, misma solicitud, después de que terminó | La respuesta guardada, con el mismo estado, el mismo cuerpo y encabezados como `Location` y `ETag`. Incluye `Idempotent-Replayed: true`. La operación no se ejecuta de nuevo. |
+| Misma clave mientras la primera solicitud sigue en curso | `409 idempotency_in_progress` con `Retry-After: 1`. Reintenta después de ese tiempo. |
+| Misma clave, solicitud distinta (cuerpo, ruta o query) | `422 idempotency_key_reused`. |
+| Sin encabezado | La solicitud se ejecuta normalmente, cada vez. |
+
+Cada clave se aplica a un llamador y a una operación. Si dos claves de API o dos sujetos de token envían la misma clave, o si la misma clave se envía a dos endpoints, el servidor las trata como dos solicitudes distintas. En los endpoints con `//dovela:security none`, los llamadores anónimos se identifican por la dirección del cliente. La dirección se cuenta de la misma manera que en el límite de solicitudes, que usa la dirección IPv4 o el prefijo `/64` de IPv6. Por eso, un cliente nunca recibe la respuesta guardada de otro cliente. Un reintento desde otra dirección, como un teléfono que pasó del Wi-Fi a los datos móviles, cuenta como una solicitud nueva. Por lo tanto, los endpoints cuyos reintentos deben funcionar aunque cambie la dirección necesitan autenticación. En cualquier caso, usa claves que nadie pueda adivinar, como UUID, porque los clientes detrás de un mismo NAT comparten dirección.
+
+Las siguientes reglas deciden qué respuestas se guardan:
+
+- **Éxitos y errores del cliente** (`2xx`, `3xx` y `4xx` salvo `429`) se guardan y se repiten. Si una solicitud falló la validación, un reintento falla de la misma manera. Corrige la solicitud y envíala con una clave nueva.
+- **`5xx` y `429`** no se guardan. La clave se libera, y un reintento ejecuta la operación otra vez. Lo mismo ocurre cuando el handler entró en pánico o cuando el cliente se desconectó antes de la respuesta.
+- **Respuestas grandes.** Un cuerpo de respuesta de más de 1 MiB se envía, pero no se guarda, y la clave se libera. Para las respuestas que no son `2xx`, el límite es de 64 KiB. Los errores son fáciles de provocar, y es aceptable que una solicitud rechazada se ejecute de nuevo.
+
+Una respuesta repetida incluye `Content-Type`, `Content-Language`, `Content-Encoding`, `Content-Location`, `Location`, `ETag`, `Last-Modified`, `Link`, `Preference-Applied` y los encabezados que el endpoint documenta con `//dovela:header`. Nunca incluye `Set-Cookie`. Su `X-Request-ID` es el del reintento. Dentro de un documento de problema repetido, el `request_id` es el de la solicitud original.
+
+Con CORS (`HTTP_CORS_ORIGINS`), los navegadores pueden enviar `Idempotency-Key` y leer `Idempotent-Replayed`.
+
+## Dónde se ejecuta
+
+La comprobación se ejecuta justo antes del handler. Se ejecuta después de la autenticación, porque la clave depende del llamador. También se ejecuta después de los límites de solicitudes y del límite de tamaño del cuerpo. Cuando una solicitud lleva clave, primero se lee su cuerpo completo, hasta `HTTP_MAX_BODY_BYTES`, para calcular su huella. Las solicitudes hechas con `Server.Invoke` (gRPC, consumidores…) también pasan por esta comprobación. En esas solicitudes, pasa la clave en `Call.Header`. Un cliente gRPC envía la clave como el metadato `idempotency-key` y recibe `idempotent-replayed` en la respuesta. Las simulaciones desde la documentación nunca usan claves de idempotencia.
+
+La huella de una solicitud es el hash SHA-256 de su ruta, su query y su cuerpo. Las claves se guardan como `<scope>:<digest>`, que tiene 64 caracteres. El scope es el hash SHA-256 del llamador solo, recortado a 16 dígitos hexadecimales. El digest es el hash SHA-256 del llamador, el método, la operación y la clave del cliente, recortado a 47 dígitos hexadecimales. El almacén no guarda credenciales ni las propias claves.
+
+Una clave se reserva durante el tiempo límite de escritura (`HTTP_WRITE_TIMEOUT`, 35 segundos por defecto), o durante `HTTP_IDEMPOTENCY_TTL` si es más corto. Cuando la solicitud termina, la respuesta guardada reemplaza la reserva y se conserva durante `HTTP_IDEMPOTENCY_TTL`.
+
+## Almacenes
+
+**En memoria** es el almacén predeterminado, y es adecuado para una sola réplica. Su tamaño está acotado, así que una avalancha de claves no puede agotar la memoria. Guarda como máximo 10 000 claves y 64 MiB de respuestas guardadas. `dovela.NewMemoryIdempotencyStore(maxEntries, maxBytes)` cambia estos límites, y un valor de `0` conserva el predeterminado. El espacio se reparte de forma justa entre los llamadores. Cuando se alcanza un límite, el almacén elimina la respuesta terminada más antigua del llamador que más espacio ocupa. Por eso, un llamador (o un cliente anónimo) que inunda el almacén pierde sus propias respuestas, y se conservan las de los demás llamadores. Una solicitud en curso nunca se elimina, porque entonces un reintento la ejecutaría una segunda vez. Cada llamador puede tener como máximo una décima parte de `maxEntries` en curso. Cuando un llamador alcanza ese límite, o cuando las solicitudes en curso llenan el almacén, las solicitudes nuevas con clave reciben `503 dependency_unavailable` hasta que algunas terminen, y se registra una advertencia. Muchos llamadores que actúan al mismo tiempo, como un atacante con muchas direcciones, todavía pueden desplazar las respuestas de los demás llamadores, empezando por las más antiguas. Los límites de memoria no pueden impedirlo. Las claves se pierden cuando el proceso se reinicia.
+
+**Redis o Valkey** (`contrib/redisdovela`) comparte las claves entre réplicas, así que un reintento que llega a otra réplica se sigue reconociendo. `redisdovela.Setup` usa este almacén cuando `HTTP_IDEMPOTENCY` está activada, con el mismo TTL. Las claves empiezan con `REDIS_IDEMPOTENCY_PREFIX` (por defecto `dovela:idempotency:`) y expiran automáticamente. Cada paso es un único viaje de ida y vuelta atómico, limitado por `REDIS_TIMEOUT`. Por ejemplo, una reserva es un `SET NX`. Solo la solicitud que tiene una reserva puede completarla o liberarla. Mientras Redis falla, una solicitud con clave recibe `503 dependency_unavailable`, para que nunca corra el riesgo de ejecutarse dos veces. Las solicitudes sin clave no necesitan Redis. El primer fallo se registra una vez. Después, los fallos se registran como máximo una vez por minuto, junto con la cantidad de fallos que no se registraron en ese intervalo. El fin de la caída se registra una vez. `redisdovela.NewIdempotencyStore(client, prefix, timeout)` construye el almacén para `dovela.WithIdempotency` sin `Setup`.
+
+**Tu propio almacén** debe implementar `dovela.IdempotencyStore`:
+
+```go
+type IdempotencyStore interface {
+	Begin(ctx context.Context, key string, claim IdempotencyEntry, lockTTL time.Duration) (existing IdempotencyEntry, claimed bool, err error)
+	Complete(ctx context.Context, key string, entry IdempotencyEntry, ttl time.Duration) error
+	Release(ctx context.Context, key, owner string) error
+}
+```
+
+`Begin` debe reservar la clave de forma atómica, es decir, escribirla solo si no existe. Si la clave ya está tomada, `Begin` devuelve lo que contiene la clave. Puede ser una solicitud todavía en curso (`Response` nil) o una solicitud terminada. `Complete` y `Release` actúan solo mientras la reserva de `entry.Owner` (u `owner`) siga teniendo la clave. Una reserva expira después de `lockTTL`, así que una réplica que falla a mitad de una solicitud no bloquea la clave por mucho tiempo. El almacén debe ser seguro para uso concurrente. Si `Begin` devuelve un error, el servidor responde `503 dependency_unavailable` con `Retry-After: 1`. Si `Complete` o `Release` devuelven un error, el error se registra en el log y la respuesta se envía de todos modos.
+
+## Límites
+
+- Una operación que tarda más que la reserva (el tiempo límite de escritura, 35 segundos por defecto) podría ejecutarse de nuevo si llega un reintento después de que la reserva expiró. Los handlers están limitados por el tiempo límite de la solicitud, que es menor.
+- La garantía cubre lo que el handler hace dentro de una solicitud. Algunos efectos secundarios empiezan en el handler y continúan después de que termina, como un mensaje publicado después de la respuesta. Debes hacer idempotentes esos efectos secundarios por tu cuenta, por ejemplo con el outbox de `messaging`.
+- El documento OpenAPI se genera al compilar y no lista el encabezado. Los clientes conocen este contrato a través de esta página.

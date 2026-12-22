@@ -1,0 +1,24 @@
+-- =============================================================================
+-- Migration 001: tasks
+--
+-- version starts at 1 and the application raises it on every update. The API
+-- publishes it as the ETag and compares it with If-Match, so a client cannot
+-- overwrite someone else's change without noticing.
+-- =============================================================================
+
+IF OBJECT_ID(N'dbo.tasks', N'U') IS NULL
+CREATE TABLE dbo.tasks (
+    id         BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT pk_tasks PRIMARY KEY,
+    title      NVARCHAR(200) NOT NULL,
+    done       BIT           NOT NULL CONSTRAINT df_tasks_done DEFAULT 0,
+    version    BIGINT        NOT NULL CONSTRAINT df_tasks_version DEFAULT 1,
+    created_at DATETIME2(3)  NOT NULL CONSTRAINT df_tasks_created_at DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2(3)  NOT NULL CONSTRAINT df_tasks_updated_at DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT ck_tasks_title CHECK (LEN(title) > 0)
+);
+GO
+
+-- Serves the list filtered by state, newest first.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_tasks_done' AND object_id = OBJECT_ID(N'dbo.tasks'))
+    CREATE INDEX ix_tasks_done ON dbo.tasks (done, id DESC);
+GO

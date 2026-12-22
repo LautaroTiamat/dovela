@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.7
+# =============================================================================
+# Image of the service. Stages:
+#   base    → downloads and verifies the dependencies (go mod verify)
+#   test    → dovela check (architecture rules, generated code up to date),
+#             go vet and the unit tests. If anything fails, there is no image.
+#   build   → dovela build: regenerates internal/dovelagen and builds a static
+#             binary (CGO_ENABLED=0) without debug symbols
+#   runtime → distroless "nonroot": no shell, no package manager, no root
+#
+# It runs with any UID (OpenShift, Kubernetes with runAsNonRoot): the binary is
+# readable and executable by all and never writes to disk.
+# =============================================================================
+ARG GO_VERSION=1.27
+
+FROM golang:${GO_VERSION}-alpine AS base
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download && go mod verify
+COPY . .
+
+FROM base AS test
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go tool dovela check && go vet ./... && go test -count=1 -cover ./... && touch /tmp/tests-ok
+
+FROM base AS build
+# Depends on the test stage: no green tests, no binary.
+COPY --from=test /tmp/tests-ok /tmp/tests-ok
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go tool dovela build -ldflags="-s -w" -o /out/api ./cmd/api
+
+FROM gcr.io/distroless/static-debian13:nonroot AS runtime
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="{{.Name}}" \
+      org.opencontainers.image.version="${VERSION}"
+ENV APP_VERSION=${VERSION}
+COPY --from=build /out/api /app/api
+USER 65532:65532
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 CMD ["/app/api", "healthcheck"]
+ENTRYPOINT ["/app/api"]

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app": {
+    "name": "{{.Title}}",
+    "version": "0.1.0",
+    "description": "A task list API on SQL Server, built with Dovela."
+  },
+  "output": "internal/dovelagen",
+  "layers": {
+    "domain": ["internal/domain"],
+    "ports": ["internal/ports"],
+    "application": ["internal/services"],
+    "inbound": ["internal/adapters/rest"],
+    "outbound": ["internal/adapters/store"]
+  },
+  "database": {"outages": true, "conflicts": true},
+  "security": {
+    "default": "apikey",
+    "apiKeyHeader": "X-API-Key"
+  }
+}

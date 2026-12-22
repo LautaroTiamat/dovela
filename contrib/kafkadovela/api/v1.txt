@@ -1,0 +1,38 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Brokers []string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.CAFile string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Concurrency int
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.DeadMaxLen int64
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.DeadRetention time.Duration
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.ManualTopics bool
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.MaxAttempts int
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Mechanism string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Partitions int
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Password string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Plaintext bool
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Prefetch int
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.Prefix string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.ReplicationFactor int
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.RetryDelay time.Duration
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.TLS bool
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: field Settings.User string
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func New(Settings, ...Option) (*Broker, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings, ...Option) (*Broker, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func WithClientOptions(...github.com/twmb/franz-go/pkg/kgo.Opt) Option
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func WithHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks) Option
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: func WithTLSConfig(*crypto/tls.Config) Option
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) AddHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) Close() error
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) DeadLetterStats(context.Context, ...string) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetterStats, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) DeadLetters(context.Context, string, string, int) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetter, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) Discard(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) Publish(context.Context, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) Requeue(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (*Broker) Subscribe(context.Context, string, []string, github.com/LautaroTiamat/dovela/messaging.Handler) error
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: method (Settings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: type Broker struct
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: type Option func(*Broker)
+github.com/LautaroTiamat/dovela/contrib/kafkadovela: type Settings struct

@@ -1,0 +1,31 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.CAFile string
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.Concurrency int
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.DeadMaxLen int64
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.DeadRetention time.Duration
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.DropUnrouted bool
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.MaxAttempts int
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.Plaintext bool
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.Prefetch int
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.Prefix string
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.RetryDelay time.Duration
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: field Settings.URL string
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: func New(Settings, ...Option) (*Broker, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings, ...Option) (*Broker, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: func WithHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks) Option
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: func WithTLSConfig(*crypto/tls.Config) Option
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) AddHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) Close() error
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) DeadLetterStats(context.Context, ...string) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetterStats, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) DeadLetters(context.Context, string, string, int) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetter, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) Discard(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) Publish(context.Context, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) Requeue(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (*Broker) Subscribe(context.Context, string, []string, github.com/LautaroTiamat/dovela/messaging.Handler) error
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: method (Settings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: type Broker struct
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: type Option func(*Broker)
+github.com/LautaroTiamat/dovela/contrib/rabbitdovela: type Settings struct

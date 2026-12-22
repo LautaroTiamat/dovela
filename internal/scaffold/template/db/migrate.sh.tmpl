@@ -1,0 +1,79 @@
+#!/bin/bash
+# =============================================================================
+# Applies the migrations of db/migrations in order, each one once, then creates
+# the application login (db/app_user.sql). It runs in a container of the SQL
+# Server image, which has sqlcmd.
+#
+# Variables: DB_HOST, DB_PORT, SA_PASSWORD, DB_NAME, APP_DB_USER, APP_DB_PASSWORD,
+#            DB_TRUST_CERT (true only locally: the SQL Server certificate is self-signed).
+#            SA_PASSWORD_FILE and APP_DB_PASSWORD_FILE read the passwords from files.
+#
+# Applied versions are recorded in dbo.schema_migrations.
+# =============================================================================
+set -euo pipefail
+
+# secret NAME: the value of NAME, or the contents of the file in NAME_FILE.
+secret() {
+  local file="${1}_FILE"
+  if [ -n "${!file:-}" ]; then cat "${!file}"; else printf '%s' "${!1:-}"; fi
+}
+SA_PASSWORD="$(secret SA_PASSWORD)"
+APP_DB_PASSWORD="$(secret APP_DB_PASSWORD)"
+
+case "${DB_NAME}" in
+  *[!A-Za-z0-9_]* | "") echo "DB_NAME must use only letters, digits and underscores"; exit 1 ;;
+esac
+# The login name goes inside [brackets] and N'quotes' in db/app_user.sql.
+case "${APP_DB_USER}" in
+  *[!A-Za-z0-9_]* | "") echo "APP_DB_USER must use only letters, digits and underscores"; exit 1 ;;
+esac
+if [ -z "${APP_DB_PASSWORD}" ]; then echo "APP_DB_PASSWORD is empty"; exit 1; fi
+
+TRUST=""
+if [ "${DB_TRUST_CERT:-false}" = "true" ]; then TRUST="-C"; fi
+# Passwords go in the environment, never in the command line (ps would show it).
+export SQLCMDPASSWORD="${SA_PASSWORD}"
+# -I: QUOTED_IDENTIFIER ON (needed by filtered indexes) · -b: stop on errors
+SQLCMD=(/opt/mssql-tools18/bin/sqlcmd -S "${DB_HOST},${DB_PORT:-1433}" -U sa -N $TRUST -I -b)
+
+echo "Waiting for SQL Server at ${DB_HOST}..."
+for i in $(seq 1 60); do
+  if "${SQLCMD[@]}" -Q "SELECT 1" >/dev/null 2>&1; then break; fi
+  if [ "$i" = "60" ]; then echo "SQL Server did not answer"; exit 1; fi
+  sleep 2
+done
+
+# A new database starts with READ_COMMITTED_SNAPSHOT: reads see the last
+# committed version instead of waiting for writers, so reads and writes never
+# deadlock. Switching it on later needs the database to itself (SQL Server cuts
+# the open transactions and turns logins away for a few seconds); right after
+# CREATE DATABASE nobody is connected yet.
+"${SQLCMD[@]}" -Q "IF DB_ID(N'${DB_NAME}') IS NULL
+BEGIN
+  CREATE DATABASE [${DB_NAME}];
+  ALTER DATABASE [${DB_NAME}] SET READ_COMMITTED_SNAPSHOT ON;
+END"
+"${SQLCMD[@]}" -d "${DB_NAME}" -Q "IF OBJECT_ID(N'dbo.schema_migrations', N'U') IS NULL
+  CREATE TABLE dbo.schema_migrations (
+    version    NVARCHAR(200) NOT NULL CONSTRAINT pk_schema_migrations PRIMARY KEY,
+    applied_at DATETIME2(3)  NOT NULL CONSTRAINT df_schema_migrations DEFAULT SYSUTCDATETIME())"
+
+for file in /db/migrations/*.sql; do
+  version=$(basename "$file")
+  applied=$("${SQLCMD[@]}" -d "${DB_NAME}" -h -1 -W -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.schema_migrations WHERE version = N'${version//\'/\'\'}'" | tr -d '[:space:]')
+  if [ "$applied" = "0" ]; then
+    echo "→ applying ${version}"
+    "${SQLCMD[@]}" -d "${DB_NAME}" -i "$file"
+    "${SQLCMD[@]}" -d "${DB_NAME}" -Q "INSERT INTO dbo.schema_migrations (version) VALUES (N'${version//\'/\'\'}')"
+  else
+    echo "✓ already applied ${version}"
+  fi
+done
+
+echo "→ application login (${APP_DB_USER}) with minimal permissions"
+# sqlcmd reads the scripting variable $(APP_DB_PASSWORD) from the environment.
+# The script puts it inside N'...', so every single quote is doubled: a
+# password with quotes then works and cannot change the statement.
+APP_DB_PASSWORD="${APP_DB_PASSWORD//\'/\'\'}" \
+  "${SQLCMD[@]}" -d "${DB_NAME}" -i /db/app_user.sql -v APP_DB_USER="${APP_DB_USER}"
+echo "Migrations done."

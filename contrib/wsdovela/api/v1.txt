@@ -1,0 +1,10 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/wsdovela: field Settings.Compression bool
+github.com/LautaroTiamat/dovela/contrib/wsdovela: field Settings.MaxMessageBytes int64
+github.com/LautaroTiamat/dovela/contrib/wsdovela: field Settings.MessageBurst int
+github.com/LautaroTiamat/dovela/contrib/wsdovela: field Settings.MessageRPS float64
+github.com/LautaroTiamat/dovela/contrib/wsdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings) error
+github.com/LautaroTiamat/dovela/contrib/wsdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/wsdovela: method (Settings) Option() github.com/LautaroTiamat/dovela.Option
+github.com/LautaroTiamat/dovela/contrib/wsdovela: type Settings struct

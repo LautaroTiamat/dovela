@@ -1,0 +1,153 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/messaging: const DefaultSignatureMaxAge time.Duration = 604800000000000
+github.com/LautaroTiamat/dovela/messaging: const MinSigningSecret untyped int = 32
+github.com/LautaroTiamat/dovela/messaging: const OutcomeAcknowledged untyped string
+github.com/LautaroTiamat/dovela/messaging: const OutcomeDuplicate untyped string
+github.com/LautaroTiamat/dovela/messaging: const OutcomePublished untyped string
+github.com/LautaroTiamat/dovela/messaging: const OutcomeRejected untyped string
+github.com/LautaroTiamat/dovela/messaging: const OutcomeRetry untyped string
+github.com/LautaroTiamat/dovela/messaging: const OutcomeSetAside untyped string
+github.com/LautaroTiamat/dovela/messaging: const RemovedDiscarded untyped string
+github.com/LautaroTiamat/dovela/messaging: const RemovedDropped untyped string
+github.com/LautaroTiamat/dovela/messaging: const RemovedExpired untyped string
+github.com/LautaroTiamat/dovela/messaging: const RemovedRequeued untyped string
+github.com/LautaroTiamat/dovela/messaging: const SigningHeader untyped string
+github.com/LautaroTiamat/dovela/messaging: field Backlog.Failed int64
+github.com/LautaroTiamat/dovela/messaging: field Backlog.Oldest time.Time
+github.com/LautaroTiamat/dovela/messaging: field Backlog.Pending int64
+github.com/LautaroTiamat/dovela/messaging: field BrokerHooks.DeadLettered func(topic string, group string, attempts int)
+github.com/LautaroTiamat/dovela/messaging: field BrokerHooks.DeadLettersRemoved func(topic string, reason string, n int64)
+github.com/LautaroTiamat/dovela/messaging: field ConsumerHooks.Handled func(topic string, outcome string, took time.Duration)
+github.com/LautaroTiamat/dovela/messaging: field ConsumerHooks.Started func(ctx context.Context, d Delivery) (context.Context, func(outcome string))
+github.com/LautaroTiamat/dovela/messaging: field DeadLetter.Attempts int
+github.com/LautaroTiamat/dovela/messaging: field DeadLetter.Error string
+github.com/LautaroTiamat/dovela/messaging: field DeadLetter.Group string
+github.com/LautaroTiamat/dovela/messaging: field DeadLetter.ID string
+github.com/LautaroTiamat/dovela/messaging: field DeadLetter.Message Message
+github.com/LautaroTiamat/dovela/messaging: field DeadLetterStats.Count int64
+github.com/LautaroTiamat/dovela/messaging: field DeadLetterStats.Limit int64
+github.com/LautaroTiamat/dovela/messaging: field DeadLetterStats.Oldest time.Time
+github.com/LautaroTiamat/dovela/messaging: field DeadLetterStats.Topic string
+github.com/LautaroTiamat/dovela/messaging: field Delivery.Attempt int
+github.com/LautaroTiamat/dovela/messaging: field Delivery.Message embedded Message
+github.com/LautaroTiamat/dovela/messaging: field Message.Headers map[string]string
+github.com/LautaroTiamat/dovela/messaging: field Message.ID string
+github.com/LautaroTiamat/dovela/messaging: field Message.Key string
+github.com/LautaroTiamat/dovela/messaging: field Message.Payload []byte
+github.com/LautaroTiamat/dovela/messaging: field Message.Time time.Time
+github.com/LautaroTiamat/dovela/messaging: field Message.Topic string
+github.com/LautaroTiamat/dovela/messaging: field Pending.Attempts int
+github.com/LautaroTiamat/dovela/messaging: field Pending.Message embedded Message
+github.com/LautaroTiamat/dovela/messaging: field PublishError.Failed map[int]error
+github.com/LautaroTiamat/dovela/messaging: field RelayHooks.Relayed func(topic string, outcome string, n int)
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.Batch int
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.Interval time.Duration
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.Lease time.Duration
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.MaxAttempts int
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.MaxBackoff time.Duration
+github.com/LautaroTiamat/dovela/messaging: field RelaySettings.Retention time.Duration
+github.com/LautaroTiamat/dovela/messaging: field Route.Credentials func(ctx context.Context) (net/http.Header, error)
+github.com/LautaroTiamat/dovela/messaging: field Route.Handle func(ctx context.Context, m Message) error
+github.com/LautaroTiamat/dovela/messaging: field Route.Header net/http.Header
+github.com/LautaroTiamat/dovela/messaging: field Route.Operation string
+github.com/LautaroTiamat/dovela/messaging: field Route.Topic string
+github.com/LautaroTiamat/dovela/messaging: field SigningKey.ID string
+github.com/LautaroTiamat/dovela/messaging: field SigningKey.Secret []byte
+github.com/LautaroTiamat/dovela/messaging: field SigningSettings.AllowUnsigned bool
+github.com/LautaroTiamat/dovela/messaging: field SigningSettings.Keys []string
+github.com/LautaroTiamat/dovela/messaging: field SigningSettings.MaxAge time.Duration
+github.com/LautaroTiamat/dovela/messaging: func DeadLetterConsole(DeadLetterQueue, ...string) github.com/LautaroTiamat/dovela.DeadLetterAdmin
+github.com/LautaroTiamat/dovela/messaging: func HandleJSON[T any](func(ctx context.Context, v T) error) func(ctx context.Context, m Message) error
+github.com/LautaroTiamat/dovela/messaging: func IsPermanent(error) bool
+github.com/LautaroTiamat/dovela/messaging: func NewConsumer(Subscriber, string, []Route, ...ConsumerOption) (*Consumer, error)
+github.com/LautaroTiamat/dovela/messaging: func NewFeed[T any](Publisher, *github.com/LautaroTiamat/dovela/live.Hub[T], string) *Feed[T]
+github.com/LautaroTiamat/dovela/messaging: func NewID() string
+github.com/LautaroTiamat/dovela/messaging: func NewMessage(string, any) (Message, error)
+github.com/LautaroTiamat/dovela/messaging: func NewOutbox(Store) *Outbox
+github.com/LautaroTiamat/dovela/messaging: func NewRelay(Store, Publisher, RelaySettings, ...RelayOption) *Relay
+github.com/LautaroTiamat/dovela/messaging: func NewSignedOutbox(Store, *Signer) *Outbox
+github.com/LautaroTiamat/dovela/messaging: func NewSigner(...SigningKey) (*Signer, error)
+github.com/LautaroTiamat/dovela/messaging: func ParseSigningKey(string) (SigningKey, error)
+github.com/LautaroTiamat/dovela/messaging: func Permanent(error) error
+github.com/LautaroTiamat/dovela/messaging: func PublishFeeds(Publisher, ...AnyFeed) Publisher
+github.com/LautaroTiamat/dovela/messaging: func WithConsumerHooks(ConsumerHooks) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithConsumerLogger(*log/slog.Logger) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithInbox(Inbox) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithInboxRetention(time.Duration) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithRelayHooks(RelayHooks) RelayOption
+github.com/LautaroTiamat/dovela/messaging: func WithRelayLogger(*log/slog.Logger) RelayOption
+github.com/LautaroTiamat/dovela/messaging: func WithSignatureMaxAge(time.Duration) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithSigning(SigningSettings) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithSigningKeys(...SigningKey) ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: func WithUnsignedMessages() ConsumerOption
+github.com/LautaroTiamat/dovela/messaging: method (*Consumer) Name() string
+github.com/LautaroTiamat/dovela/messaging: method (*Consumer) Serve(context.Context, *github.com/LautaroTiamat/dovela.Server) error
+github.com/LautaroTiamat/dovela/messaging: method (*Consumer) Shutdown(context.Context) error
+github.com/LautaroTiamat/dovela/messaging: method (*Feed) Publish(context.Context, string, string, T) error
+github.com/LautaroTiamat/dovela/messaging: method (*Feed) Subscribe(context.Context, string, ...string) github.com/LautaroTiamat/dovela/live.Events[T]
+github.com/LautaroTiamat/dovela/messaging: method (*Outbox) Publish(context.Context, ...Message) error
+github.com/LautaroTiamat/dovela/messaging: method (*PublishError) Error() string
+github.com/LautaroTiamat/dovela/messaging: method (*PublishError) Unwrap() []error
+github.com/LautaroTiamat/dovela/messaging: method (*Relay) Flush(context.Context) (int, error)
+github.com/LautaroTiamat/dovela/messaging: method (*Relay) Name() string
+github.com/LautaroTiamat/dovela/messaging: method (*Relay) Serve(context.Context, *github.com/LautaroTiamat/dovela.Server) error
+github.com/LautaroTiamat/dovela/messaging: method (*Relay) Shutdown(context.Context) error
+github.com/LautaroTiamat/dovela/messaging: method (*Relay) Wake()
+github.com/LautaroTiamat/dovela/messaging: method (*Signer) Sign(Message) (Message, error)
+github.com/LautaroTiamat/dovela/messaging: method (*Signer) Verify(Message, time.Duration) error
+github.com/LautaroTiamat/dovela/messaging: method (BacklogReader) Backlog(context.Context) (Backlog, error)
+github.com/LautaroTiamat/dovela/messaging: method (DeadLetterQueue) DeadLetterStats(context.Context, ...string) ([]DeadLetterStats, error)
+github.com/LautaroTiamat/dovela/messaging: method (DeadLetterQueue) DeadLetters(context.Context, string, string, int) ([]DeadLetter, error)
+github.com/LautaroTiamat/dovela/messaging: method (DeadLetterQueue) Discard(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/messaging: method (DeadLetterQueue) Requeue(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/messaging: method (Failer) Fail(context.Context, string, string, string) error
+github.com/LautaroTiamat/dovela/messaging: method (HookedBroker) AddHooks(BrokerHooks)
+github.com/LautaroTiamat/dovela/messaging: method (Inbox) Once(context.Context, string, string, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/messaging: method (InboxPurger) PurgeInbox(context.Context, time.Time) (int64, error)
+github.com/LautaroTiamat/dovela/messaging: method (Publisher) Publish(context.Context, ...Message) error
+github.com/LautaroTiamat/dovela/messaging: method (SigningSettings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/messaging: method (SigningSettings) Enabled() bool
+github.com/LautaroTiamat/dovela/messaging: method (SigningSettings) Signer() (*Signer, error)
+github.com/LautaroTiamat/dovela/messaging: method (SigningSettings) SigningKeys() ([]SigningKey, error)
+github.com/LautaroTiamat/dovela/messaging: method (Store) Add(context.Context, ...Message) error
+github.com/LautaroTiamat/dovela/messaging: method (Store) Claim(context.Context, string, int, time.Duration) ([]Pending, error)
+github.com/LautaroTiamat/dovela/messaging: method (Store) Purge(context.Context, time.Time) (int64, error)
+github.com/LautaroTiamat/dovela/messaging: method (Store) Retry(context.Context, string, string, time.Time, string) error
+github.com/LautaroTiamat/dovela/messaging: method (Store) Sent(context.Context, string, []string) error
+github.com/LautaroTiamat/dovela/messaging: method (Subscriber) Subscribe(context.Context, string, []string, Handler) error
+github.com/LautaroTiamat/dovela/messaging: sealed AnyFeed
+github.com/LautaroTiamat/dovela/messaging: type AnyFeed interface
+github.com/LautaroTiamat/dovela/messaging: type Backlog struct
+github.com/LautaroTiamat/dovela/messaging: type BacklogReader interface
+github.com/LautaroTiamat/dovela/messaging: type BrokerHooks struct
+github.com/LautaroTiamat/dovela/messaging: type Consumer struct
+github.com/LautaroTiamat/dovela/messaging: type ConsumerHooks struct
+github.com/LautaroTiamat/dovela/messaging: type ConsumerOption func(*Consumer)
+github.com/LautaroTiamat/dovela/messaging: type DeadLetter struct
+github.com/LautaroTiamat/dovela/messaging: type DeadLetterQueue interface
+github.com/LautaroTiamat/dovela/messaging: type DeadLetterStats struct
+github.com/LautaroTiamat/dovela/messaging: type Delivery struct
+github.com/LautaroTiamat/dovela/messaging: type Failer interface
+github.com/LautaroTiamat/dovela/messaging: type Feed[T any] struct
+github.com/LautaroTiamat/dovela/messaging: type Handler func(ctx context.Context, d Delivery) error
+github.com/LautaroTiamat/dovela/messaging: type HookedBroker interface
+github.com/LautaroTiamat/dovela/messaging: type Inbox interface
+github.com/LautaroTiamat/dovela/messaging: type InboxPurger interface
+github.com/LautaroTiamat/dovela/messaging: type Message struct
+github.com/LautaroTiamat/dovela/messaging: type Outbox struct
+github.com/LautaroTiamat/dovela/messaging: type Pending struct
+github.com/LautaroTiamat/dovela/messaging: type PublishError struct
+github.com/LautaroTiamat/dovela/messaging: type Publisher interface
+github.com/LautaroTiamat/dovela/messaging: type Relay struct
+github.com/LautaroTiamat/dovela/messaging: type RelayHooks struct
+github.com/LautaroTiamat/dovela/messaging: type RelayOption func(*Relay)
+github.com/LautaroTiamat/dovela/messaging: type RelaySettings struct
+github.com/LautaroTiamat/dovela/messaging: type Route struct
+github.com/LautaroTiamat/dovela/messaging: type Signer struct
+github.com/LautaroTiamat/dovela/messaging: type SigningKey struct
+github.com/LautaroTiamat/dovela/messaging: type SigningSettings struct
+github.com/LautaroTiamat/dovela/messaging: type Store interface
+github.com/LautaroTiamat/dovela/messaging: type Subscriber interface
+github.com/LautaroTiamat/dovela/messaging: var ErrInvalidSignature error
+github.com/LautaroTiamat/dovela/messaging: var ErrUnsigned error

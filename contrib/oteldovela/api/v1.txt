@@ -1,0 +1,32 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.MeterProvider go.opentelemetry.io/otel/metric.MeterProvider
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.Propagator go.opentelemetry.io/otel/propagation.TextMapPropagator
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.SQLText bool
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.TracerProvider go.opentelemetry.io/otel/trace.TracerProvider
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Metrics string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.MetricsProtocol string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.PrometheusHost string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.PrometheusPort int
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Propagators []string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Protocol string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.SQLText bool
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Traces string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.TracesProtocol string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: func LogHandler(log/slog.Handler) log/slog.Handler
+github.com/LautaroTiamat/dovela/contrib/oteldovela: func NewObserver(Config) (github.com/LautaroTiamat/dovela.Observer, error)
+github.com/LautaroTiamat/dovela/contrib/oteldovela: func Propagator(...string) go.opentelemetry.io/otel/propagation.TextMapPropagator
+github.com/LautaroTiamat/dovela/contrib/oteldovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings) (*Telemetry, error)
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ConsumerHooks() github.com/LautaroTiamat/dovela/messaging.ConsumerHooks
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ObserveDeadLetters(github.com/LautaroTiamat/dovela/messaging.DeadLetterQueue, ...string) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ObserveOutbox(github.com/LautaroTiamat/dovela/messaging.BacklogReader) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ObservePool(string, interface{Stats() database/sql.DBStats}) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ObserveQueue(github.com/LautaroTiamat/dovela/messaging.BacklogReader) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ObserveTasks(github.com/LautaroTiamat/dovela.TaskAdmin) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) RelayHooks() github.com/LautaroTiamat/dovela/messaging.RelayHooks
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (*Telemetry) ScheduleHooks() github.com/LautaroTiamat/dovela/schedule.Hooks
+github.com/LautaroTiamat/dovela/contrib/oteldovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/oteldovela: type Config struct
+github.com/LautaroTiamat/dovela/contrib/oteldovela: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/oteldovela: type Telemetry struct

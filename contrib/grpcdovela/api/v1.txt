@@ -1,0 +1,30 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ClientCAFile string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.DecodeMemoryBytes int64
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxConcurrentStreams int
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxMessageBytes int
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxMessageElements int
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Package string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Plaintext bool
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Port int
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ReadTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Reflection *bool
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Service string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.TLSCertFile string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.TLSKeyFile string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func New(Settings, ...Option) (*Transport, error)
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func Proto(*github.com/LautaroTiamat/dovela.Server, Settings) (string, error)
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings, ...Option) (*Transport, error)
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func WithListener(net.Listener) Option
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func WithServerOptions(...google.golang.org/grpc.ServerOption) Option
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: func WithTLSConfig(*crypto/tls.Config) Option
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: method (*Transport) Name() string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: method (*Transport) Serve(context.Context, *github.com/LautaroTiamat/dovela.Server) error
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: method (*Transport) Shutdown(context.Context) error
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: method (Settings) Enabled() bool
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: type Option func(*options)
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: type Transport struct

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability / Reportar una vulnerabilidad
+    url: https://github.com/LautaroTiamat/dovela/security/advisories/new
+    about: Privately, never in a public issue (see the security policy). / En privado, nunca en un issue público (ver la política de seguridad).
+  - name: Ask a question / Hacer una pregunta
+    url: https://github.com/LautaroTiamat/dovela/discussions
+    about: Questions and ideas go to Discussions. / Las preguntas e ideas van a Discussions.
+  - name: Documentation / Documentación
+    url: https://github.com/LautaroTiamat/dovela/tree/main/docs
+    about: Guides and reference, in English and Spanish. / Guías y referencia, en inglés y en español.

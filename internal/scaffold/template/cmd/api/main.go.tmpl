@@ -1,0 +1,26 @@
+// Command api runs the service.
+//
+// Usage:
+//
+//	api              serve HTTP (configured by environment variables)
+//	api healthcheck  query /healthz of this process (the Docker HEALTHCHECK:
+//	                 the distroless image has no curl and no shell)
+//
+// dovela.Run reads and checks the configuration, builds the service with
+// app.Config.Start and runs it until SIGINT or SIGTERM. Then it stops accepting
+// connections, waits for the requests in flight (HTTP_SHUTDOWN_TIMEOUT) and
+// closes the database.
+package main
+
+//go:generate go tool dovela generate
+
+import (
+	"github.com/LautaroTiamat/dovela"
+
+	"{{.Module}}/internal/app"
+)
+
+func main() {
+	cfg := app.Defaults()
+	dovela.Run(&cfg, cfg.Start)
+}

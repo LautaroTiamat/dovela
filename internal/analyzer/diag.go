@@ -1,0 +1,142 @@
+package analyzer
+
+import (
+	"fmt"
+	"go/token"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Severity of a diagnostic. Errors fail the build; warnings are reported.
+type Severity int
+
+// Severities.
+const (
+	Error Severity = iota
+	Warning
+)
+
+func (s Severity) String() string {
+	if s == Warning {
+		return "warning"
+	}
+	return "error"
+}
+
+// Diagnostic is one problem found in the application.
+type Diagnostic struct {
+	Severity Severity
+	Rule     string
+	Pos      token.Position
+	Message  string
+	Hint     string
+}
+
+// String formats the diagnostic like a compiler error, with a hint line.
+func (d Diagnostic) String() string {
+	var b strings.Builder
+	if d.Pos.IsValid() {
+		fmt.Fprintf(&b, "%s:%d:%d: ", d.Pos.Filename, d.Pos.Line, d.Pos.Column)
+	}
+	fmt.Fprintf(&b, "%s %s: %s", d.Severity, d.Rule, d.Message)
+	if d.Hint != "" {
+		fmt.Fprintf(&b, "\n\thint: %s", d.Hint)
+	}
+	return b.String()
+}
+
+// Rule describes a check, for `dovela rules` and the docs.
+type Rule struct {
+	ID          string
+	Title       string
+	Description string
+}
+
+// Rules is the catalog of checks. IDs are stable and never reused.
+var Rules = []Rule{
+	{"DOV001", "Invalid project file", "dovela.json is missing or invalid."},
+	{"DOV002", "Package does not compile", "A package of the application failed to load or type-check."},
+	{"DOV003", "Empty layer", "A layer pattern of dovela.json matches no package."},
+	{"DOV004", "Package in several layers", "A package matches the patterns of more than one layer."},
+	{"DOV005", "File excluded by build constraints", "A Go file of a layer package is left out of the default build by a //go:build line or an OS- or architecture-specific name, so Dovela does not analyze it (warning)."},
+	{"DOV010", "Forbidden import", "A package imports a layer it must not depend on (domain ← ports ← application; adapters → ports/domain only; nobody imports the generated package)."},
+	{"DOV100", "Malformed directive", "A //dovela: directive has an unknown name or invalid arguments."},
+	{"DOV101", "Invalid handler signature", "Handlers must be func(ctx context.Context[, in Input]) ([Output, ]error)."},
+	{"DOV102", "Handler method without route", "An exported method of a handler type has a handler signature but no //dovela:route (add one or mark it //dovela:ignore)."},
+	{"DOV103", "Duplicate route", "Two endpoints share the same method and path, or their patterns match the same requests with neither more specific, which net/http refuses."},
+	{"DOV104", "Duplicate endpoint ID", "Two endpoints share the same ID."},
+	{"DOV105", "Path parameter mismatch", "Every {param} of the route needs exactly one input field tagged path:\"param\", and vice versa."},
+	{"DOV106", "Invalid input field", "Input struct fields must be exported, have exactly one binding tag (path, query, header or body) and a supported type."},
+	{"DOV107", "Invalid validation rule", "A validate tag uses an unknown rule or a rule that does not fit the field type."},
+	{"DOV108", "Missing documentation", "Endpoints, ports and their methods need a doc comment; it becomes the documentation."},
+	{"DOV109", "Body not allowed", "GET, HEAD and DELETE endpoints cannot read a request body."},
+	{"DOV111", "Invalid output type", "The handler output must be JSON-encodable (no channels, functions or unsafe pointers)."},
+	{"DOV112", "Reserved path", "A route uses a path the runtime serves itself: /healthz, /readyz or the docs under /_dovela."},
+	{"DOV200", "Port without implementation", "Every port must be implemented by the application layer (inbound) or an outbound adapter (outbound), or returned by an outbound constructor."},
+	{"DOV201", "Ambiguous implementation", "An inbound port is implemented by more than one application type."},
+	{"DOV202", "Unsupported port", "Ports must be non-generic interfaces with exported methods only."},
+	{"DOV300", "Missing constructor", "Every handler, use case and adapter needs an exported NewXxx constructor."},
+	{"DOV301", "Ambiguous dependency", "More than one constructor can satisfy a dependency (mark one //dovela:primary)."},
+	{"DOV302", "Dependency cycle", "Constructors depend on each other in a cycle."},
+	{"DOV303", "Invalid constructor", "Constructors must return T or (T, error) where T is a named type, a pointer to one, or a port."},
+	{"DOV304", "Unsupported dependency", "A constructor parameter cannot be supplied (context.Context, error, func or channel types)."},
+	{"DOV305", "Shared dependency value", "Constructor parameters with different names share one Deps field because they have the same named type with a basic underlying type (time.Duration, a named string...), so they all receive the same value (warning)."},
+	{"DOV400", "Invalid error declaration", "fault errors must be package-level variables with constant code and message."},
+	{"DOV401", "Duplicate error code", "Two fault errors share the same code."},
+	{"DOV500", "Unit of work bypassed", "An outbound adapter uses *gorm.DB without gormdovela.Conn(ctx, db), or *sql.DB without sqldovela.Conn(ctx, db), so it ignores the request's transaction (and simulations would write data)."},
+	{"DOV600", "Undocumented exported symbol", "Exported types of the layers should have a doc comment."},
+	{"DOV700", "Object-level authorization not checked", "An endpoint that accepts bearer tokens addresses a resource by a path parameter, but nothing it calls reads the caller (dovela.PrincipalFrom), so any authenticated caller can reach any resource; mark it //dovela:shared when that is intended (warning)."},
+	{"DOV701", "SQL built from text", "SQL text passed to database/sql, sqlx, pgx or GORM is concatenated or formatted from values that are not constants, which risks SQL injection; mark it //dovela:trustedsql when the parts are trusted (warning)."},
+	{"DOV702", "Secret in a response", "A field of a response type is named like a secret (password, token, api_key...); mark it //dovela:public when the client is meant to get it (warning)."},
+	{"DOV703", "Secret in a log", "A log call writes a value named like a secret (password, token, api_key...); mark it //dovela:logsafe when it is not one (warning)."},
+}
+
+type diags struct {
+	fset *token.FileSet
+	root string
+	list []Diagnostic
+}
+
+func (d *diags) at(pos token.Pos) token.Position {
+	if d.fset == nil || !pos.IsValid() {
+		return token.Position{}
+	}
+	p := d.fset.Position(pos)
+	if rel, err := filepath.Rel(d.root, p.Filename); err == nil && !strings.HasPrefix(rel, "..") {
+		p.Filename = filepath.ToSlash(rel)
+	}
+	return p
+}
+
+func (d *diags) errorf(pos token.Pos, rule, hint, format string, a ...any) {
+	d.list = append(d.list, Diagnostic{Severity: Error, Rule: rule, Pos: d.at(pos), Message: fmt.Sprintf(format, a...), Hint: hint})
+}
+
+func (d *diags) warnf(pos token.Pos, rule, hint, format string, a ...any) {
+	d.list = append(d.list, Diagnostic{Severity: Warning, Rule: rule, Pos: d.at(pos), Message: fmt.Sprintf(format, a...), Hint: hint})
+}
+
+func (d *diags) sorted() []Diagnostic {
+	sort.SliceStable(d.list, func(i, j int) bool {
+		a, b := d.list[i], d.list[j]
+		if a.Pos.Filename != b.Pos.Filename {
+			return a.Pos.Filename < b.Pos.Filename
+		}
+		if a.Pos.Line != b.Pos.Line {
+			return a.Pos.Line < b.Pos.Line
+		}
+		return a.Rule < b.Rule
+	})
+	return d.list
+}
+
+// HasErrors reports whether any diagnostic is an error.
+func HasErrors(ds []Diagnostic) bool {
+	for _, d := range ds {
+		if d.Severity == Error {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,174 @@
+# Exported API of Dovela. Lines may be added, never removed or changed.
+# Regenerate after an addition with: go test -run TestAPICompatibility -update
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: const System untyped string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.CACertFile string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.Host string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.Name string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.Password string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.Port int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.TLS string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: field Settings.User string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: func Conflict(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: func ErrorText(error) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: func NewConnector(*github.com/go-sql-driver/mysql.Config) (database/sql/driver.Connector, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: func Unavailable(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: method (Settings) Config(string) (*github.com/go-sql-driver/mysql.Config, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: method (Settings) Source(string) (github.com/LautaroTiamat/dovela/contrib/sqldovela.Source, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/mysql: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: const MySQL Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: const Postgres Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: const SQLServer Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: const SQLite Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: const SchemaVersion untyped int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.Attempts int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.Created time.Time
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.Error string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.FailedAt time.Time
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.ID string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: field Failed.Topic string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: func New(*database/sql.DB, Dialect, ...Option) (*Store, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: func NewWith(func(ctx context.Context) github.com/LautaroTiamat/dovela/contrib/sqldovela.Querier, func(ctx context.Context, fn func(ctx context.Context) error) error, Dialect, ...Option) (*Store, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: func WithTables(string, string) Option
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Add(context.Context, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Backlog(context.Context) (github.com/LautaroTiamat/dovela/messaging.Backlog, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Claim(context.Context, string, int, time.Duration) ([]github.com/LautaroTiamat/dovela/messaging.Pending, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Fail(context.Context, string, string, string) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Failed(context.Context, int) ([]Failed, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Migrate(context.Context) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Once(context.Context, string, string, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Purge(context.Context, time.Time) (int64, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) PurgeInbox(context.Context, time.Time) (int64, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Retry(context.Context, string, string, time.Time, string) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) RetryFailed(context.Context, ...string) (int64, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Schema() string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Sent(context.Context, string, []string) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: method (*Store) Upgrade(int) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: type Dialect string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: type Failed struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: type Option func(*Store)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox: type Store struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: const System untyped string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.Host string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.Name string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.Password string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.Port int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.SSLMode string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.SSLRootCert string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: field Settings.User string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: func Conflict(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: func ErrorText(error) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: func Unavailable(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: method (Settings) DSN(string) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: method (Settings) Source(string) (github.com/LautaroTiamat/dovela/contrib/sqldovela.Source, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/postgres: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: const MySQL Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: const Postgres Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: const SQLServer Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: const SQLite Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: const SchemaVersion untyped int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.Concurrency int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.DeadRetention time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.Interval time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.Lease time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.MaxAttempts int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.MaxRetryDelay time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.RetryDelay time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: field Settings.Timeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: func New(*database/sql.DB, Dialect, Settings, ...Option) (*Queue, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: func NewWith(func(ctx context.Context) github.com/LautaroTiamat/dovela/contrib/sqldovela.Querier, func(ctx context.Context, fn func(ctx context.Context) error) error, Dialect, Settings, ...Option) (*Queue, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: func WithLogger(*log/slog.Logger) Option
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: func WithTable(string) Option
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) AddHooks(github.com/LautaroTiamat/dovela/messaging.BrokerHooks)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Backlog(context.Context) (github.com/LautaroTiamat/dovela/messaging.Backlog, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Cancel(context.Context, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) DeadLetterStats(context.Context, ...string) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetterStats, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) DeadLetters(context.Context, string, string, int) ([]github.com/LautaroTiamat/dovela/messaging.DeadLetter, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Discard(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Migrate(context.Context) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Once(context.Context, string, string, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Publish(context.Context, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) PublishAt(context.Context, time.Time, ...github.com/LautaroTiamat/dovela/messaging.Message) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Requeue(context.Context, string, ...string) (int, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Schema() string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: method (*Queue) Subscribe(context.Context, string, []string, github.com/LautaroTiamat/dovela/messaging.Handler) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: type Dialect string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: type Option func(*Queue)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: type Queue struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/queue: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: const System untyped string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.CACertFile string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.Encrypt string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.Host string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.HostNameInCertificate string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.Name string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.Password string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.Port int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.TrustServerCertificate bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: field Settings.User string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: func Conflict(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: func ErrorText(error) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: func NewConnector(string) (database/sql/driver.Connector, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: func Unavailable(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: method (Settings) DSN(string) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: method (Settings) Source(string) (github.com/LautaroTiamat/dovela/contrib/sqldovela.Source, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/sqlserver: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: const MySQL Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: const Postgres Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: const SQLServer Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: const SQLite Dialect
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: const SchemaVersion untyped int
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: func New(*database/sql.DB, Dialect, ...Option) (*Store, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: func NewWith(func(ctx context.Context) github.com/LautaroTiamat/dovela/contrib/sqldovela.Querier, func(ctx context.Context, fn func(ctx context.Context) error) error, Dialect, ...Option) (*Store, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: func WithTables(string, string) Option
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) Migrate(context.Context) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) Record(context.Context, github.com/LautaroTiamat/dovela/schedule.Run, int) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) Runs(context.Context, string, int) ([]github.com/LautaroTiamat/dovela/schedule.Run, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) Save(context.Context, github.com/LautaroTiamat/dovela/schedule.State) (bool, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) Schema() string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) States(context.Context) ([]github.com/LautaroTiamat/dovela/schedule.State, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: method (*Store) WithinTx(context.Context, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: type Dialect string
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: type Option func(*Store)
+github.com/LautaroTiamat/dovela/contrib/sqldovela/tasks: type Store struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.ConnMaxIdleTime time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.ConnMaxLifetime time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.ConnectTimeout time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.MaxIdleConns int
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.MaxOpenConns int
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Settings.SlowQuery time.Duration
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.Conflict func(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.Connector database/sql/driver.Connector
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.DSN string
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.Driver string
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.ErrorText func(error) string
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.System string
+github.com/LautaroTiamat/dovela/contrib/sqldovela: field Source.Unavailable func(error) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func Conn(context.Context, *database/sql.DB) Querier
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func DefaultSettings() Settings
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func DriverConn(any) any
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func HealthCheck(*database/sql.DB) func(ctx context.Context) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func InTx(context.Context, *database/sql.DB) bool
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func NewTxManager(*database/sql.DB) *TxManager
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func Open(context.Context, Source, Settings, *log/slog.Logger) (*database/sql.DB, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Source, Settings) (*database/sql.DB, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func Simulator(*database/sql.DB) github.com/LautaroTiamat/dovela.Simulator
+github.com/LautaroTiamat/dovela/contrib/sqldovela: func WithinTx(context.Context, *database/sql.DB, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (*TxManager) WithinTx(context.Context, func(ctx context.Context) error) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (Querier) ExecContext(context.Context, string, ...any) (database/sql.Result, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (Querier) PrepareContext(context.Context, string) (*database/sql.Stmt, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (Querier) QueryContext(context.Context, string, ...any) (*database/sql.Rows, error)
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (Querier) QueryRowContext(context.Context, string, ...any) *database/sql.Row
+github.com/LautaroTiamat/dovela/contrib/sqldovela: method (Settings) Check(github.com/LautaroTiamat/dovela.Settings) error
+github.com/LautaroTiamat/dovela/contrib/sqldovela: type Querier interface
+github.com/LautaroTiamat/dovela/contrib/sqldovela: type Settings struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela: type Source struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela: type TxManager struct
+github.com/LautaroTiamat/dovela/contrib/sqldovela: var ErrTransactionConflict *github.com/LautaroTiamat/dovela/fault.Error
+github.com/LautaroTiamat/dovela/contrib/sqldovela: var ErrUnavailable *github.com/LautaroTiamat/dovela/fault.Error

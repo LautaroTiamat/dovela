@@ -1,0 +1,161 @@
+name: Release check
+
+# Runs when a version tag of the root module is pushed (see docs/RELEASING.md).
+# It checks that every module was tagged on the same commit, then builds and
+# tests the modules the way users get them: from the Go module proxy, with the
+# replace directives of this repository dropped.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  published:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache: false
+
+      - name: Tags
+        run: |
+          tag="$GITHUB_REF_NAME"
+          commit=$(git rev-list -n 1 "$tag")
+          grep -q "^const Version = \"${tag#v}\"$" dovela.go || { echo "dovela.Version is not ${tag#v}"; exit 1; }
+          for m in messaging contrib/*; do
+            t="$m/$tag"
+            git rev-parse -q --verify "refs/tags/$t" > /dev/null || { echo "missing tag $t"; exit 1; }
+            [ "$(git rev-list -n 1 "$t")" = "$commit" ] || { echo "$t is not on the commit of $tag"; exit 1; }
+          done
+
+      - name: Proxy
+        # The proxy fetches a new version the first time someone asks for it.
+        run: |
+          tag="$GITHUB_REF_NAME"
+          set -- "github.com/LautaroTiamat/dovela@$tag"
+          for m in messaging contrib/*; do
+            set -- "$@" "github.com/LautaroTiamat/dovela/$m@$tag"
+          done
+          for _ in 1 2 3 4 5 6; do
+            go mod download "$@" && exit 0
+            sleep 30
+          done
+          exit 1
+
+      - name: Modules as published
+        run: |
+          own="github.com/LautaroTiamat/dovela"
+          for m in messaging contrib/*; do own="$own github.com/LautaroTiamat/dovela/$m"; done
+          for m in messaging contrib/* examples/*; do
+            echo "::group::$m"
+            (
+              cd "$m" &&
+              for p in $own; do go mod edit -dropreplace="$p"; done &&
+              go mod tidy &&
+              go vet ./... &&
+              go test ./... &&
+              if [ "${m%%/*}" = examples ]; then go tool dovela check; fi
+            ) || exit 1
+            echo "::endgroup::"
+          done
+
+      - name: New project
+        working-directory: ${{ runner.temp }}
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go run "github.com/LautaroTiamat/dovela/cmd/dovela@$GITHUB_REF_NAME" new -module example.com/release-check app
+          cd app
+          go mod tidy -e
+          go tool dovela generate
+          go mod tidy
+          go tool dovela check
+          go vet ./...
+          go test ./...
+
+  # Builds the dovela command for every platform from the tagged commit, with
+  # an SBOM, and signs both with SLSA build provenance (Sigstore, keyless).
+  # The result is a draft GitHub release: a maintainer reviews it and
+  # publishes it. Verify a download with:
+  #   gh attestation verify dovela_v1.0.0_linux_amd64.tar.gz --repo LautaroTiamat/dovela
+  artifacts:
+    needs: published
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the draft release
+      id-token: write # Sigstore signing identity
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache: false
+
+      - name: Build
+        # -trimpath and a fixed build ID make the binaries reproducible: the
+        # same commit and Go version give the same bytes on any machine.
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          tag="$GITHUB_REF_NAME"
+          go mod verify
+          mkdir dist
+          stamp="@$(git log -1 --format=%ct)"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*} arch=${target#*/}
+            name="dovela_${tag}_${os}_${arch}"
+            exe=dovela
+            [ "$os" = windows ] && exe=dovela.exe
+            mkdir -p "build/$name"
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w -buildid=" -o "build/$name/$exe" ./cmd/dovela
+            cp LICENSE "build/$name/"
+            touch -d "$stamp" "build/$name" "build/$name"/*
+            if [ "$os" = windows ]; then
+              (cd build && zip -qrX "../dist/$name.zip" "$name")
+            else
+              tar -C build --sort=name --owner=0 --group=0 --numeric-owner --mtime="$stamp" -cf - "$name" | gzip -9n > "dist/$name.tar.gz"
+            fi
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: SBOM
+        # CycloneDX inventory of the modules the framework and the command use.
+        run: |
+          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0 mod -json -licenses -output dist/dovela.cdx.json .
+
+      - id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-checksums: dist/SHA256SUMS
+          sbom-path: dist/dovela.cdx.json
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          # The signed provenance also travels with the release, for offline
+          # verification (cosign, slsa-verifier) and the Scorecard check.
+          cp "$BUNDLE" "dist/dovela_${tag}.intoto.jsonl"
+          awk -v h="## $tag" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section $tag"; exit 1; }
+          gh release create "$tag" --draft --verify-tag --title "Dovela $tag" --notes-file notes.md dist/*

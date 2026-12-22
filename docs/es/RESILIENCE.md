@@ -1,0 +1,248 @@
+# Resiliencia
+
+[English](../RESILIENCE.md) · **Español**
+
+Un servicio debe seguir siendo útil cuando fallan los sistemas que lo rodean. Los casos típicos son demasiados clientes a la vez, un cliente que envía demasiadas solicitudes, una solicitud que no termina nunca y una dependencia caída. Dovela ofrece una herramienta para cada caso. Cada herramienta responde con un problema documentado. Cuando esperar puede ayudar, la respuesta también incluye un encabezado `Retry-After` que indica a los clientes cuándo volver a intentarlo.
+
+| Problema | Herramienta | Respuesta |
+|---|---|---|
+| Una ráfaga mayor de la que el servicio puede atender | Descarte de carga (load shedding): `HTTP_MAX_IN_FLIGHT` | `503 overloaded` |
+| Una ráfaga que necesitaría más memoria de la que tiene el contenedor | La guarda de memoria: `MEMORY_GUARD`, activada por defecto | `503 overloaded` |
+| Un cliente que envía demasiadas solicitudes | Límites de solicitudes (rate limits) por IP y por llamador, compartidos entre réplicas con `contrib/redisdovela` | `429 rate_limited` |
+| Una solicitud que tarda demasiado | Timeouts: `HTTP_REQUEST_TIMEOUT` y los timeouts de la conexión | `503 timeout` |
+| Una base de datos o un servicio que falla una y otra vez | Circuit breakers alrededor de los puertos de salida: `resilience.breakers` en `dovela.json` | `503 dependency_unavailable` |
+| Una parada o un despliegue nuevo | Apagado ordenado: `HTTP_SHUTDOWN_TIMEOUT` | Las solicitudes en curso terminan |
+
+- [Descarte de carga](#descarte-de-carga)
+- [Memoria](#memoria)
+- [Límites de solicitudes](#límites-de-solicitudes)
+- [Timeouts](#timeouts)
+- [Circuit breakers](#circuit-breakers)
+- [Apagado ordenado](#apagado-ordenado)
+
+## Descarte de carga
+
+```sh
+HTTP_MAX_IN_FLIGHT=200    # solicitudes atendidas a la vez; 0 (el valor por defecto) lo desactiva
+HTTP_QUEUE_TIMEOUT=100ms  # cuánto espera un lugar una solicitud que supera el tope
+```
+
+Sin un tope, un servidor acepta todas las solicitudes durante una ráfaga. Luego se vuelve lento para todos los clientes hasta que las solicitudes vencen. Con un tope, el servidor sigue atendiendo a toda velocidad las solicitudes que ya aceptó. Una solicitud que supera el tope espera brevemente un lugar libre. Si no se libera ningún lugar, la solicitud recibe `503 overloaded` con `Retry-After: 1`. Los balanceadores de carga y los clientes reintentan entonces la solicitud en otro servidor o más tarde.
+
+- Los health checks (`/healthz`, `/readyz`) y la documentación nunca se retienen. Esto evita que el orquestador reinicie un servicio que está ocupado pero sano.
+- Una solicitud espera como máximo `HTTP_QUEUE_TIMEOUT`, que debe ser menor que `HTTP_REQUEST_TIMEOUT`. La solicitud deja de esperar si el cliente se desconecta. Un valor de `0s` rechaza de inmediato las solicitudes que superan el tope.
+- Las solicitudes descartadas se registran como advertencias en el log de acceso. No se registran como errores.
+- Un [stream de eventos](REALTIME.md) libera su lugar cuando empieza. `HTTP_MAX_STREAMS` y `HTTP_MAX_STREAMS_PER_CLIENT` limitan la cantidad de streams. Lo mismo se aplica a un [WebSocket](REALTIME.md#websockets). Cada mensaje de un WebSocket ocupa un lugar mientras se atiende.
+
+Elige el tope con una prueba de carga. Usa el nivel de concurrencia en el que la latencia empieza a subir.
+
+Define `"resilience": {"overload": true}` en `dovela.json` para listar `503 overloaded` en cada endpoint de la documentación y de OpenAPI. Este ajuste solo cambia la documentación.
+
+## Memoria
+
+Un contenedor tiene un límite de memoria. Cuando un proceso supera ese límite, el kernel lo termina. Se pierden todas las solicitudes en curso, y el servicio no está disponible hasta que se reinicia. Los cuerpos de solicitud grandes son los que consumen la memoria más rápido. Parte de esa memoria no pertenece a Go. El sistema operativo guarda búferes para cada conexión, y esos búferes pueden crecer hasta varios MiB cada uno. Cuentan para el límite del contenedor, pero no para `GOMEMLIMIT`. En una prueba sin la guarda, 200 clientes enviaron cuerpos de 1 MB a un servidor con 256 MiB. El servidor superó su límite en pocos segundos, con o sin `GOMEMLIMIT` y `HTTP_MAX_IN_FLIGHT`.
+
+La guarda de memoria mantiene al servicio dentro de su límite. Está activada por defecto (`MEMORY_GUARD`). Lee el límite de memoria del contenedor desde cgroup v1 o v2. Con cgroup v2, usa el límite más bajo entre su cgroup y los cgroups padre. Cuando no hay límite, la guarda no hace nada. `MEMORY_LIMIT` define un límite en bytes, con un mínimo de 16 MiB. Úsalo en una máquina sin contenedores, o para reemplazar el límite del contenedor. La guarda reparte el límite así:
+
+| Parte | Porción | Ajuste |
+|---|---|---|
+| El runtime de Go. Recolecta basura con más intensidad a medida que se acerca a su porción. | 75 % | `GOMEMLIMIT` |
+| Conexiones abiertas | Una por cada 2 MiB, con un mínimo de 32. Los streams de eventos y los WebSockets pueden usar como máximo tres cuartos de ellas. | `HTTP_MAX_CONNECTIONS`, `HTTP_MAX_STREAMS` |
+| Los búferes que el sistema operativo guarda para cada conexión | 64 KiB en cada sentido | `HTTP_SOCKET_BUFFER` (mínimo 4096) |
+| Los cuerpos de solicitud que se están leyendo | Un octavo, con un mínimo de `HTTP_MAX_BODY_BYTES` | `HTTP_BODY_MEMORY` |
+
+Los valores que definas se respetan. Esto incluye `GOMEMLIMIT` y un límite fijado con `debug.SetMemoryLimit`. La guarda solo completa los valores que no están definidos. La porción de tres cuartos para streams se aplica solo cuando la guarda elige el tope de conexiones y `HTTP_MAX_STREAMS` es `0` o mayor que esa porción. Por ejemplo, con 256 MiB la guarda asigna 192 MiB a Go, 128 conexiones (96 para streams), búferes de 64 KiB y 32 MiB para cuerpos. Al arrancar, el servidor registra los valores que eligió (`memory guard on`, con `limit`, `from`, `go_limit`, `max_connections`, `max_streams`, `body_memory` y `socket_buffer`).
+
+Después del arranque, la guarda vigila la memoria. Cada 100 ms lee la memoria en uso tal como la cuenta el contenedor. Esto incluye el proceso y sus conexiones, pero no la caché de archivos que el sistema puede liberar. Con `MEMORY_LIMIT` y ningún cgroup que leer, la guarda cuenta en su lugar la memoria que ocupa el runtime de Go. Esa medición no incluye los búferes de las conexiones. Cuando el uso de memoria supera el 90 % del límite, la guarda hace lo siguiente:
+
+- Las solicitudes nuevas de la API reciben `503 overloaded` con `Retry-After: 1` y `Connection: close`, antes de que se lea alguna parte de ellas. Los health checks y la documentación se siguen respondiendo, para que el orquestador no reinicie un servicio que está ocupado pero sano.
+- Los cuerpos que se están leyendo se detienen de la misma forma.
+- La basura se recolecta de inmediato, y la memoria libre se devuelve al sistema. Esto se repite cada 2 segundos mientras dura la situación.
+
+Cuando el uso de memoria baja del 85 %, el servicio vuelve a aceptar solicitudes. Ambos eventos se registran (`memory nearly exhausted` y `memory back under its limit`). El segundo mensaje también indica la cantidad de solicitudes rechazadas mientras tanto.
+
+**Cuerpos.** Una solicitud ocupa espacio en `HTTP_BODY_MEMORY` a medida que llegan los bytes de su cuerpo, no según el tamaño que anuncia el cliente. Un cliente que anuncia un cuerpo grande y no envía nada no ocupa espacio. La solicitud libera su espacio cuando se responde. Una solicitud que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`. Luego recibe `503 overloaded`, y su conexión se cierra. Decodificar JSON ocupa más memoria que el propio cuerpo. Para un cuerpo de cadenas largas leído de la red, la decodificación usa unas cinco veces el tamaño del cuerpo. Esto incluye los bytes, la copia del decodificador JSON, los valores decodificados y la basura que dejan los búferes al crecer. La porción de Go cubre esta memoria. Deja ese margen si fijas el presupuesto a mano. Algunos cuerpos ya están en memoria, como los de `Server.Invoke` (gRPC, mensajería, trabajos) y los de las solicitudes con `Idempotency-Key`. Estos cuerpos se decodifican donde están, sin copia, y usan unas tres veces su tamaño.
+
+**Búferes.** Los búferes más pequeños limitan la memoria que usa cada conexión. También limitan la velocidad con la que una conexión puede transferir datos a larga distancia, a unos 64 KiB por ida y vuelta. Detrás de un proxy o un balanceador de carga en la misma red, como en Kubernetes, este límite no tiene un efecto visible. Para servir subidas o descargas grandes directamente a clientes lejanos, aumenta `HTTP_SOCKET_BUFFER`. Luego reduce `HTTP_MAX_CONNECTIONS` o aumenta el límite de memoria en la misma proporción.
+
+**Resultados medidos.** La prueba envió tres ráfagas seguidas de 10 segundos, con cuerpos de 1 MB, a la aplicación de ejemplo con 256 MiB. Con la guarda activada, la aplicación siguió respondiendo en las pruebas con 200 clientes y con 500 clientes, y su memoria llegó como máximo a 205 MiB. Con la guarda desactivada, el proceso se terminó en la primera ráfaga. Cuando se alcanza el tope de conexiones, el servidor cierra la conexión que lleva más tiempo inactiva para hacer lugar ([Configuración](CONFIGURATION.md#https-hosts-y-conexiones)). Un cliente que envía una solicitud por esa conexión en ese momento ve la conexión cerrada. Los clientes HTTP reintentan esa solicitud solo si es idempotente. En la prueba, esto afectó a cerca del 7 % de las solicitudes de los 200 clientes, que eran 72 más que el tope.
+
+**Estado.** `dovela.Memory()` devuelve el límite, la memoria en uso, si el servicio está bajo presión de memoria, la cantidad de solicitudes rechazadas por memoria y la memoria que ocupan los cuerpos que se están leyendo. `oteldovela` exporta estos valores como las métricas `dovela.memory.*`.
+
+`MEMORY_GUARD=false` desactiva la guarda. En ese caso, solo se aplican los valores que definas.
+
+## Límites de solicitudes
+
+El límite por IP de cliente está activado por defecto (`HTTP_RATE_LIMIT_RPS=20`, `HTTP_RATE_LIMIT_BURST=40`). Un valor de `0` lo desactiva. Cubre la API y la documentación, pero no los health checks. Un cliente IPv6 se cuenta por su bloque `/64`, que es el bloque que suele recibir un solo abonado. Por eso, rotar direcciones dentro de ese bloque no permite evitar el límite. Un segundo límite se aplica por llamador autenticado, sin importar la dirección IP desde la que llegan las solicitudes:
+
+```sh
+HTTP_CALLER_RATE_LIMIT_RPS=50     # 0 (el valor por defecto) lo desactiva
+HTTP_CALLER_RATE_LIMIT_BURST=100  # 1 o más cuando se define la tasa
+```
+
+El llamador se identifica por la clave de API o por el sujeto del token. Para las claves de API, el llamador es `apikey:1` para la primera clave de `API_KEYS` y `apikey:<name>` para una clave con nombre. Solo cuentan para este límite las solicitudes que pasaron la autenticación. Los endpoints sin seguridad se limitan solo por IP. Las simulaciones de la documentación no se limitan por llamador. Los preflights de CORS cuentan como cualquier otra solicitud. Cuando un cliente supera un límite, recibe `429 rate_limited` con `Retry-After`. Las llamadas hechas con `Server.Invoke` sin una dirección de red, como los mensajes y los trabajos, no se limitan por IP. El límite por llamador sí se les aplica. Las llamadas gRPC llevan la dirección del cliente, así que se les aplican ambos límites.
+
+El límite en memoria por IP registra como máximo 100.000 clientes. Un cliente que pasa 10 minutos inactivo se elimina, o más tarde si su cubeta tarda más en llenarse. Cuando la tabla está llena, un cliente nuevo reemplaza al cliente usado hace más tiempo entre unos pocos clientes elegidos al azar. Así, una avalancha de direcciones nuevas, como la de un atacante con muchos bloques `/64` IPv6, nunca hace esperar a los clientes nuevos. Un cliente que sigue enviando solicitudes conserva su cuenta.
+
+Detrás de un proxy en un socket Unix (`srv.Serve` sobre un listener Unix), las conexiones no traen la dirección del cliente. Agrega `unix` a `HTTP_TRUSTED_PROXIES` para que el encabezado `X-Forwarded-For` del proxy identifique a cada cliente. Sin eso, todos los clientes comparten un mismo límite y se registran como `@`. El servidor registra una advertencia sobre esto al arrancar.
+
+### Límites compartidos: redisdovela
+
+Cada réplica cuenta sus propias solicitudes. Con tres réplicas, un cliente puede enviar tres veces el límite. `contrib/redisdovela` guarda las cuentas en Redis o Valkey, para que todas las réplicas las compartan:
+
+```sh
+REDIS_URL=rediss://user:password@redis.example.com:6379/0  # REDIS_URL_FILE indica un archivo en su lugar
+```
+
+```go
+func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
+	if _, err := redisdovela.Setup(svc, c.Redis); err != nil {
+		return nil, err
+	}
+	...
+```
+
+| Variable | Valor por defecto | |
+|---|---|---|
+| `REDIS_URL` | | `redis://` o `rediss://` (TLS). Trátala como un secreto, porque puede contener la contraseña. En producción debe contener credenciales. También debe usar `rediss://`, salvo que se defina `REDIS_PLAINTEXT`. Si no está definida, la función queda desactivada. |
+| `REDIS_KEY_PREFIX` | `dovela:ratelimit:` | Prefijo de cada clave. Permite compartir el servidor con otros datos. |
+| `REDIS_IDEMPOTENCY_PREFIX` | `dovela:idempotency:` | Prefijo de las claves de los `Idempotency-Key`. Estas claves se guardan en Redis cuando `HTTP_IDEMPOTENCY` está activado (ver [IDEMPOTENCY.md](IDEMPOTENCY.md)). |
+| `REDIS_TIMEOUT` | `100ms` | Tiempo máximo de cada comprobación, entre `1ms` y `1s`. |
+| `REDIS_CA_FILE` | | Autoridades de certificación del servidor, para `rediss://` con una CA privada. Requiere `rediss://`. |
+| `REDIS_PLAINTEXT` | `false` | Permite `redis://` (sin TLS) en producción. Úsalo para un servidor al que solo se accede por una red privada o por un sidecar que cifra el tráfico. Sin TLS, la contraseña y todas las claves viajan en texto plano. |
+| `REDIS_DOCS_STATE` | `false` | Guarda el estado de la interfaz de documentación en Redis, compartido por todas las réplicas (ver [más abajo](#estado-de-la-documentación-compartido-por-las-réplicas)). Requiere `REDIS_URL`. |
+| `REDIS_DOCS_PREFIX` | `dovela:docs:` | Prefijo de las claves del estado de la documentación. |
+| `REDIS_APIKEY_REVOCATION` | `false` | Rechaza las claves de API con nombre listadas en el conjunto `<REDIS_APIKEY_PREFIX>revoked`, que comparten todas las réplicas (ver [más abajo](#claves-de-api-revocadas-compartidas-por-las-réplicas)). Requiere `REDIS_URL`. |
+| `REDIS_APIKEY_PREFIX` | `dovela:apikeys:` | Prefijo de la clave del conjunto de claves de API revocadas. |
+| `REDIS_APIKEY_REFRESH` | `10s` | Cada cuánto lee cada réplica las claves revocadas. Es el tiempo que tarda una revocación en aplicarse en todas las réplicas. El mínimo es `1s`. |
+
+Con Redis configurado, cada límite del servicio se cuenta en Redis. Cada límite cuesta una ida y vuelta por solicitud. La ida y vuelta ejecuta un pequeño script que implementa el generic cell rate algorithm. El script usa el reloj del servidor de Redis, así que las diferencias entre los relojes de las réplicas no importan. Las claves vencen en cuanto su cubeta vuelve a estar llena, así que un cliente inactivo no deja datos guardados. Las claves de más de 128 bytes se reemplazan por su hash.
+
+Para los límites de solicitudes, Redis nunca es un punto de falla. Cuando una comprobación falla o tarda más que `REDIS_TIMEOUT`, la réplica aplica su propio límite en memoria a esa solicitud. Luego deja de consultar Redis durante un segundo, para que una caída no le sume el timeout a cada solicitud. El fallo se registra como advertencia como máximo una vez por minuto. Si Redis está caído al arrancar, el servicio arranca de todos modos.
+
+Si no usas `redisdovela.Setup`, arma las piezas tú mismo. `redisdovela.NewClient(settings)` abre un cliente configurado para fallar rápido. `NewLimiter`, `NewIdempotencyStore`, `NewDocsStore` y `NewAPIKeyRevocations` reciben ese cliente, un prefijo de claves y un timeout. Pasa los resultados a `dovela.WithRateLimiter(limiter.Allow)`, `dovela.WithIdempotency`, `dovela.WithDocsStore` y `dovela.WithAPIKeyRevocations`.
+
+Cualquier otro almacén funciona de la misma forma. Implementa `dovela.RateLimiter` y pásalo a `dovela.WithRateLimiter`. Las claves tienen la forma `ip:<address>` y `caller:<scheme>:<subject>`. Devuelve un error para volver al límite en memoria.
+
+### Estado de la documentación compartido por las réplicas
+
+Por defecto, cada proceso guarda el estado de la interfaz de documentación (`/_dovela`) en su propia memoria. Esto tiene las siguientes consecuencias:
+
+- La sesión de un lector solo funciona en la réplica que la abrió.
+- Un inicio de sesión único debe volver a la réplica que lo empezó.
+- Cada réplica cuenta sus propios inicios de sesión fallidos, así que N réplicas permiten N veces el límite.
+
+Para evitar estos problemas, elige una de estas opciones. Envía todas las solicitudes de documentación de un lector a la misma réplica (sesiones persistentes). Sirve la documentación desde una sola réplica. O define `REDIS_DOCS_STATE=true`. Con ese ajuste, `redisdovela.Setup` guarda el estado en Redis (`dovela.WithDocsStore` con un `redisdovela.DocsStore`), y cualquier réplica puede atender a cualquier lector.
+
+| Clave (después de `REDIS_DOCS_PREFIX`) | Contiene | Vence |
+|---|---|---|
+| `session:<hex SHA-256 of the session token>` | Cuándo empezó la sesión, cómo empezó (`key` o `sso`) y el lector del inicio de sesión único (sujeto, nombre, e-mail, roles), guardados como JSON | Al terminar la vida de la sesión: 12 horas, u 8 horas con inicio de sesión único |
+| `seen:<same digest>` | El último uso de la sesión (milisegundos Unix), escrito como máximo una vez por minuto | 1 hora después de esa escritura. Es el timeout de inactividad. |
+| `fail:<client>` | Intentos de inicio de sesión de un cliente (una dirección IPv4 o un `/56` IPv6) | 15 minutos después de su primer intento |
+| `fail:*` | Intentos de inicio de sesión de todos los clientes | 15 minutos después de su primer intento |
+| `start:<client>` | Inicios de sesión únicos que empezó un cliente (como máximo 20) | 15 minutos después de que empezó el primero |
+| `oidc:<hex SHA-256 of the state>` | Un inicio de sesión único en curso (`contrib/oidcdovela`), con su nonce, su verificador PKCE y la página a la que volver | Después de 10 minutos, o cuando su callback lo toma |
+
+El token de sesión en sí nunca se guarda. Su token CSRF tampoco se guarda, porque se deriva del token de sesión. Cerrar sesión en cualquier réplica borra la sesión para todas las réplicas. Cada paso es una ida y vuelta atómica que ejecuta un pequeño script. Contar un intento es un `INCRBY` que fija el vencimiento solo en el primer intento. Un callback toma su inicio de sesión con `GET` y `DEL` en un solo paso, así que el inicio de sesión se acepta una sola vez entre todas las réplicas. Los límites son los que se describen en [Autenticación](AUTHENTICATION.md#iniciar-sesión-en-la-documentación):
+
+- 10 intentos por cliente cada 15 minutos, contados antes de comparar la clave.
+- Después de 1.000 intentos de todos los clientes, un intento por cliente hasta que termina la ventana de `fail:*`.
+- 20 inicios de sesión únicos empezados por cliente.
+
+Con el almacén, la ventana empieza con el primer intento. No es una ventana deslizante.
+
+La documentación se comporta de forma distinta a los límites de solicitudes. Cuando el estado de la documentación se guarda en Redis, la documentación necesita Redis y falla cerrada. Mientras Redis falla o tarda más que `REDIS_TIMEOUT`, nadie puede iniciar sesión, y los lectores con sesión iniciada reciben `503`. La página de inicio de sesión explica que la documentación no puede comprobar sesiones en este momento. El fallo se registra en `ERROR`. No se concede ningún acceso por falta de respuesta. La API no se ve afectada.
+
+Quien puede escribir estas claves puede abrir una sesión de la documentación. Quien puede leerlas puede ver los nombres, e-mails y roles de los lectores. Dale al servicio una cuenta de Redis limitada a sus prefijos, y usa `rediss://`. Por ejemplo, usa `~dovela:ratelimit:* ~dovela:docs:* +eval +evalsha +time +get +set +del +exists +incrby +pttl +pexpire`. Agrega `~dovela:idempotency:*` cuando `HTTP_IDEMPOTENCY` está activado. Agrega `%R~dovela:apikeys:*` con `+scard +smembers` cuando `REDIS_APIKEY_REVOCATION` está activado. El tope de dos simulaciones a la vez sigue aplicándose por proceso.
+
+Cualquier otro almacén también funciona. Implementa `dovela.DocsStore` (`Get`, `Set`, `Take`, `Delete`, `Increment`) y pásalo a `dovela.WithDocsStore`. `dovela.NewMemoryDocsStore` guarda el estado en memoria. Úsalo para pruebas y para varios servidores en un mismo proceso. Guarda como máximo 100.000 claves, con una cuota para cada tipo de clave: 20.000 para cada uno de `session:`, `seen:`, `fail:` y `oidc:`, 10.000 para `start:` y 10.000 para cualquier otra clave. Cuando un tipo está lleno, el almacén hace lugar solo entre las claves de ese tipo. Primero elimina las claves vencidas y nunca elimina `fail:*`. Así, una avalancha de inicios de sesión únicos en curso no puede desalojar sesiones ni contadores de inicio de sesión. En cambio, se rechaza la nueva clave `oidc:`, y la página de inicio de sesión responde `503` hasta que vencen algunos inicios de sesión, lo que tarda diez minutos como máximo. Un almacén propio debería limitar sus claves de la misma forma, o apoyarse en los límites por cliente descritos más arriba.
+
+### Claves de API revocadas compartidas por las réplicas
+
+Con `REDIS_APIKEY_REVOCATION=true`, `redisdovela.Setup` rechaza las claves de API con nombre cuyos nombres pertenecen al conjunto `dovela:apikeys:revoked`. La forma general del nombre del conjunto es `<REDIS_APIKEY_PREFIX>revoked`. Este ajuste usa `dovela.WithAPIKeyRevocations` con un `redisdovela.APIKeyRevocations`. Para revocar una clave, ejecuta `redis-cli SADD dovela:apikeys:revoked billing`, o llama a `APIKeyRevocations.Revoke` en Go. `SREM` o `Restore` deshacen la revocación. Una clave revocada recibe `401 invalid_api_key`, la misma respuesta que una clave desconocida. [Autenticación](AUTHENTICATION.md#rotar-y-revocar-claves) explica el comportamiento completo.
+
+| Clave (después de `REDIS_APIKEY_PREFIX`) | Contiene | Vence |
+|---|---|---|
+| `revoked` | Un conjunto con los nombres de las claves con nombre revocadas. Nunca contiene una clave. | Nunca. Quita un nombre para restaurar su clave. |
+
+Cada réplica lee el conjunto al arrancar, con una espera máxima de 2 segundos. Después vuelve a leer el conjunto cada `REDIS_APIKEY_REFRESH` en segundo plano, así que ninguna solicitud espera a Redis. Cada lectura es una ida y vuelta que ejecuta un pequeño script. El script rechaza un conjunto de más de 10.000 nombres. Cuando Redis falla, la réplica conserva la última lista que leyó y registra el fallo en `ERROR` como máximo una vez por minuto. Una réplica que nunca leyó la lista no revoca nada. Falla abierta para no dejar afuera a todos los llamadores. Por eso, quita también la clave de su archivo o variable.
+
+Quien puede escribir el conjunto puede bloquear cualquier clave con nombre. Quien puede borrar elementos del conjunto puede restaurar una clave revocada. Dale al servicio acceso de solo lectura al conjunto con `%R~dovela:apikeys:*` y `+eval +evalsha +scard +smembers` (Redis 7 o Valkey). El prefijo `%R` impide que los permisos `+set` y `+del` otorgados para los otros prefijos modifiquen el conjunto. Dales a los operadores que revocan claves una cuenta aparte con `~dovela:apikeys:* +sadd +srem`, más `+eval +evalsha` para los helpers de Go.
+
+## Timeouts
+
+Cada solicitud tiene un límite de tiempo, haga lo que haga el handler. [Configuración](CONFIGURATION.md#variables-estándar) lista los valores y sus valores por defecto.
+
+| Variable | Valor por defecto | Acota |
+|---|---|---|
+| `HTTP_READ_HEADER_TIMEOUT` | `5s` | La lectura de los encabezados de la solicitud. Una conexión que no envía nada se cierra cuando termina este tiempo. |
+| `HTTP_READ_TIMEOUT` | `15s` | La lectura de toda la solicitud, incluido el cuerpo. |
+| `HTTP_REQUEST_TIMEOUT` | `30s` | El handler. Esto incluye su contexto y cada consulta y llamada hecha con ese contexto. |
+| `HTTP_WRITE_TIMEOUT` | `35s` | La escritura de la respuesta. Debe ser mayor que `HTTP_REQUEST_TIMEOUT`. |
+| `HTTP_IDLE_TIMEOUT` | `60s` | El tiempo que se mantiene abierta una conexión keep-alive inactiva. |
+
+`HTTP_REQUEST_TIMEOUT` empieza a contar después de la autenticación. Un verificador de tokens recibe su propio plazo, de la misma duración ([Autenticación](AUTHENTICATION.md#tu-propio-verificador)). Cuando vence el timeout, se cancela el contexto del handler. Un error causado por la cancelación se responde con `503 timeout` y el mensaje "The request took too long to complete.", sin `Retry-After`. Ese error es `context.DeadlineExceeded`, o una llamada cancelada de una solicitud cuyo tiempo se acabó. El handler no se detiene desde afuera. El código que ignora su contexto sigue ejecutándose, y `HTTP_WRITE_TIMEOUT` corta su respuesta. Pasa el contexto a cada consulta a la base de datos y a cada llamada de salida, como hacen el código generado y las integraciones del framework. Si tu código devuelve un fault por un timeout propio, como una llamada limitada por un plazo más corto, ese fault conserva su propio código.
+
+`HTTP_REQUEST_TIMEOUT` limita los streams de eventos y los WebSockets solo hasta que empiezan. Después se aplica `HTTP_STREAM_MAX_DURATION`, y cada mensaje de un WebSocket debe atenderse dentro de `HTTP_REQUEST_TIMEOUT` ([Tiempo real](REALTIME.md#límites-y-configuración)).
+
+## Circuit breakers
+
+Cuando una dependencia está caída, cada solicitud espera su timeout y luego falla. Mientras tanto, las llamadas se acumulan sobre la dependencia y retrasan su recuperación. Un circuit breaker detecta que las llamadas siguen fallando. Durante un tiempo, hace que fallen de inmediato.
+
+Activa los circuit breakers en `dovela.json` y regenera el código:
+
+```json
+"resilience": { "breakers": true }
+```
+
+Los decoradores generados de los puertos de salida, que también registran spans, pasan entonces cada llamada por el breaker de su puerto. Esto se aplica a cada llamada que recibe un `context.Context` y devuelve un `error`. Nada más cambia en tu código. Sin este ajuste, el código generado no tiene breakers.
+
+Un breaker funciona así:
+
+1. **Cerrado.** Las llamadas pasan. Sus resultados se cuentan sobre una ventana deslizante (`BREAKER_WINDOW`).
+2. **Abierto.** El breaker se abre cuando se hicieron al menos `BREAKER_MIN_CALLS` llamadas y falló al menos la proporción `BREAKER_FAILURE_RATIO` de ellas. Durante `BREAKER_OPEN_FOR`, las llamadas al puerto fallan de inmediato con `503 dependency_unavailable`, sin llegar a la dependencia. El encabezado `Retry-After` indica el tiempo restante, con un mínimo de 1 segundo.
+3. **Medio abierto.** Después pasan `BREAKER_HALF_OPEN_CALLS` llamadas de prueba. Las demás llamadas siguen fallando de inmediato, con `Retry-After: 1`. Si las pruebas tienen éxito, el breaker se cierra. Si una prueba falla, el breaker se abre de nuevo. Una prueba que nunca informa su resultado, por ejemplo porque se abandonó su goroutine, no deja el breaker medio abierto para siempre. Después de otro `BREAKER_OPEN_FOR`, el breaker se abre de nuevo y más tarde deja pasar pruebas nuevas.
+
+El error que devuelve el puerto decide si una llamada cuenta como fallo:
+
+| Error | Cuenta como |
+|---|---|
+| `nil` | Éxito |
+| Un fault que es una respuesta válida: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`… | Éxito, porque la dependencia respondió |
+| Un error que no es un fault, `fault.Internal`, `fault.Unavailable` (como `database_unavailable` de `gormdovela`) o un plazo vencido | Fallo |
+| `transaction_conflict`: un deadlock o un fallo de serialización que informan `gormdovela` o `sqldovela` | No se cuenta, porque la base de datos respondió |
+| Una solicitud que el cliente canceló | No se cuenta |
+
+Por ejemplo, mil errores `book_not_found` nunca abren un breaker. Una base de datos que rechaza conexiones sí lo abre.
+
+| Variable | Valor por defecto | |
+|---|---|---|
+| `BREAKER_ENABLED` | `true` | `false` deja pasar todas las llamadas sin regenerar el código. |
+| `BREAKER_FAILURE_RATIO` | `0.5` | Entre `0.01` y `1`. |
+| `BREAKER_MIN_CALLS` | `20` | Cantidad de llamadas en la ventana antes de que se aplique la proporción. Esto evita que unos pocos errores en un servicio con poco tráfico abran el breaker. El mínimo es `1`. |
+| `BREAKER_WINDOW` | `10s` | El mínimo es `1s`. |
+| `BREAKER_OPEN_FOR` | `15s` | El mínimo es `1s`. |
+| `BREAKER_HALF_OPEN_CALLS` | `3` | El mínimo es `1`. |
+
+En código, estos ajustes son los campos de `Settings.Breakers`.
+
+Hay un breaker por puerto y por réplica. Si se abre el breaker de `BookRepository`, las llamadas a `PaymentGateway` no se ven afectadas. Los breakers se guardan en el contexto de la solicitud. El trabajo que se ejecuta fuera de las solicitudes, como los trabajos y los consumidores, los comparte partiendo de `server.Context(ctx)`.
+
+Cada cambio de estado se registra una vez. La apertura de un breaker se registra como advertencia. Las llamadas rechazadas mientras el breaker está abierto aparecen en el log de acceso como advertencias, no como errores. Con `contrib/oteldovela`, el contador `dovela.circuit.transitions` cuenta los cambios de estado por puerto y estado (`dovela.port`, `dovela.circuit.from`, `dovela.circuit.state`). El span de la llamada que causó un cambio de estado recibe un evento `circuit_breaker.state_change`. Tu propio observador recibe los cambios de estado a través de `Observer.CircuitChange`.
+
+Con los breakers activados, la documentación y OpenAPI listan `503 dependency_unavailable` en cada endpoint cuyo flujo llama a un puerto de salida. Los handlers pueden identificar este error con `errors.Is(err, dovela.ErrDependencyUnavailable)`.
+
+## Apagado ordenado
+
+`Server.ListenAndServe`, que llama `Run`, atiende solicitudes hasta que recibe `SIGINT` o `SIGTERM`, o hasta que se cancela su contexto. Entonces registra `dovela: shutting down` y realiza estos pasos:
+
+1. Deja de aceptar conexiones y cierra las conexiones inactivas.
+2. Termina de inmediato los [streams de eventos](REALTIME.md). Cierra los WebSockets con el código `1001` después de responder el mensaje en curso, para que sus clientes se conecten a otra réplica.
+3. Espera a las solicitudes en curso, durante `HTTP_SHUTDOWN_TIMEOUT` (`20s`) como máximo.
+4. Detiene los demás transportes (gRPC, consumidores de mensajes) al mismo tiempo y dentro del mismo plazo.
+
+Una segunda señal termina el proceso de inmediato. Cuando se alcanza el plazo, las conexiones que siguen ocupadas se cierran, lo que cancela sus solicitudes. Sus handlers tienen 3 segundos más para volver, y el servidor devuelve un error (`dovela: shutdown: …`). Si un transporte falla mientras atiende, todos los transportes se detienen de la misma forma, y el log muestra `dovela: shutting down after a failure`.
+
+Después, `Run` llama a las funciones `OnStop`, como cerrar la base de datos o vaciar las trazas. Las llama en orden inverso al de registro, así nunca cierran algo que una solicitud todavía usa. Sus errores se registran como advertencias. El proceso termina con estado 1 cuando el servidor se detuvo con un error, y con estado 0 en caso contrario. Las claves de API revocadas se siguen actualizando hasta que el servidor se detiene, así que también se comprueban las solicitudes hechas durante el apagado.
+
+El orquestador debe esperar más de lo que tarda el apagado. En Kubernetes, define `terminationGracePeriodSeconds` (30 por defecto) con un valor mayor que `HTTP_SHUTDOWN_TIMEOUT` más unos segundos. Un balanceador de carga puede seguir enviando conexiones nuevas durante un momento después de la señal. Una breve espera en `preStop` le da tiempo para quitar el pod primero.

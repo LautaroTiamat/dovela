@@ -1,0 +1,101 @@
+// Package domain holds the business entities, their rules and their errors.
+// It imports no other layer.
+package domain
+
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/LautaroTiamat/dovela/fault"
+	"github.com/LautaroTiamat/dovela/page"
+)
+
+// Errors of tasks. Their codes are the contract with API clients: Dovela
+// documents them on every endpoint that can return them.
+var (
+	// ErrTaskNotFound is returned when no task has the ID.
+	ErrTaskNotFound = fault.NotFound("task_not_found", "The task does not exist.")
+	// ErrInvalidTask is returned when the data breaks a rule of tasks.
+	ErrInvalidTask = fault.Invalid("invalid_task", "The task data is not valid.")
+	// ErrTaskChanged is returned when the task changed since the client read it.
+	ErrTaskChanged = fault.PreconditionFailed("task_changed", "The task changed since you read it. Read it again and retry.")
+)
+
+// MaxTitle is the longest title, in UTF-16 code units: the column is
+// NVARCHAR(200), and SQL Server counts those. A character outside the Basic
+// Multilingual Plane, such as an emoji, takes two.
+const MaxTitle = 200
+
+// Version identifies the state of a task: every write changes it. The API
+// publishes it as the ETag of the task.
+type Version uint64
+
+// Task is a piece of work to do.
+type Task struct {
+	ID        int64
+	Title     string
+	Done      bool
+	Version   Version
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TaskData is what a client sets on a task.
+type TaskData struct {
+	Title string
+	Done  bool
+}
+
+// Apply checks data and sets it on the task. The title is trimmed and must
+// not be empty.
+func (t *Task) Apply(d TaskData) error {
+	title := strings.TrimSpace(d.Title)
+	switch {
+	case title == "":
+		return ErrInvalidTask.WithField("title", "The title is required.")
+	case sqlLength(title) > MaxTitle:
+		return ErrInvalidTask.WithField("title", "The title is too long.")
+	}
+	t.Title, t.Done = title, d.Done
+	return nil
+}
+
+// sqlLength is the length of s in an NVARCHAR column: UTF-16 code units. The
+// API's max=200 counts characters, so it lets 200 emoji through, which take
+// 400 units; the domain stops them before the database does.
+func sqlLength(s string) int {
+	n := 0
+	for _, r := range s {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
+}
+
+// Expected is the condition of a conditional write (If-Match): the versions
+// the client accepts. nil sets no condition; empty but not nil accepts none.
+type Expected []Version
+
+// Admits reports whether the condition accepts version v.
+func (e Expected) Admits(v Version) bool {
+	return e == nil || slices.Contains(e, v)
+}
+
+// Page sizes. A maximum keeps a client from asking for every task at once.
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 100
+)
+
+// Filter selects the tasks of a list.
+type Filter struct {
+	Done *bool // nil: every task
+	Page page.Request
+}
+
+// Normalize applies the page defaults and limits.
+func (f Filter) Normalize() Filter {
+	f.Page = f.Page.Normalize(DefaultPageSize, MaxPageSize)
+	return f
+}

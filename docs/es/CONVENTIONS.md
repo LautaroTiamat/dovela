@@ -1,0 +1,490 @@
+# Convenciones
+
+[English](../CONVENTIONS.md) · **Español**
+
+Dovela reconoce un conjunto pequeño de patrones de código. Cuando tu código los sigue, el framework genera a partir de él rutas, cableado, documentación y trazas. Cuando tu código no cumple alguno, el build falla. El diagnóstico nombra la regla (`DOVxxx`), indica la posición y ofrece una pista. [RULES.md](RULES.md) enumera todas las reglas. El [README](../../README.es.md#comandos) enumera los comandos de la herramienta `dovela`.
+
+## dovela.json
+
+El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
+
+```json
+{
+  "version": 1,
+  "app": { "name": "Bookstore", "version": "1.0.0", "description": "Books with stock and sales." },
+  "output": "internal/dovelagen",
+  "layers": {
+    "domain":      ["internal/domain"],
+    "ports":       ["internal/ports"],
+    "application": ["internal/app"],
+    "inbound":     ["internal/adapters/rest"],
+    "outbound":    ["internal/adapters/store"]
+  },
+  "security": { "default": "apikey", "apiKeyHeader": "X-API-Key" },
+  "rules": { "allowUndocumented": false },
+  "simulation": { "disabled": false },
+  "database": { "outages": true, "conflicts": true },
+  "resilience": { "breakers": true, "overload": true }
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `version` | Versión del formato de este archivo. Es obligatorio. El valor actual es `1`. |
+| `app` | Nombre, versión y descripción de la aplicación. Se muestran en la documentación y en OpenAPI. `app.name` es obligatorio. |
+| `output` | Directorio del paquete generado. El valor por defecto es `internal/dovelagen`. |
+| `layers` | Patrones de paquetes de cada capa, relativos a la raíz del módulo. Un patrón de la forma `dir/...` incluye los subpaquetes. Cada capa necesita al menos un patrón. Cada patrón debe coincidir con algún paquete (DOV003). Cada paquete pertenece a una sola capa (DOV004). |
+| `security.default` | Seguridad de los endpoints que no tienen la directiva `//dovela:security`. Los valores son `apikey` (el valor por defecto), `bearer`, `apikey bearer` (cualquiera de los dos) y `none`. Consulta [AUTHENTICATION.md](AUTHENTICATION.md). |
+| `security.apiKeyHeader` | Cabecera que lleva las claves de API. El valor por defecto es `X-API-Key`. |
+| `rules.allowUndocumented` | Informa como advertencias, en lugar de errores, los comentarios de documentación que faltan en endpoints, puertos y métodos de puertos (DOV108). |
+| `simulation.disabled` | Desactiva las simulaciones. También desactiva la comprobación de la unidad de trabajo que mantiene seguras las simulaciones (DOV500). |
+| `database.outages` | Documenta `503 database_unavailable` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `Open` o `Setup` de `gormdovela` o `sqldovela`, porque estas funciones devuelven esa respuesta (consulta [CONFIGURATION.md](CONFIGURATION.md)). Desactivado por defecto. |
+| `database.conflicts` | Documenta `503 transaction_conflict` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `gormdovela` o `sqldovela` y un paquete de dialecto. Estos paquetes devuelven esa respuesta cuando el servidor de base de datos aborta una transacción por un conflicto con otra transacción (consulta [DATABASES.md](DATABASES.md#conflictos)). Desactivado por defecto. |
+| `resilience.breakers` | Genera un circuit breaker alrededor de cada llamada a un puerto de salida. También documenta `503 dependency_unavailable` en los endpoints que llaman a un puerto de salida. Consulta [RESILIENCE.md](RESILIENCE.md). Desactivado por defecto. Cuando está desactivado, el código generado no cambia. |
+| `resilience.overload` | Documenta `503 overloaded` en cada endpoint. Úsalo en los servicios que configuran `HTTP_MAX_IN_FLIGHT` o que se ejecutan con un límite de memoria, porque la guarda de memoria también devuelve esta respuesta. Solo cambia la documentación. Desactivado por defecto. |
+
+Los campos desconocidos se rechazan. Así se evita que una errata desactive una configuración sin aviso. El archivo se comprueba antes que nada, y sus problemas se informan como DOV001. El archivo debe cumplir estas reglas:
+
+- `version` no puede ser más nueva que la versión de Dovela que lee el archivo.
+- `app.name` contiene solo letras, dígitos, espacios, `.`, `_` y `-`. Empieza con una letra o un dígito y tiene como máximo 64 caracteres.
+- `output` y los patrones de las capas son rutas limpias dentro del módulo. Son relativas a la raíz del módulo y usan barras normales (`/`).
+- El último directorio de `output` da el nombre al paquete generado. Se pasa a minúsculas y se quitan los caracteres que un nombre de paquete no admite. Por ejemplo, `internal/dovela-gen` da `dovelagen`. El resultado no debe ser una palabra reservada de Go.
+- `security.apiKeyHeader` tiene de 1 a 64 caracteres. Solo se admiten letras, dígitos y `-`.
+
+`go tool dovela init` escribe un `dovela.json` inicial. La aplicación toma el nombre del último elemento de la ruta del módulo, sin el sufijo `/vN`, o el de la opción `-name`. Las capas son `internal/domain/...`, `internal/ports/...`, `internal/app/...`, `internal/adapters/http/...` e `internal/adapters/db/...`. Ajusta los patrones a tus paquetes.
+
+## Capas e importaciones
+
+Las dependencias apuntan hacia adentro. La tabla muestra qué capas puede importar cada capa.
+
+| Capa | Puede importar |
+|---|---|
+| dominio | ninguna otra capa |
+| puertos | dominio |
+| aplicación | puertos, dominio |
+| adaptadores de entrada | puertos, dominio |
+| adaptadores de salida | puertos, dominio |
+
+Un paquete siempre puede importar otros paquetes de su propia capa. Ninguna capa puede importar el paquete generado. Solo la raíz de composición (`main`) lo importa. Los paquetes que están fuera de las capas, como `cmd/` y las utilidades compartidas, no se comprueban. Sin embargo, una capa que llega a una capa prohibida a través de uno de esos paquetes sigue siendo un error. Todas estas infracciones se informan como DOV010.
+
+## Errores
+
+Declara cada error que un cliente puede ver como una variable de nivel de paquete. El lugar habitual es la capa de dominio.
+
+```go
+var (
+	// ErrBookNotFound se devuelve cuando ningún libro tiene el ID pedido.
+	ErrBookNotFound = fault.NotFound("book_not_found", "The book does not exist.")
+	// ErrOutOfStock se devuelve cuando una venta pide más ejemplares de los disponibles.
+	ErrOutOfStock = fault.Conflict("out_of_stock", "There are not enough copies in stock.")
+)
+```
+
+El código y el mensaje deben ser cadenas constantes (DOV400). Los códigos deben ser únicos (DOV401). Un código usa snake_case. Empieza con una letra minúscula, contiene solo letras minúsculas, dígitos y `_`, y tiene como máximo 64 caracteres. Los códigos forman parte del contrato de tu API. No reutilices los códigos que devuelve el propio framework, como `invalid_input`. Reutilizar uno de ellos produce una advertencia DOV401. El constructor determina el estado HTTP.
+
+| Constructor | Estado |
+|---|---|
+| `fault.Invalid` | 400 |
+| `fault.Unauthenticated` | 401 |
+| `fault.Forbidden` | 403 |
+| `fault.NotFound` | 404 |
+| `fault.Conflict` | 409 |
+| `fault.PreconditionFailed` | 412 |
+| `fault.TooLarge` | 413 |
+| `fault.Unprocessable` | 422 |
+| `fault.PreconditionRequired` | 428 |
+| `fault.RateLimited` | 429 |
+| `fault.Unavailable` | 503 |
+| `fault.Internal` | 500 |
+
+`fault.New(kind, code, message)` hace lo mismo con una constante `fault.Kind`, como `fault.KindNotFound`.
+
+Devuelve la variable tal cual, o una copia con más contexto. Estos métodos crean esa copia:
+
+- `ErrBookNotFound.WithDetail("book 42")` agrega un detalle que el cliente ve después del mensaje.
+- `.WithField("isbn", "is taken")` agrega un error para un campo. `.WithFieldErrors(...)` agrega varios.
+- `.Wrap(err)` agrega una causa. La causa nunca se envía al cliente. Queda en la cadena de errores y se registra en el log cuando la respuesta es un 5xx.
+- `.WithRetryAfter(5 * time.Second)` envía una cabecera `Retry-After`, redondeada hacia arriba a segundos enteros. Está pensada para `fault.Unavailable` y `fault.RateLimited`. Una duración de cero o menos quita la cabecera.
+
+También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
+
+El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, igual llega al cliente. Sin embargo, ningún endpoint lo documenta, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud.
+
+## Puertos
+
+Los puertos son interfaces exportadas de la capa de puertos.
+
+```go
+// Catalog administra los libros a la venta.
+type Catalog interface {
+	// AddBook agrega un libro al catálogo.
+	AddBook(ctx context.Context, cmd CreateBook) (*domain.Book, error)
+}
+
+// BookRepository guarda libros.
+type BookRepository interface {
+	// Save inserta un libro nuevo y le asigna su ID.
+	Save(ctx context.Context, b *domain.Book) error
+}
+```
+
+- Un puerto implementado por un tipo de la capa de aplicación es un puerto **de entrada**. Representa un caso de uso.
+- Un puerto implementado por un adaptador de salida es un puerto **de salida**. Un puerto que devuelve un constructor de salida también es de salida. Esto vale tanto si el tipo devuelto pertenece a la capa de salida como si pertenece a otro paquete.
+- Cada puerto necesita una implementación (DOV200). Un puerto de entrada puede tener como máximo una implementación en la capa de aplicación (DOV201). Cuando varios adaptadores de salida implementan el mismo puerto, marca con `//dovela:primary` el constructor que se debe usar (DOV301). Un puerto no puede ser genérico, y todos sus métodos deben ser exportados (DOV202).
+- Los puertos y sus métodos necesitan comentarios de documentación (DOV108). Esos comentarios se convierten en la documentación.
+
+Cada puerto que recibe un constructor se envuelve en un decorador de trazas generado. Cada método cuyo primer parámetro es un `context.Context` abre un span llamado `<Puerto>.<Método>`. El span registra la capa y la implementación. La capa es aplicación para los puertos de entrada y salida para los puertos de salida. Los demás métodos pasan sin span. Como resultado, las simulaciones muestran cada llamada con su capa, implementación, duración y error, y tu aplicación no necesita código de trazas.
+
+## Unidad de trabajo
+
+Un método de puerto que recibe una `func(context.Context) error` es una unidad de trabajo.
+
+```go
+// UnitOfWork ejecuta una función de forma atómica.
+type UnitOfWork interface {
+	// WithinTx ejecuta fn en una transacción.
+	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
+}
+```
+
+Los casos de uso que la llaman se marcan como *transaccionales*. El diagrama de flujo dibuja el marco de la transacción alrededor de ellos. Con GORM, el adaptador de salida incrusta `gormdovela.TxManager`.
+
+```go
+// UnitOfWork implementa ports.UnitOfWork con transacciones de la base de datos.
+type UnitOfWork struct{ *gormdovela.TxManager }
+
+// NewUnitOfWork crea la unidad de trabajo.
+func NewUnitOfWork(db *gorm.DB) *UnitOfWork { return &UnitOfWork{gormdovela.NewTxManager(db)} }
+```
+
+**Los adaptadores de salida deben acceder a la base de datos a través del contexto de la solicitud**, con `gormdovela.Conn(ctx, r.db)`. Así, cada consulta se une a la transacción en curso. Esto incluye la transacción de una simulación, que siempre se revierte. Si un adaptador usa `r.db` directamente, el build falla con DOV500, porque una simulación escribiría datos reales.
+
+La misma regla se aplica a `database/sql`, con `sqldovela.Conn(ctx, r.db)`. Usa `sqldovela.WithinTx` o `sqldovela.TxManager` para implementar la unidad de trabajo. Consulta [Bases de datos](DATABASES.md).
+
+### Funciones auxiliares de repositorio
+
+`gormdovela` convierte los resultados habituales de GORM en errores del dominio. Esto mantiene breves los repositorios.
+
+```go
+// Get carga un libro, o devuelve domain.ErrBookNotFound.
+func (r *BookStore) Get(ctx context.Context, id int64) (domain.Book, error) {
+	row, err := gormdovela.Get[bookRow](gormdovela.Conn(ctx, r.db).Where("id = ?", id), domain.ErrBookNotFound)
+	return row.toDomain(), err
+}
+
+// Update guarda un libro que sigue en la versión from.
+func (r *BookStore) Update(ctx context.Context, b domain.Book, from int64) error {
+	res := gormdovela.Conn(ctx, r.db).Model(&bookRow{}).
+		Where("id = ? AND version = ?", b.ID, from).
+		Updates(map[string]any{"title": b.Title, "version": gorm.Expr("version + 1")})
+	return gormdovela.Applied(res, domain.ErrBookChanged, domain.ErrDuplicateISBN)
+}
+```
+
+- `Get[M](q, notFound)` ejecuta `Take` y devuelve `notFound` cuando no existe ninguna fila. Cuenta como una lectura de la tabla de `M`.
+- `Applied(res, notFound, duplicate)` devuelve `notFound` cuando una escritura no modificó ninguna fila. Devuelve `duplicate` ante una clave duplicada, que GORM informa como `gorm.ErrDuplicatedKey`. Esto requiere la opción `TranslateError`, que `gormdovela.Open` activa. En cualquier otro caso, devuelve el error de la sentencia. Pasa `nil` para un resultado que no esperas.
+- Ambas funciones reciben los errores del dominio como argumentos. Por eso, el analizador sigue viendo esos errores y los documenta en cada endpoint que llega al repositorio.
+
+## Constructores y cableado
+
+Cada handler, caso de uso y adaptador que participa en una solicitud necesita un constructor exportado llamado `NewXxx`. El constructor debe estar en la capa de aplicación, de entrada o de salida. Un constructor devuelve `T`, `*T` o un puerto, seguido opcionalmente de un `error`. No puede ser variádico. Cuando los métodos del handler tienen un receptor puntero, el constructor debe devolver el puntero (DOV300, DOV303). Las funciones genéricas no se consideran constructores. Los parámetros de los constructores se resuelven de la siguiente manera:
+
+- Un parámetro de tipo **puerto** recibe la implementación del puerto, envuelta en el decorador de trazas.
+- Un parámetro cuyo tipo devuelve otro constructor recibe el resultado de ese constructor.
+- Cualquier otro parámetro, como `*gorm.DB` o una struct de configuración, se convierte en un campo de la struct generada `Deps`. El comentario del campo indica qué constructor lo necesita. Los campos que pueden ser nil (punteros, interfaces y maps) se comprueban. Un valor nil hace fallar `New` con `<paquete>: Deps.<Campo> is required`.
+
+Cada campo de `Deps` toma el nombre del tipo del parámetro. Por ejemplo, `*gorm.DB` da `DB`, y `Config` da `Config`. Cuando dos tipos tienen el mismo nombre, se antepone el nombre del paquete (`GormDB`). Si ese nombre sigue ocupado, se agrega un número al final. Un parámetro de un tipo sin nombre, como `string` o `[]string`, recibe un campo con el nombre del parámetro. Los parámetros del mismo tipo con nombre comparten un campo y reciben el mismo valor. Para los tipos cuyo tipo subyacente es básico, como `time.Duration`, eso suele ser un error, y DOV305 lo advierte.
+
+Si varios constructores pueden satisfacer una dependencia, marca con `//dovela:primary` el que se debe usar (DOV301). Los ciclos de dependencias se informan como DOV302. Los parámetros de tipo `context.Context`, `error`, func o chan se rechazan (DOV304), porque los constructores se ejecutan una sola vez, al arrancar. Si un constructor devuelve un error, `New` devuelve ese error. El error va precedido por el paquete generado y el constructor, como en `dovelagen: store.NewBookStore: …`.
+
+## Handlers
+
+Un handler es un método de un tipo de la capa de entrada. Tiene un comentario de documentación y una ruta.
+
+```go
+// GetBook devuelve un libro.
+//
+//dovela:route GET /api/v1/books/{id}
+//dovela:security none
+func (h *BookHandler) GetBook(ctx context.Context, in GetBookInput) (Book, error)
+```
+
+Estas son las firmas permitidas (DOV101):
+
+```go
+func (h *H) M(ctx context.Context) error
+func (h *H) M(ctx context.Context) (Out, error)
+func (h *H) M(ctx context.Context, in In) error
+func (h *H) M(ctx context.Context, in In) (Out, error)
+func (h *H) M(ctx context.Context, in In) (dovela.Response[Out], error)
+func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)      // un stream de eventos, consulta REALTIME.md
+func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error) // un WebSocket, consulta REALTIME.md
+```
+
+La entrada es un tipo struct con nombre, pasado por valor. El tipo del handler, el tipo de la entrada y el tipo de los mensajes de un WebSocket deben ser exportados. Esto permite que el paquete generado haga referencia a ellos.
+
+- El **método** es `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` u `OPTIONS`. No importa si está en mayúsculas o en minúsculas.
+- La **ruta** usa los patrones de `net/http`. Estos incluyen `{id}`, `{path...}` (solo como último segmento) y `{$}` (solo al final). Un comodín debe ocupar un segmento entero, y su nombre debe ser un identificador de Go. No se admiten espacios, `?` ni `#`.
+- La **primera oración** del comentario de documentación se convierte en el resumen, sin el nombre del método al principio. Por ejemplo, `GetBook devuelve un libro.` da `Devuelve un libro.` El resto del comentario se convierte en la descripción. Las líneas en blanco separan párrafos.
+- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. La excepción es `Vary`. Sus valores se agregan a los propios del framework, así que se mantienen los valores que este necesita. Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
+- **IDs y etiquetas.** El ID del endpoint tiene la forma `<recurso>.<acción>`. El recurso sale del nombre del tipo sin `Handler`, en plural y en snake case. La acción sale del nombre del método sin el recurso. Por ejemplo, `BookHandler.CreateBook` se convierte en `books.create`, y `BookHandler.ListBooks` se convierte en `books.list`. El ID es estable y aparece en OpenAPI, en las trazas y en los logs. Para cambiarlo, usa `//dovela:id books.add`. La etiqueta es el grupo del endpoint en la documentación. Por defecto, es el recurso en plural (`Books`). Para cambiarla, usa `//dovela:tag Name`.
+- Un método exportado de un tipo handler cuyo primer parámetro es un `context.Context` debe tener una ruta. Si no la tiene, se informa el error DOV102. Si el método no es un endpoint, márcalo con `//dovela:ignore`.
+
+### Directivas
+
+Una directiva es una línea de comentario que empieza con `//dovela:`, sin espacio después de `//`. Las directivas de un handler o de un constructor van en su comentario de documentación.
+
+| Directiva | Efecto |
+|---|---|
+| `//dovela:route METHOD /path` | Declara el endpoint. |
+| `//dovela:security apikey\|bearer\|apikey bearer\|none` | Reemplaza `security.default`. `apikey bearer` acepta tanto una clave de API como un token bearer. |
+| `//dovela:scope orders:write` | Enumera los alcances (scopes) que necesita la solicitud. Un token bearer, o una clave de API con nombre que tenga alcances, debe conceder todos ellos. Si no, la respuesta es `403 insufficient_scope`. Repite la directiva, o enumera varios alcances separados por espacios. Un alcance es ASCII imprimible sin espacios, comillas ni barras invertidas, de hasta 128 caracteres. Requiere seguridad `apikey`, `bearer` o `apikey bearer`. |
+| `//dovela:status 202` | Fija el estado de éxito por defecto (2xx). |
+| `//dovela:response 304 Description` | Declara otro estado que devuelve el handler. Es un estado 2xx o 3xx, distinto del estado por defecto. Los estados 2xx distintos de 204 y 205 llevan la salida. Los estados 204, 205 y 304 nunca tienen cuerpo. Los demás estados 3xx solo tienen cuerpo cuando el handler lo fija. Repite la directiva para cada estado. Requiere un handler que devuelva `dovela.Response[T]`. |
+| `//dovela:header ETag Description` | Declara una cabecera de las respuestas de éxito. Repite la directiva para cada cabecera. Requiere un handler que devuelva `dovela.Response[T]`. |
+| `//dovela:id resource.action` | Reemplaza el ID del endpoint. El ID tiene al menos dos palabras separadas por puntos. Cada palabra empieza con una letra minúscula y contiene solo letras minúsculas, dígitos y `_`. |
+| `//dovela:tag Name` | Reemplaza el grupo de la documentación. El nombre empieza con una letra, seguida de hasta 40 letras, dígitos, espacios, `_` o `-`. |
+| `//dovela:deprecated` | Marca el endpoint como obsoleto en la documentación y en OpenAPI. |
+| `//dovela:nosimulate` | Impide cualquier simulación de este endpoint. Úsala cuando el endpoint tiene efectos fuera de la base de datos, como correos, pagos o webhooks. |
+| `//dovela:ignore` | Indica que el método no es un endpoint. |
+| `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
+| `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
+| `//dovela:shared` | Se usa en un handler. Declara que cualquier llamador autenticado puede acceder a cualquier recurso que el handler direcciona. Silencia DOV700. |
+| `//dovela:trustedsql reason` | Se usa en una sentencia o una función. Declara que el texto SQL se construye solo con partes de confianza, como una columna de una lista permitida. Silencia DOV701. |
+| `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. |
+| `//dovela:logsafe reason` | Se usa en una sentencia o una función. Declara que el valor registrado en el log no es un secreto. Silencia DOV703. |
+
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias.
+
+### Entrada
+
+La entrada es una struct. Cada campo exportado tiene exactamente una etiqueta de enlace (DOV106).
+
+```go
+// ListBooksInput es la entrada de ListBooks.
+type ListBooksInput struct {
+	// Page es el número de página, empezando en 1.
+	Page int `query:"page" default:"1" validate:"min=1"`
+	// Size es el tamaño de la página.
+	Size int `query:"size" default:"20" validate:"min=1,max=100"`
+	// Author filtra por el nombre exacto del autor.
+	Author string `query:"author" validate:"max=120"`
+	// RequestedBy es el llamador, para auditoría.
+	RequestedBy string `header:"X-Caller"`
+}
+
+// SellBookInput es la entrada de SellBook.
+type SellBookInput struct {
+	ID   int64       `path:"id" validate:"min=1"`
+	Body SaleRequest `body:""`
+}
+```
+
+| Etiqueta | Origen | Tipos |
+|---|---|---|
+| `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time` |
+| `query:"name"` | parámetro de consulta | los mismos tipos, más punteros (valores opcionales) y slices (`?tag=a&tag=b`) |
+| `header:"Name"` | cabecera de la solicitud | los mismos tipos que query, salvo slices |
+| `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON |
+
+Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran.
+
+También hay otras etiquetas:
+
+- `default:"v"` fija un valor para un parámetro de query o una cabecera que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
+- `example:"v"` aporta un ejemplo para la documentación y la consola de prueba.
+- `doc:"…"` fija la documentación del campo. Un comentario en el campo también sirve.
+- `validate:"…"` agrega reglas de validación. Consulta [VALIDATION.md](VALIDATION.md).
+
+Cada `{param}` de la ruta necesita exactamente un campo `path`, y cada campo `path` necesita un `{param}` en la ruta (DOV105). Los parámetros de path siempre son obligatorios. Los endpoints `GET`, `HEAD` y `DELETE` no pueden tener cuerpo (DOV109).
+
+El cuerpo JSON debe enviarse con el tipo de contenido `application/json` u otro tipo `+json`. Cualquier otro tipo, o la falta de `Content-Type`, recibe `400 unsupported_media_type`. Un cuerpo vacío recibe `400 body_required`. Lo mismo ocurre con `null` cuando el cuerpo es un puntero. Un cuerpo que supera el límite de tamaño recibe `413 body_too_large`. Un cuerpo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Los campos desconocidos, los nombres duplicados, el UTF-8 inválido, los datos sobrantes y el JSON mal formado se rechazan con `400 invalid_json`. La respuesta nombra el campo cuando lo hay. Los nombres que solo difieren en mayúsculas y minúsculas, como `{"role":"user","Role":"admin"}`, cuentan como duplicados. El motivo es que `encoding/json` asocia los campos sin distinguir mayúsculas de minúsculas. La opción `dovela.WithJSONCaseSensitiveNames()` permite esos nombres. Los parámetros que no se pueden interpretar y todos los problemas de validación se informan juntos, en una única respuesta `400 invalid_input`.
+
+### Salida
+
+La salida puede ser cualquier tipo que se pueda codificar como JSON (DOV111). No se admiten los siguientes tipos: canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no sean cadenas, enteros o tipos que se codifican como texto. Los comentarios de los campos y las etiquetas `example` se convierten en el esquema de la respuesta en la documentación y en OpenAPI.
+
+### Respuestas documentadas
+
+Cada endpoint documenta su respuesta de éxito y los errores de tu código. También documenta los errores que el propio framework devuelve para ese endpoint.
+
+| Código | Estado | Cuándo |
+|---|---|---|
+| `invalid_input` | 400 | El endpoint tiene parámetros o un cuerpo, o es un WebSocket que recibe mensajes. |
+| `invalid_json`, `body_required` | 400 | El endpoint tiene un cuerpo, o es un WebSocket que recibe mensajes. |
+| `unsupported_media_type`, `body_timeout` | 400 | El endpoint tiene un cuerpo. |
+| `body_too_large` | 413 | El endpoint tiene un cuerpo. |
+| `invalid_api_key` | 401 | El endpoint acepta claves de API. |
+| `invalid_token` / `auth_unavailable` | 401 / 503 | El endpoint acepta tokens bearer. |
+| `insufficient_scope` | 403 | El endpoint exige alcances. |
+| `invalid_cursor` | 400 | El endpoint lee un cursor de paginación (consulta [Paginación por cursor](#paginación-por-cursor)). |
+| `rate_limited`, `internal_error`, `timeout` | 429, 500, 503 | Siempre. |
+| `database_unavailable`, `transaction_conflict` | 503 | Con `database.outages` y `database.conflicts`, en los endpoints que llegan a la base de datos. |
+| `dependency_unavailable` | 503 | Con `resilience.breakers`, en los endpoints que llaman a un puerto de salida. |
+| `overloaded` | 503 | Con `resilience.overload`, y en cada stream de eventos y WebSocket. |
+| `too_many_streams` | 429 | Streams de eventos y WebSockets. |
+| `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
+
+### Solicitudes condicionales (ETag)
+
+El paquete `etag` implementa la concurrencia optimista para recursos que tienen una versión numérica, como una versión de fila o un contador.
+
+```go
+// GetBook devuelve un libro. La cabecera ETag lleva su versión.
+//
+//dovela:route GET /api/v1/books/{id}
+//dovela:header ETag Version of the book: send it back in If-Match to change it.
+func (h *BookHandler) GetBook(ctx context.Context, in GetBookInput) (dovela.Response[Book], error) {
+	b, err := h.catalog.Book(ctx, in.ID)
+	if err != nil {
+		return dovela.Response[Book]{}, err
+	}
+	return dovela.Response[Book]{Header: http.Header{"Etag": {etag.Version(b.Version)}}, Body: toBook(b)}, nil
+}
+
+// UpdateBookInput es la entrada de UpdateBook.
+type UpdateBookInput struct {
+	ID      int64       `path:"id" validate:"min=1"`
+	Body    BookRequest `body:""`
+	IfMatch string      `header:"If-Match" validate:"max=1000"` // el ETag que leyó el cliente
+}
+
+versions, conditional := etag.Versions[domain.Version](in.IfMatch)
+```
+
+- **Etiquetas.** `etag.Version(v)` escribe una etiqueta fuerte de 16 dígitos hexadecimales entre comillas, como `"00000000000007d1"`. Acepta cualquier tipo cuyo tipo subyacente sea `uint64`.
+- **Lecturas.** El framework atiende las solicitudes condicionales de un endpoint `GET` que documenta `//dovela:header ETag`. Cuando `If-None-Match` nombra el ETag que devuelve el handler, el cliente recibe `304 Not Modified` sin cuerpo. La respuesta `304` se documenta de forma automática. Los endpoints que no documentan un ETag no cambian.
+- **Escrituras.** `etag.Versions` lee la cabecera `If-Match`. Un valor vacío o `*` no fija ninguna condición. Una lista de etiquetas nombra las versiones que acepta el cliente. Las etiquetas débiles o mal formadas nunca coinciden. Cuando ninguna etiqueta es válida, la lista queda vacía y la escritura se debe rechazar. El adaptador de salida aplica el cambio solo si la fila sigue teniendo una de esas versiones. Lo comprueba en la misma sentencia (`WHERE version = ?`). Si no, devuelve un error `fault.PreconditionFailed` (412). Para que la condición sea obligatoria, devuelve un error `fault.PreconditionRequired` (428) cuando `conditional` es false.
+
+### Paginación
+
+El paquete `page` describe la paginación. Solo depende de `fault`, así que el dominio y los casos de uso pueden usarlo. Admite dos tipos de paginación.
+
+| | Por desplazamiento: `page.Request`, `page.Result[T]` | Por cursor: `page.After`, `page.Window[T]` |
+|---|---|---|
+| El cliente pide | un número de página y un tamaño | los elementos que siguen a un cursor, y un tamaño |
+| La respuesta tiene | los elementos, el total y el número de páginas | los elementos y el cursor de la página siguiente (`Next`, vacío en la última página) |
+| Una página profunda cuesta | más cuanto más profunda es, porque la base de datos salta cada fila anterior (`FindPageByKeys` reduce este costo en algunas bases de datos) | lo mismo que la primera página, con un índice sobre las claves de orden |
+| Las filas agregadas o quitadas mientras tanto | desplazan las páginas, así que un elemento puede aparecer dos veces o faltar | no desplazan las páginas |
+| Úsala para | listas cortas con números de página | listas largas, feeds, exportaciones y scroll infinito |
+
+Cada ejemplo usa un tipo. [bookstore](../../examples/bookstore) pagina por número con `gormdovela.FindPage`. [bookstore-sql](../../examples/bookstore-sql) pagina por cursor, con `page.EncodeCursor` y `page.DecodeCursor` en SQL directo.
+
+#### Paginación por desplazamiento
+
+`page.Request` tiene un `Number`, que empieza en 1, y un `Size`. `Normalize(defaultSize, maxSize)` ajusta esos valores. Convierte un número menor que 1 en 1, un tamaño menor que 1 en `defaultSize` y un tamaño mayor que `maxSize` en `maxSize`. `Offset()` devuelve la cantidad de filas anteriores a la página. `page.Result[T]` tiene los `Items`, la `Page` pedida y el `Total`. `Pages()` devuelve el número de páginas. Con GORM, `gormdovela.FindPage` cuenta las filas que coinciden y carga una página.
+
+```go
+q := filter(gormdovela.Conn(ctx, r.db), f) // Model y Where
+total, err := gormdovela.FindPage(q, f.Page, &rows, func(q *gorm.DB) *gorm.DB {
+	return q.Joins("Author").Order("title").Order("id") // una columna única al final: un orden estable
+})
+```
+
+La consulta que se pasa a `FindPage` debe empezar en `gormdovela.Conn`, como cualquier otra consulta (DOV500). Sus tablas aparecen en la documentación como leídas. El JSON de una página es el DTO propio de la aplicación, así que los nombres de sus campos son los de tu API.
+
+#### Paginación por cursor
+
+El cliente envía el cursor que recibió con la página anterior. Para la primera página, no envía ningún cursor. `page.After` tiene el `Cursor` y el `Size`. Su método `Normalize(defaultSize, maxSize)` limita el tamaño de la misma forma que el de `page.Request`.
+
+```go
+type ListBooksInput struct {
+	// After es el cursor de la página anterior: su campo next.
+	After string `query:"after" validate:"max=1024"`
+	// Size es la cantidad de libros por página.
+	Size int `query:"size" default:"20" validate:"min=1,max=100"`
+}
+
+a := page.After{Cursor: in.After, Size: in.Size}.Normalize(20, 100)
+```
+
+Con GORM, `gormdovela.FindAfter` ordena por las claves, carga la página y devuelve el cursor de la página siguiente.
+
+```go
+q := filter(gormdovela.Conn(ctx, r.db), f) // Model y Where
+next, err := gormdovela.FindAfter(q, f.After, &rows, []gormdovela.Key{
+	{Column: "price", Desc: true},
+	{Column: "id"}, // una columna única al final
+})
+return page.Window[Book]{Items: toBooks(rows), Next: next}, err
+```
+
+Las claves deben identificar una sola fila. La última clave debe ser única, normalmente la clave primaria, y ninguna clave puede admitir nulos. FindAfter fija el orden y el límite por sí mismo, así que sus scopes solo pueden agregar joins y preloads. Un índice sobre las claves, en el mismo orden, hace que cada página sea tan rápida como la primera.
+
+Un endpoint puede ofrecer los dos tipos. `gormdovela.CursorAfter` devuelve el cursor que sigue a una fila de una página numerada. Así, un cliente que empieza con números de página puede continuar con cursores. La página numerada debe estar ordenada por las mismas claves.
+
+```go
+total, err := gormdovela.FindPage(q, p, &rows, sortedByKeys)
+if err == nil && len(rows) > 0 && int64(p.Offset()+len(rows)) < total {
+	next, err = gormdovela.CursorAfter(q, rows[len(rows)-1], keys)
+}
+```
+
+Las páginas numeradas profundas son lentas con `FindPage`. Con `OFFSET`, la base de datos lee completas todas las filas anteriores a la página. `gormdovela.FindPageByKeys` carga la misma página, ordenada por claves, y lee solo claves de índice para las filas que salta. Además del conteo, ejecuta dos consultas. La primera consulta lee solo las columnas clave de la fila anterior a la página. Un índice sobre las claves que cubra las condiciones de `q` puede responder esta consulta sin leer la tabla. La segunda consulta carga la página que sigue a esa fila, de la misma forma que `FindAfter`. La función también devuelve el total y el cursor de la página siguiente.
+
+```go
+q := filter(gormdovela.Conn(ctx, r.db), f) // Model y Where
+total, next, err := gormdovela.FindPageByKeys(q, f.Page, &rows, keys, withAuthor)
+```
+
+Las claves siguen las reglas de `FindAfter`. Los scopes solo pueden agregar joins y preloads. Las condiciones de `q` no deben depender de los scopes, porque el conteo y la consulta de claves se ejecutan solo sobre `q`. Cuando una página tiene menos filas después que antes, la función la lee desde el final, en orden inverso. Como resultado, la página del medio es la más costosa, y la última cuesta más o menos lo mismo que la primera. La función igual salta filas, así que el ahorro depende de la base de datos. Estas mediciones usan 150.000 filas y saltan 100.000 de ellas para llegar a una página:
+
+- MySQL 8.0: 127 ms con `FindPage` y 9 ms con `FindPageByKeys`.
+- PostgreSQL 16: 3 ms y 2 ms.
+- SQL Server: de 36 a 85 ms con cualquiera de las dos funciones, porque SQL Server ya salta filas sobre un índice que cubre el orden.
+
+Como la función lee desde el final, ninguna página salta más de la mitad de las filas. Solo un cursor (`FindAfter`) hace que una página profunda cueste lo mismo que la primera. Ofrece páginas numeradas para las primeras páginas, y el cursor para avanzar más.
+
+En SQL escrito a mano (`sqldovela`), `page.EncodeCursor` y `page.DecodeCursor` hacen el mismo trabajo. `EncodeCursor(order, values...)` escribe los valores de las claves de orden de la última fila. `DecodeCursor(cursor, order, &dst...)` los vuelve a leer en punteros de los mismos tipos, en el mismo orden. El argumento `order` nombra el orden. Un cursor creado para un orden distinto se rechaza. Mantén constantes las dos sentencias, para que la documentación muestre sus tablas. Escribe la condición completa, porque SQL Server no tiene comparación de valores de fila. Empieza la condición con la primera clave sola (`price <= $2`). Esto repite parte de la condición que sigue. Sin embargo, permite que la base de datos vaya directo al cursor en lugar de leer el índice desde el principio.
+
+```go
+const (
+	order     = "-price,id" // nombra el orden: se rechaza un cursor de otro orden
+	firstPage = `SELECT id, title, price FROM books ORDER BY price DESC, id LIMIT $1`
+	nextPage  = `SELECT id, title, price FROM books WHERE price <= $2 AND (price < $2 OR (price = $2 AND id > $3)) ORDER BY price DESC, id LIMIT $1`
+)
+
+var rows *sql.Rows
+if a.Cursor == "" {
+	rows, err = q.QueryContext(ctx, firstPage, a.Size+1)
+} else {
+	var price, id int64
+	if err := page.DecodeCursor(a.Cursor, order, &price, &id); err != nil {
+		return page.Window[Book]{}, err // page.ErrInvalidCursor: 400 invalid_cursor
+	}
+	rows, err = q.QueryContext(ctx, nextPage, a.Size+1, price, id)
+}
+// ... lee las filas en books. Una fila más de las que caben en la página indica que sigue otra:
+var next string
+if len(books) > a.Size {
+	books = books[:a.Size]
+	last := books[len(books)-1]
+	next, err = page.EncodeCursor(order, last.Price, last.ID)
+}
+```
+
+**Borrados lógicos en SQL Server.** Un índice filtrado por `deleted_at IS NULL` también debe incluir la columna, como en `CREATE INDEX … ON books (price) INCLUDE (deleted_at) WHERE deleted_at IS NULL`. Sin la columna, SQL Server comprueba la condición en la tabla por cada fila que lee del índice, aunque el filtro ya la garantiza. Saltar 50.000 filas tomó 28 ms sin la columna y 4 ms con ella.
+
+Un cursor que no se puede leer, que tiene más de 8 KiB o que se creó para un orden distinto recibe `400 invalid_cursor`, en inglés o en español. `EncodeCursor` falla con una clave nula y cuando el cursor tendría más de 8 KiB. El analizador documenta `invalid_cursor` en cada endpoint que llama a `FindAfter` o `DecodeCursor`, o que devuelve `page.ErrInvalidCursor`. `FindPageByKeys` nunca lee un cursor, así que no agrega este error. Como en `FindPage` y `FindAfter`, su consulta debe empezar en `gormdovela.Conn` (DOV500), y sus tablas aparecen como leídas.
+
+Un cursor es texto base64 que contiene los valores de las claves de orden del último elemento. Los clientes pueden leerlo y falsificarlo. Un cursor falsificado solo mueve el inicio de la página, dentro de las filas que la consulta ya permite. Sin embargo, cualquiera puede leer los valores de un cursor. Ordena solo por columnas que el cliente tiene permitido ver, y nunca por un valor secreto.
+
+## Paquete generado
+
+`go tool dovela generate` escribe el paquete que nombra `output`. No edites este paquete. Vuelve a generarlo después de cambiar handlers, casos de uso, puertos, adaptadores o `dovela.json`. En CI, ejecuta `go tool dovela check`. Este comando falla cuando el paquete falta, está desactualizado o contiene archivos obsoletos. Si agregas una línea `//go:generate go tool dovela generate` en `main`, `go generate ./...` vuelve a generar el paquete.
+
+| Archivo | Contenido |
+|---|---|
+| `zz_dovela_app.go` | `Deps`, `New(deps Deps, opts ...dovela.Option) (*dovela.Server, error)`, `OpenAPI()` y `Manifest()`. Las dos últimas devuelven copias de los documentos incrustados. El archivo también contiene las comprobaciones de generación (consulta [COMPATIBILITY.md](COMPATIBILITY.md#generaciones-del-código-generado)). |
+| `zz_dovela_routes.go` | Un adaptador por endpoint. Cada adaptador enlaza y valida la entrada, llama al handler y escribe la respuesta. El archivo se escribe cuando la aplicación tiene endpoints. |
+| `zz_dovela_trace.go` | Los decoradores de trazas de los puertos. Con `resilience.breakers`, también contiene los circuit breakers. El archivo se escribe cuando un constructor recibe un puerto. |
+| `dovela.manifest.json`, `dovela.openapi.json` | El manifiesto que muestra la interfaz de documentación (bajo `/_dovela` por defecto) y el documento OpenAPI 3.1. Los dos archivos van incrustados en el binario. |
+
+`New` llama a cada constructor una vez, en orden de dependencias, y devuelve el servidor. `main` le pasa `Deps` y las opciones. Con `dovela.Run`, las opciones salen de `svc.Options()` (consulta [CONFIGURATION.md](CONFIGURATION.md)). La generación se detiene sin número de regla cuando el paquete generado no puede hacer referencia a un tipo que necesita. Esto ocurre con un tipo de handler, de entrada, de mensaje o de `Deps` no exportado. También ocurre con un tipo de un paquete `internal` que el paquete generado no puede importar. Para resolverlo, exporta el tipo o muévelo.
+
+## Seguridad por defecto
+
+- Los endpoints requieren una clave de API, salvo que `security.default` o el endpoint indiquen otra cosa. Usa `//dovela:security bearer` para tokens de acceso (consulta [AUTHENTICATION.md](AUTHENTICATION.md)) o `//dovela:security none`.
+- Entre sus otras comprobaciones, `dovela.New` se niega a arrancar en dos casos. El primer caso es cuando un endpoint necesita una clave o un token y no hay nada configurado para comprobarlo. El segundo caso es cuando la documentación está activada con una clave de acceso de menos de 32 caracteres, o sin clave de acceso ni inicio de sesión único (SSO).
+
+Consulta [SECURITY.md](SECURITY.md) para conocer el modelo de seguridad completo.

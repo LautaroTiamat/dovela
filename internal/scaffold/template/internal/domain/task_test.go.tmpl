@@ -1,0 +1,48 @@
+package domain
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/LautaroTiamat/dovela/page"
+)
+
+func TestApply(t *testing.T) {
+	var task Task
+	if err := task.Apply(TaskData{Title: "  Write the notes  ", Done: true}); err != nil || task.Title != "Write the notes" || !task.Done {
+		t.Errorf("valid data: %+v %v", task, err)
+	}
+	// 101 emoji are 101 characters but 202 UTF-16 code units: too long for NVARCHAR(200).
+	for _, title := range []string{"", "   ", strings.Repeat("x", MaxTitle+1), strings.Repeat("😀", MaxTitle/2+1)} {
+		if err := (&Task{}).Apply(TaskData{Title: title}); !errors.Is(err, ErrInvalidTask) {
+			t.Errorf("title %q: %v", title, err)
+		}
+	}
+	if err := (&Task{}).Apply(TaskData{Title: strings.Repeat("😀", MaxTitle/2)}); err != nil {
+		t.Errorf("100 emoji fit in NVARCHAR(200): %v", err)
+	}
+}
+
+func TestExpected(t *testing.T) {
+	cases := []struct {
+		expected Expected
+		admits   bool
+	}{
+		{nil, true},
+		{Expected{}, false},
+		{Expected{2, 3}, true},
+		{Expected{2}, false},
+	}
+	for _, c := range cases {
+		if got := c.expected.Admits(3); got != c.admits {
+			t.Errorf("%v admits version 3: %v", c.expected, got)
+		}
+	}
+}
+
+func TestFilterNormalize(t *testing.T) {
+	if p := (Filter{Page: page.Request{Size: 1000}}).Normalize().Page; p.Number != 1 || p.Size != MaxPageSize {
+		t.Errorf("page %+v", p)
+	}
+}

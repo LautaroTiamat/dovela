@@ -1,0 +1,325 @@
+# Ejecutar un servicio
+
+[English](../CONFIGURATION.md) · **Español**
+
+`dovela.Run` inicia un servicio a partir de variables de entorno. Lee y comprueba la configuración, construye el logger y llama a tu función de inicio. Después atiende solicitudes y se detiene de forma ordenada. Con `Run`, el cuerpo de `main` ocupa dos líneas:
+
+```go
+//go:generate go tool dovela generate
+
+type Config struct {
+	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG
+	DB   sqlserver.Settings              // DB_HOST, DB_NAME, DB_USER, DB_PASSWORD…
+	Pool gormdovela.Settings             // DB_MAX_OPEN_CONNS, DB_SLOW_QUERY_THRESHOLD…
+	RequireIfMatch bool `env:"HTTP_REQUIRE_IF_MATCH"` // tus propias variables
+}
+
+func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
+	db, err := gormdovela.Setup(svc, c.DB.Dialector(c.Name), c.Pool)
+	if err != nil {
+		return nil, err
+	}
+	return dovelagen.New(dovelagen.Deps{DB: db}, svc.Options()...)
+}
+
+func main() {
+	cfg := Config{Settings: dovela.Settings{Name: "shop"}}
+	dovela.Run(&cfg, cfg.Start)
+}
+```
+
+Usar `Run` es opcional. También puedes escribir tu propio `main` con `dovelagen.New` y `ListenAndServe`. Consulta [Settings y opciones](#settings-y-opciones).
+
+## Qué hace Run
+
+1. Si pasas el argumento `healthcheck`, `Run` llama a `/healthz` en `127.0.0.1`. Usa el puerto de `HTTP_PORT`, o el puerto definido en código, o `8080`. Termina con el código 0 si el endpoint responde `200` en un plazo de 3 segundos, y con el código 1 en otro caso. Cuando `HTTP_TLS_CERT_FILE` está definida, la sonda usa HTTPS y no verifica el certificado. El comando solo lee esas dos variables, así que un problema de configuración no hace fallar la sonda. Por eso, una imagen de contenedor no necesita shell ni curl: `HEALTHCHECK CMD ["/app/api", "healthcheck"]`.
+2. Carga la configuración con `env.Load`. Después aplica las reglas de `Settings` y llama a `Check(dovela.Settings)` en cada struct anidado que implemente `dovela.Checker`.
+3. Si la configuración tiene errores, imprime **todos** juntos bajo "configuración inválida:" y termina con el código 1. Una configuración sin `Settings` es un error de programación, y el proceso termina con el código 2. `Run(nil, start)` carga solo `Settings`.
+4. Construye el logger (`Settings.Logger`), lo establece como logger predeterminado de `slog` y llama a tu función de inicio con un `*dovela.Service`. Si la función de inicio devuelve un error, `Run` lo registra y termina con el código 1.
+5. Atiende solicitudes hasta recibir SIGINT o SIGTERM. Entonces se detiene y ejecuta las funciones de `OnStop` en orden inverso. Si el servidor se detiene con un error, el proceso termina con el código 1.
+
+Los mensajes usan el idioma definido en `APP_LANGUAGE`, o el `Language` definido en código.
+
+## Cargar variables: el paquete env
+
+`env.Load(&cfg)` llena cualquier struct a partir del entorno. Run lo llama por ti. También puedes llamarlo directamente, por ejemplo en pruebas junto con `env.WithLookup`.
+
+| Etiqueta | Significado |
+|---|---|
+| `env:"NAME"` | La variable que define el campo. Los structs anidados sin esta etiqueta también se llenan. |
+| `default:"30s"` | El valor que se usa cuando la variable no está definida y el campo sigue en cero. Si el código asigna un valor distinto de cero antes de cargar, ese valor pasa a ser el predeterminado. Un cero asignado en código no puede funcionar como predeterminado, porque Go no lo distingue de un campo que nunca se asignó. Por ejemplo, `RateLimitRPS: 0` se convierte en `20`. Para desactivar un ajuste así, define la variable (`HTTP_RATE_LIMIT_RPS=0`). También puedes cambiar el campo después de cargar, en la función de inicio antes de `svc.Options()`. |
+| `required:"true"` | El campo debe tener un valor distinto de cero después de cargar. El valor puede venir de su variable o del código. |
+| `secret:"true"` | `NAME_FILE` puede indicar un archivo que contiene el valor. El archivo tiene prioridad sobre `NAME`. El valor nunca aparece en un mensaje. Consulta [Secretos en archivos](#secretos-en-archivos). |
+| `oneof:"a\|b"` | Los valores permitidos. Un `\|` al principio también permite un valor vacío. |
+| `min:"1"`, `max:"10"` | Límites para números y duraciones. |
+
+Se quitan los espacios al principio y al final de los valores, y una variable vacía cuenta como no definida. Las duraciones usan el formato de Go (`500ms`, `10s`, `1h30m`). Los booleanos aceptan `true`, `false`, `1` y `0`, y las demás formas de `strconv.ParseBool` de Go, como `TRUE` y `t`. Los números de punto flotante deben ser finitos. `NaN`, `Inf` e `-Inf` se rechazan, porque ninguna comparación con un límite funcionaría con ellos.
+
+Los tipos admitidos son cadenas, booleanos, enteros, números de punto flotante, `time.Duration`, slices de cadenas (valores separados por comas) y punteros a estos tipos. Un puntero sin valor predeterminado queda en nil cuando su variable no está definida. Esto permite distinguir "sin definir" de "false".
+
+Si un struct tiene un método `Validate() error`, se valida después de cargar. Lo mismo ocurre con cada struct que contenga. Load reúne todos los problemas antes de terminar, así que una sola ejecución los informa todos.
+
+### Secretos en archivos
+
+Una variable marcada con `secret:"true"` puede leerse desde un archivo. Así es como Docker y Kubernetes entregan los secretos. Con `NAME_FILE=/run/secrets/name`, se lee el archivo, se quitan los espacios y saltos de línea al principio y al final, y se usa el contenido en lugar de `NAME`. Si el archivo no se puede leer, se produce un error de configuración (`NAME_FILE: cannot read the file`). Los mensajes nunca incluyen un valor secreto.
+
+| Variable | Variante de archivo | Paquete |
+|---|---|---|
+| `API_KEYS` | `API_KEYS_FILE` (claves separadas por comas) | `dovela` |
+| `API_KEYS_NAMED` | `API_KEYS_NAMED_FILE` (una entrada por línea) | `dovela` |
+| `DOCS_ACCESS_KEY` | `DOCS_ACCESS_KEY_FILE` | `dovela` |
+| `DB_PASSWORD` | `DB_PASSWORD_FILE` | los paquetes de dialecto de `gormdovela` y `sqldovela` |
+| `DOCS_OIDC_CLIENT_SECRET` | `DOCS_OIDC_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `REDIS_URL` | `REDIS_URL_FILE` | `redisdovela` |
+| `RABBITMQ_URL` | `RABBITMQ_URL_FILE` | `rabbitdovela` |
+| `KAFKA_PASSWORD` | `KAFKA_PASSWORD_FILE` | `kafkadovela` |
+| `MESSAGING_SIGNING_KEYS` | `MESSAGING_SIGNING_KEYS_FILE` | `messaging` |
+
+Tus propios campos tienen el mismo comportamiento si les agregas `secret:"true"`. Cuando `API_KEYS_RELOAD` está definida, los archivos de `API_KEYS_FILE` y `API_KEYS_NAMED_FILE` se vuelven a leer mientras el servicio funciona. Los demás archivos se leen una sola vez, al iniciar.
+
+## Variables estándar
+
+Todas estas variables son opcionales. Los valores predeterminados los define el framework.
+
+| Variable | Valor por defecto | |
+|---|---|---|
+| `APP_NAME` | | El nombre del servicio. Aparece como el atributo `service` en los logs y como el título de la documentación. Pásalo a los paquetes de dialecto (`Dialector(c.Name)`, `Source(c.Name)`) para dar nombre a la conexión con la base de datos. |
+| `APP_VERSION` | `dev` | El atributo `version` en los logs. |
+| `APP_ENV` | `development` | `development`, `test` o `production`. En producción, la documentación y las simulaciones están desactivadas por defecto, y se aplican las [reglas de producción](#reglas-de-producción). |
+| `APP_LANGUAGE` | `en` | `en` o `es`. Define el idioma de los mensajes del framework a los clientes y de sus errores de configuración. |
+| `API_KEYS` | | Claves de API separadas por comas. Cada clave debe tener al menos 24 caracteres, y una misma clave no puede aparecer dos veces. Tener varias claves permite rotarlas. |
+| `API_KEYS_NAMED` | | Claves de API con nombre, alcances (scopes) y fecha de vencimiento, con el formato `name\|scope1 scope2\|YYYY-MM-DD\|key`, separadas por comas. Los alcances y la fecha pueden quedar vacíos. Una clave sigue siendo válida hasta el final de esa fecha (UTC). Consulta [Autenticación](AUTHENTICATION.md#claves-de-api-con-nombre). |
+| `API_KEYS_FILE`, `API_KEYS_NAMED_FILE` | | Archivos que contienen las claves en lugar de las variables. En el primer archivo, las claves van separadas por comas. En el segundo, cada línea contiene una entrada. Consulta [Secretos en archivos](#secretos-en-archivos). |
+| `API_KEYS_RELOAD` | `0` (desactivada) | Con qué frecuencia máxima el servicio comprueba si cambiaron los archivos de `API_KEYS_FILE` y `API_KEYS_NAMED_FILE`. La comprobación ocurre cuando una solicitud presenta una clave, y los cambios se aplican sin reiniciar. El valor es `0` o al menos `1s`. Si el contenido nuevo no es válido, el error se registra en el log y se siguen usando las claves actuales. Las claves indicadas directamente en las variables no pueden cambiar. Consulta [Autenticación](AUTHENTICATION.md#rotar-y-revocar-claves). |
+| `HTTP_PORT` | `8080` | De `1` a `65535`. |
+| `HTTP_READ_HEADER_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | `5s`, `15s`, `35s`, `60s` | Tiempos límite para leer los encabezados, leer la solicitud completa, escribir la respuesta y mantener abierta una conexión inactiva. Cada uno debe ser de al menos `1ms`. |
+| `HTTP_REQUEST_TIMEOUT` | `30s` | El tiempo límite de cada solicitud, incluidas sus consultas a la base de datos. Debe ser menor que `HTTP_WRITE_TIMEOUT`, para que la respuesta de tiempo agotado todavía pueda escribirse. |
+| `HTTP_SHUTDOWN_TIMEOUT` | `20s` | Cuánto tiempo tienen las solicitudes en curso para terminar después de una señal de parada. Al menos `1ms`. Las conexiones que siguen ocupadas después de ese tiempo se cierran. Una segunda señal detiene el servicio de inmediato. |
+| `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | El cuerpo de solicitud más grande permitido. Al menos `1`. Un cuerpo mayor recibe `413 body_too_large`. |
+| `HTTP_TRUSTED_PROXIES` | | Direcciones o rangos CIDR de los proxies de confianza, separados por comas. Los encabezados `X-Forwarded-For` y `X-Forwarded-Proto` solo se usan cuando vienen de estos proxies. El valor `unix` confía en los pares de un socket unix. |
+| `HTTP_CORS_ORIGINS` | | Orígenes de navegador separados por comas (`https://app.example.com`). El valor `*` solo se permite fuera de producción. |
+| `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | El límite para cada IP de cliente. Un RPS de `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
+| `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | El límite para cada llamador autenticado (clave de API o sujeto del token), sin importar su IP. `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
+| `HTTP_MAX_IN_FLIGHT` | `0` | La cantidad de solicitudes de la API atendidas al mismo tiempo. Una solicitud por encima de esa cantidad espera hasta `HTTP_QUEUE_TIMEOUT` a que haya un lugar libre, y después recibe `503 overloaded`. `0` desactiva el límite. |
+| `HTTP_QUEUE_TIMEOUT` | `100ms` | Cuánto espera una solicitud a que haya un lugar libre cuando se alcanza `HTTP_MAX_IN_FLIGHT`. También es cuánto espera una solicitud a que haya espacio para su cuerpo cuando se alcanza `HTTP_BODY_MEMORY`. Cuando `HTTP_MAX_IN_FLIGHT` está definida, este valor debe ser menor que `HTTP_REQUEST_TIMEOUT`. |
+| `HTTP_MAX_STREAMS`, `HTTP_MAX_STREAMS_PER_CLIENT` | `1000`, `100` | La cantidad de streams de eventos y WebSockets abiertos al mismo tiempo, en total y por cada llamador autenticado (o por cada IP de cliente si no hay llamador). Por encima de estos límites, el cliente recibe `503 overloaded` o `429 too_many_streams`. `0` desactiva un límite. Cuando la protección de memoria fija el tope de conexiones, los streams pueden usar como máximo tres cuartas partes de ese tope, también cuando `HTTP_MAX_STREAMS` es `0`. Consulta [Tiempo real](REALTIME.md#límites-y-configuración). |
+| `HTTP_STREAM_MAX_DURATION`, `HTTP_STREAM_HEARTBEAT` | `1h`, `15s` | La primera variable define cuánto dura un stream de eventos antes de que el cliente tenga que reconectarse. `0` significa sin límite. La segunda define cada cuánto el servidor envía datos en un stream sin actividad. Debe ser de al menos `1s`. Mantenla por debajo del tiempo de inactividad de cualquier proxy. |
+| `HTTP_IDEMPOTENCY`, `HTTP_IDEMPOTENCY_TTL` | `false`, `24h` | Activa el soporte de `Idempotency-Key` para `POST` y `PATCH`, y define cuánto tiempo se repiten las respuestas (al menos `1s`). Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md). |
+| `HTTP_ALLOWED_HOSTS` | cualquier host | Los valores de `Host` que el servidor atiende, separados por comas. Los demás hosts reciben `421`. Consulta [más abajo](#https-hosts-y-conexiones). |
+| `HTTP_TLS_CERT_FILE`, `HTTP_TLS_KEY_FILE` | | La cadena de certificados y la clave en formato PEM. Define ambas para servir HTTPS. Los archivos se recargan cuando cambian. |
+| `HTTP_MAX_CONNECTIONS` | `0` | La cantidad de conexiones abiertas al mismo tiempo. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el tope es una conexión por cada 2 MiB del límite (al menos 32). En otro caso no hay tope. |
+| `HTTP_BODY_MEMORY` | `0` | La cantidad de bytes de cuerpos de solicitud que se leen al mismo tiempo. Una solicitud por encima de esa cantidad espera hasta `HTTP_QUEUE_TIMEOUT` a que haya espacio, y después recibe `503 overloaded`. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el límite es un octavo del límite de memoria (al menos `HTTP_MAX_BODY_BYTES`). En otro caso no hay límite. Un valor fijado a mano debe ser al menos `HTTP_MAX_BODY_BYTES`. |
+| `HTTP_SOCKET_BUFFER` | `0` | El tamaño en bytes de los búferes de recepción y envío que el sistema operativo mantiene para cada conexión. Al menos `4096`. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el tamaño es de 64 KiB. En otro caso se usan los valores del sistema, y esos búferes pueden crecer hasta varios MiB. |
+| `MEMORY_GUARD` | `true` | Mantiene el servicio dentro de su límite de memoria. El límite de memoria de Go, las conexiones, sus búferes y los cuerpos de solicitud reciben cada uno una parte de ese límite. Mientras la memoria está casi agotada, las solicitudes nuevas reciben `503 overloaded`. Sin un límite de memoria, este ajuste no tiene efecto. Consulta [Resiliencia](RESILIENCE.md#memoria). |
+| `MEMORY_LIMIT` | `0` | La memoria que puede usar el servicio, en bytes. Al menos `16777216` (16 MiB). Con `0`, se aplica el límite del contenedor, si lo tiene. |
+| `BREAKER_ENABLED`, `BREAKER_FAILURE_RATIO`, `BREAKER_MIN_CALLS`, `BREAKER_WINDOW`, `BREAKER_OPEN_FOR`, `BREAKER_HALF_OPEN_CALLS` | `true`, `0.5`, `20`, `10s`, `15s`, `3` | Configuración de los circuit breakers de los puertos de salida, cuando `dovela.json` los activa. La proporción va de `0.01` a `1`. Las ventanas de tiempo deben ser de al menos `1s`, y los recuentos de al menos `1`. Consulta [Resiliencia](RESILIENCE.md#circuit-breakers). |
+| `DOCS_ENABLED` | activada, salvo en producción | |
+| `DOCS_PREFIX` | `/_dovela` | La ruta bajo la que se sirve la documentación. Las rutas de la aplicación que estén bajo esta ruta se rechazan. |
+| `DOCS_ACCESS_KEY` | | La clave para iniciar sesión en la documentación. Al menos 32 caracteres. Debe ser distinta de todas las claves de API, incluidas las que tienen nombre. Es opcional cuando hay inicio de sesión único configurado (`DOCS_OIDC_*`, consulta [Autenticación](AUTHENTICATION.md#iniciar-sesión-en-la-documentación)). La documentación necesita una de las dos opciones. |
+| `DOCS_SIMULATION` | activada, salvo en producción | Solo se aplica mientras la documentación está activada. Necesita un simulador. `gormdovela.Setup` y `sqldovela.Setup` agregan uno. |
+| `DOCS_INSECURE_COOKIE` | `false` | Quita la marca `Secure` de la cookie de sesión. Úsala solo para HTTP sin cifrar durante el desarrollo local. |
+| `DOCS_LANGUAGE` | el idioma del servicio | `en` o `es`. El idioma en el que se abre la documentación. |
+| `DOCS_READ_ROLES` | | **Obligatoria con inicio de sesión único** (`DOCS_OIDC_CLIENT_ID`) en todos los entornos. Indica los roles que pueden leer la documentación, separados por comas. Usa `*` para permitir que la lea cualquier cuenta del proveedor. Un lector sin ninguno de estos roles no obtiene sesión. Las sesiones abiertas con la clave de acceso no se ven afectadas. Consulta [Autenticación](AUTHENTICATION.md#iniciar-sesión-en-la-documentación). |
+| `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES` | | Los roles que pueden enviar solicitudes reales y ejecutar simulaciones desde la documentación, separados por comas. Si no están definidas, puede hacerlo cualquier lector con sesión iniciada. Si están definidas, solo pueden hacerlo los lectores del inicio de sesión único que tengan alguno de los roles. Las sesiones abiertas con la clave de acceso no tienen roles. Consulta [Autenticación](AUTHENTICATION.md#iniciar-sesión-en-la-documentación). |
+| `DOCS_DEAD_LETTER_ROLES` | | Los roles que pueden ver, reencolar y descartar mensajes muertos en la documentación (con `WithDeadLetters`), separados por comas. Si no está definida, puede hacerlo cualquier lector de la documentación. Si está definida, solo pueden hacerlo los lectores del inicio de sesión único que tengan alguno de los roles. Consulta [Transportes](TRANSPORTS.md#la-página-de-mensajes-muertos). |
+| `DOCS_TASK_ROLES` | | Lo mismo para las tareas programadas (con `WithTasks`). Indica los roles que pueden verlas, ejecutarlas y pausarlas. Consulta [Tareas programadas](SCHEDULING.md#la-página-de-la-documentación). |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
+| `LOG_FORMAT` | `json` | `json` o `text`. |
+| `AUDIT_LOG` | `false` | Escribe un registro `audit` por cada solicitud que cambia el estado y por cada respuesta `401`/`403`. Consulta [Observabilidad](OBSERVABILITY.md#log-de-auditoría). |
+
+`contrib/redisdovela` agrega dos variables más. `REDIS_DOCS_STATE` comparte las sesiones de la documentación entre réplicas. `REDIS_APIKEY_REVOCATION` revoca claves de API con nombre en todas las réplicas. Consulta [más abajo](#límites-de-solicitudes-compartidos-redisdovela).
+
+### Reglas de producción
+
+En producción (`APP_ENV=production`), el servicio se niega a iniciar en cualquiera de estos casos:
+- Las simulaciones están activadas. Esto significa `DOCS_SIMULATION=true` con la documentación activada, o un simulador agregado en código con `WithSimulator`.
+- `DOCS_INSECURE_COOKIE` es true mientras la documentación está activada.
+- `LOG_LEVEL` es `debug`.
+- `HTTP_CORS_ORIGINS` es `*`.
+- `HTTP_TRUSTED_PROXIES` contiene un rango más amplio que `/8` (IPv4) o `/16` (IPv6), como `0.0.0.0/0` o `::/0`. Un rango así confiaría en el `X-Forwarded-For` de casi cualquier origen. Cualquier cliente podría entonces elegir su propia IP y evitar el límite de solicitudes (rate limit) por IP.
+
+Las integraciones agregan sus propias reglas. `Run` las comprueba junto con las demás:
+
+| Paquete | Obligatorio en producción |
+|---|---|
+| `gormdovela/sqlserver`, `sqldovela/sqlserver` | `DB_ENCRYPT` es `true` o `strict`, y `DB_TRUST_SERVER_CERTIFICATE` es false. |
+| `gormdovela/postgres`, `sqldovela/postgres` | `DB_SSLMODE` es `verify-full` o `verify-ca`. |
+| `gormdovela/mysql`, `sqldovela/mysql` | `DB_TLS` es `true`. |
+| `oidcdovela` | `OIDC_ISSUER`, `OIDC_JWKS_URL`, `DOCS_OIDC_ISSUER` y `DOCS_OIDC_REDIRECT_URL` usan `https`. |
+| `redisdovela` | `REDIS_URL` incluye credenciales. Además usa `rediss://`, salvo con `REDIS_PLAINTEXT=true`. |
+| `grpcdovela` | `GRPC_TLS_CERT_FILE` y `GRPC_TLS_KEY_FILE` están definidas, o `grpcdovela.WithTLSConfig` aporta una configuración TLS, salvo con `GRPC_PLAINTEXT=true`. Esta comprobación la hace `grpcdovela.Setup`, porque solo esa función ve las opciones. |
+| `rabbitdovela` | `RABBITMQ_URL` incluye una cuenta distinta de `guest`, con contraseña. Además usa `amqps://`, salvo con `RABBITMQ_PLAINTEXT=true`. |
+| `kafkadovela` | `KAFKA_TLS=true`, salvo con `KAFKA_PLAINTEXT=true`. Una conexión sin credenciales se registra como advertencia. |
+
+### Advertencias al iniciar
+
+Algunos ajustes funcionan, pero requieren atención. El servicio los registra como advertencias al iniciar, en lugar de negarse a iniciar:
+- Producción sin TLS (`HTTP_TLS_CERT_FILE`) y sin proxy de confianza (`HTTP_TRUSTED_PROXIES`). En este caso, el tráfico puede viajar sin cifrar.
+- Un rango amplio de proxies de confianza fuera de producción.
+- Una clave de `API_KEYS` fácil de adivinar. Esto significa menos de 8 caracteres distintos, o un patrón corto que se repite.
+- Una clave de API con nombre que ya venció o que vence en los próximos 14 días. Una clave vencida se rechaza. Las claves se comprueban de nuevo después de cada recarga.
+- Claves de API con nombre que tienen alcances mientras ningún endpoint declara `//dovela:scope`. En este caso, los alcances no restringen nada.
+- Un listener de socket unix sin `unix` en `HTTP_TRUSTED_PROXIES`.
+- Un certificado TLS que vence en los próximos 14 días. Un certificado vencido se registra como error.
+- `API_KEYS_RELOAD` sin archivos de claves.
+- Revocación de claves de API sin claves con nombre.
+- Roles de la documentación (`DOCS_READ_ROLES`, `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES`, `DOCS_DEAD_LETTER_ROLES`, `DOCS_TASK_ROLES`) sin inicio de sesión único.
+- La página de mensajes muertos (`WithDeadLetters`) sin `DOCS_DEAD_LETTER_ROLES`, o la página de tareas programadas (`WithTasks`) sin `DOCS_TASK_ROLES`, en producción o con inicio de sesión único.
+- Endpoints de streams de eventos mientras `HTTP_MAX_CONNECTIONS` está definida y `HTTP_MAX_STREAMS` es `0` o no está por debajo de ella. En este caso, los streams podrían ocupar todas las conexiones. Cuando la protección de memoria fija el tope, el límite de streams se reduce solo, así que no hace falta la advertencia.
+
+## HTTPS, hosts y conexiones
+
+**HTTPS.** Cuando `HTTP_TLS_CERT_FILE` y `HTTP_TLS_KEY_FILE` están definidas, el servidor sirve HTTPS y HTTP/2 en `HTTP_PORT`. Define ambas variables o ninguna. La versión mínima es TLS 1.2. Con TLS 1.2, el servidor ofrece solo suites de cifrado AEAD con secreto perfecto hacia adelante (ECDHE con AES-GCM o ChaCha20-Poly1305, sin CBC). Con TLS 1.3, usa las suites que elige Go. Los archivos se leen al iniciar, y un par ausente o inválido impide que el servicio inicie. Después, el servidor vuelve a comprobar los archivos como máximo una vez por minuto. Por eso, un certificado renovado por cert-manager o certbot se sirve sin reiniciar. Si el par nuevo no se puede cargar, por ejemplo porque la clave se escribió antes que su certificado, el servidor sigue usando el par anterior y registra un error. El servidor envía `Strict-Transport-Security` en las respuestas HTTPS. En las respuestas HTTP sin cifrar, solo envía este encabezado cuando un proxy de confianza informa `X-Forwarded-Proto: https`. El comando `healthcheck` usa HTTPS cuando `HTTP_TLS_CERT_FILE` está definida. Si no defines estas variables, termina TLS en un proxy o ingress y agrega ese proxy a `HTTP_TRUSTED_PROXIES`.
+
+**Hosts permitidos.** `HTTP_ALLOWED_HOSTS` lista los valores de `Host` que atiende el servidor. Cada entrada puede ser un nombre (`api.example.com`) o una dirección IP (`10.0.0.7`, `[2001:db8::1]`). Ambos tipos pueden incluir un puerto (`api.example.com:8443`). Sin puerto, cualquier puerto coincide. Una entrada con el puerto `443` o `80` también coincide con un `Host` sin puerto, porque los clientes omiten el puerto predeterminado de su esquema. `*.example.com` coincide con todos los subdominios, pero no con `example.com`. Las comparaciones no distinguen mayúsculas de minúsculas e ignoran un punto final. Las solicitudes para otros hosts reciben `421 misdirected_request`. Este ajuste protege contra el DNS rebinding. En este ataque, una página hostil hace que un navegador de la red del lector llame al servicio con el nombre de host del atacante. La protección es más importante para la interfaz de documentación. `/healthz` y `/readyz` responden a cualquier host, porque las sondas usan las IP de los pods. Las llamadas hechas con `Server.Invoke` no tienen host y no se comprueban.
+
+**Conexiones.** `HTTP_MAX_CONNECTIONS` limita la cantidad de conexiones abiertas. Con la [protección de memoria](RESILIENCE.md#memoria) y un límite de memoria, se aplica un tope aunque la variable no esté definida. Cuando se alcanza el tope y se conecta un cliente nuevo, el servidor cierra la conexión keep-alive que lleva más tiempo inactiva y le da su lugar al cliente nuevo. Esto impide que los clientes que mantienen conexiones inactivas dejen fuera a los demás. Si no hay ninguna conexión inactiva, el servidor cierra la conexión que lleva más tiempo esperando su solicitud, una vez que esperó más de un segundo. Esa conexión todavía está recibiendo sus encabezados. Esto impide que los clientes que envían encabezados lentamente acaparen el tope. Cuando no se puede cerrar ninguna conexión, el servidor deja de aceptar conexiones hasta que una se cierre, quede inactiva o supere esa espera. Mientras tanto, los clientes nuevos esperan en la cola del sistema operativo, así el servicio no se queda sin descriptores de archivo. Detrás de un proxy o un balanceador de carga, que envía solicitudes completas, no se da ninguno de los dos casos. Una solicitud en curso nunca se interrumpe, porque los tiempos límite de la solicitud ya la acotan. Sin embargo, una solicitud que llega a una conexión inactiva justo cuando el servidor la cierra falla. Lo mismo ocurre cuando `HTTP_IDLE_TIMEOUT` cierra una conexión. Los clientes HTTP reintentan esas solicitudes cuando son idempotentes. Por debajo del tope, una conexión que todavía no envió ninguna solicitud se cierra después de `HTTP_READ_HEADER_TIMEOUT`. `HTTP_MAX_IN_FLIGHT` define el tope de solicitudes.
+
+**Límites del protocolo** (siempre activos). Los encabezados de la solicitud se limitan a 32 KiB. Una conexión HTTP/2 lleva como máximo 100 solicitudes al mismo tiempo. `OPTIONS *` pasa por el middleware (encabezados de seguridad, logs, límites de solicitudes), y el servidor lo responde con `204` y un encabezado `Allow`. Un cuerpo de solicitud con un `Content-Encoding` distinto de `identity` se rechaza con `415 unsupported_content_encoding`. Go nunca descomprime los cuerpos de solicitud, así que sin esta regla un cuerpo comprimido llegaría al decodificador JSON. `Server.Invoke` rechaza esos cuerpos de la misma manera.
+
+**Tu propio listener.** `srv.Serve(ctx, listener)` funciona como `ListenAndServe`, pero usa un listener que abriste tú. Algunos ejemplos son la activación por socket de systemd, un socket unix o el puerto `0` en pruebas. Aplica el mismo TLS, los mismos límites y la misma parada ordenada. Las conexiones de un socket unix no llevan dirección de cliente. Si un proxy se conecta por un socket unix, agrega `unix` a `HTTP_TRUSTED_PROXIES` para que se usen sus encabezados `X-Forwarded-For` y `X-Forwarded-Proto`. Si no lo haces, todos los clientes comparten un mismo límite de solicitudes y se registran como `@`, y el servidor registra una advertencia al iniciar.
+
+## Bases de datos: gormdovela
+
+`gormdovela.Settings` configuran el pool de conexiones:
+
+| Variable | Valor por defecto |
+|---|---|
+| `DB_MAX_OPEN_CONNS` | `20`. Al menos `1` |
+| `DB_MAX_IDLE_CONNS` | `10`. Como máximo `DB_MAX_OPEN_CONNS` |
+| `DB_CONN_MAX_LIFETIME` | `30m`. Con `0`, las conexiones se conservan sin importar su antigüedad |
+| `DB_CONN_MAX_IDLE_TIME` | `5m`. Con `0`, las conexiones inactivas se conservan sin importar cuánto esperen |
+| `DB_CONNECT_TIMEOUT` | `10s`. Al menos `1s`. Limita el primer ping. Los paquetes de dialecto también la leen, en segundos enteros, para limitar la conexión y el inicio de sesión. No limita las sentencias |
+| `DB_SLOW_QUERY_THRESHOLD` | `500ms`. Las sentencias más lentas se registran como advertencias. `0` lo desactiva |
+
+`gormdovela.Setup(svc, dialector, settings)` hace lo siguiente:
+- abre la base de datos y define el tamaño del pool;
+- instrumenta la base de datos para trazas y simulaciones;
+- registra los errores de SQL y las sentencias lentas sin los valores de sus argumentos;
+- agrega la comprobación de disponibilidad `database`, y agrega el simulador cuando las simulaciones están activadas;
+- cierra el pool cuando el servicio se detiene.
+
+Si la base de datos está caída al iniciar, el servicio inicia de todos modos. Informa que no está listo hasta que se pueda acceder a la base de datos.
+
+Mientras no se puede acceder a la base de datos, cada sentencia y transacción de una base de datos abierta con `Open` o `Setup` falla con `gormdovela.ErrUnavailable`. Hay una excepción. Un COMMIT, o una escritura fuera de una transacción, que pueda haber llegado al servidor conserva su propio error (`500`). Esto evita que un reintento la aplique dos veces. Consulta [Escrituras en duda](DATABASES.md#escrituras-en-duda). Este comportamiento cubre una base de datos caída o que se está reiniciando, una conexión fallida y una red caída. Los clientes reciben `503 database_unavailable` con `Retry-After: 5` en lugar de `500 internal_error`, para que sepan que deben reintentar. El error original queda en el log. Una solicitud cancelada o que agotó su tiempo conserva su propia respuesta. Cuando importas un paquete de dialecto (`gormdovela/sqlserver`, `gormdovela/postgres` o `gormdovela/mysql`), también se reconocen los errores propios del servidor que indican "no disponible por el momento". Algunos ejemplos son el error 4060 de SQL Server y el error `57P03` de PostgreSQL. Para documentar la respuesta 503 en cada endpoint que usa la base de datos, define `"database": {"outages": true}` en `dovela.json`. Una transacción que el servidor aborta por un conflicto con otra transacción, como un deadlock, recibe una respuesta distinta. Recibe `503 transaction_conflict` con `Retry-After: 1`, porque el servidor ya la revirtió. `"conflicts": true` documenta esta respuesta. Consulta [Conflictos](DATABASES.md#conflictos).
+
+`gormdovela.Open` hace lo mismo sin un `Service`. Está pensado para herramientas y pruebas. Construye sus settings con `gormdovela.DefaultSettings()` y cambia lo que necesites. Un valor `gormdovela.Settings{}` escrito en código tiene valores cero. Con `MaxIdleConns` en cero, el pool no conserva conexiones inactivas, así que cada sentencia abre una nueva. `sqldovela.DefaultSettings()` hace lo mismo para `sqldovela`.
+
+### SQL Server: gormdovela/sqlserver
+
+| Variable | Valor por defecto | |
+|---|---|---|
+| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | obligatorias | `DB_PASSWORD_FILE` puede indicar, en su lugar, un archivo que contiene la contraseña. |
+| `DB_PORT` | `1433` | De `1` a `65535`. |
+| `DB_ENCRYPT` | `true` | `strict`, `true`, `false` o `disable`. |
+| `DB_TRUST_SERVER_CERTIFICATE` | `false` | Omite la validación del certificado. Úsala solo para desarrollo local. |
+| `DB_CA_CERT_FILE` | | El certificado de la CA que se usa para validar el servidor, en un archivo `.pem` (texto) o `.der` (binario). El driver elige el formato según la extensión del archivo y rechaza cualquier otra extensión, como `.crt`. Por eso, el servicio rechaza ese archivo al iniciar. |
+| `DB_HOSTNAME_IN_CERTIFICATE` | | El nombre esperado en el certificado del servidor, cuando es distinto de `DB_HOST`. |
+| `DB_CONNECT_TIMEOUT` | `10s` | El tiempo permitido para conectar e iniciar sesión, en segundos enteros. Al menos `1s`. No limita las sentencias. |
+
+En producción, `DB_ENCRYPT` debe ser `true` o `strict`, y `DB_TRUST_SERVER_CERTIFICATE` debe ser false. `Settings.DSN(appName)` escapa todos los valores, así que las contraseñas pueden contener cualquier carácter. `sqldovela/sqlserver` lee las mismas variables, así que un mismo entorno sirve para ambos paquetes.
+
+### PostgreSQL y MySQL: gormdovela/postgres, gormdovela/mysql
+
+Sus `Settings` son los de `sqldovela/postgres` (`DB_SSLMODE`, `DB_SSL_ROOT_CERT`…) y `sqldovela/mysql` (`DB_TLS`, `DB_CA_CERT_FILE`…). TLS se verifica por defecto y es obligatorio en producción. [Bases de datos](DATABASES.md#dialectos) lista sus variables.
+
+## Bases de datos: sqldovela
+
+`sqldovela` ofrece las mismas funciones para `database/sql`. Puedes usarlo con SQL escrito a mano, sqlc, sqlx o cualquier driver. `sqldovela.Settings` leen las variables del pool descritas arriba. Los paquetes de dialecto `sqldovela/postgres`, `sqldovela/mysql` y `sqldovela/sqlserver` leen la configuración de la conexión. `sqldovela.Setup(svc, source, settings)` hace lo mismo que `gormdovela.Setup`. [Bases de datos](DATABASES.md) lo explica en detalle.
+
+## Tokens bearer: oidcdovela
+
+`oidcdovela.Settings` verifican los tokens de acceso enviados a los endpoints marcados con `//dovela:security bearer`. Funcionan con cualquier proveedor de OpenID Connect (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_SCOPES_CLAIM`…). La función está desactivada mientras `OIDC_ISSUER` no esté definida. Llama a `oidcdovela.Setup(svc, settings)` en la función de inicio. Los mismos settings también permiten que los lectores inicien sesión en la interfaz de documentación con sus propias cuentas (`DOCS_OIDC_CLIENT_ID`, `DOCS_OIDC_CLIENT_SECRET`, `DOCS_OIDC_REDIRECT_URL`…), uses o no tokens bearer. [Autenticación](AUTHENTICATION.md#tokens-bearer-con-openid-connect) lista todas las variables y la configuración para los proveedores habituales.
+
+## Límites de solicitudes compartidos: redisdovela
+
+`redisdovela.Settings` guardan en Redis o Valkey los límites de solicitudes de todas las réplicas (`REDIS_URL`, `REDIS_TIMEOUT`…). Así, un cliente tiene el mismo límite sin importar cuántas réplicas estén en funcionamiento. La función está desactivada mientras `REDIS_URL` no esté definida. Llama a `redisdovela.Setup(svc, settings)` en la función de inicio. Si Redis falla, cada réplica vuelve a usar sus propios límites. Cuando `HTTP_IDEMPOTENCY` está activada, `Setup` también guarda en Redis las `Idempotency-Key` (consulta [IDEMPOTENCY.md](IDEMPOTENCY.md)). [Resiliencia](RESILIENCE.md#límites-compartidos-redisdovela) lista todas las variables. `Setup` también envía al log del servicio los mensajes que la biblioteca go-redis escribe por su cuenta, como un fallo al conectar. Cada tipo de mensaje se registra como máximo una vez por minuto. La biblioteca tiene un único logger por proceso.
+
+La interfaz de documentación guarda sus sesiones, el recuento de inicios de sesión fallidos y los inicios de sesión único en curso en la memoria de cada proceso. Por eso, con varias réplicas, un lector debe permanecer en una misma réplica (sesiones persistentes). `REDIS_DOCS_STATE=true` guarda este estado en Redis, bajo `REDIS_DOCS_PREFIX` (por defecto `dovela:docs:`). Así, cualquier réplica puede atender a cualquier lector. Este ajuste está desactivado por defecto y necesita `REDIS_URL`. Si falta `REDIS_URL`, el servicio se niega a iniciar. Con este ajuste, la documentación depende de Redis. Mientras Redis falla, nadie puede iniciar sesión, y las páginas que requieren sesión responden `503`. El tope de dos simulaciones al mismo tiempo sigue aplicándose por proceso. Consulta [Resiliencia](RESILIENCE.md#estado-de-la-documentación-compartido-por-las-réplicas).
+
+`REDIS_APIKEY_REVOCATION=true` rechaza, en todas las réplicas, las claves de API con nombre que figuran en el conjunto `dovela:apikeys:revoked` (`REDIS_APIKEY_PREFIX` + `revoked`). Este ajuste está desactivado por defecto y necesita `REDIS_URL`. Una revocación se aplica en un plazo de `REDIS_APIKEY_REFRESH` (por defecto `10s`, al menos `1s`). Por ejemplo, `redis-cli SADD dovela:apikeys:revoked billing` revoca `apikey:billing` sin reiniciar. Si Redis falla, el servicio sigue usando la última lista que obtuvo. Consulta [Autenticación](AUTHENTICATION.md#rotar-y-revocar-claves) y [Resiliencia](RESILIENCE.md#claves-de-api-revocadas-compartidas-por-las-réplicas).
+
+## gRPC y mensajería
+
+`grpcdovela.Settings` también sirven las operaciones por gRPC (`GRPC_PORT`, `GRPC_TLS_CERT_FILE`…). La función está desactivada mientras `GRPC_PORT` sea `0`, que es el valor por defecto. Llama a `grpcdovela.Setup(svc, settings)` en la función de inicio. [Transportes](TRANSPORTS.md#grpc-grpcdovela) lista sus variables.
+
+Para la mensajería, carga los siguientes settings junto con el resto de la configuración. Después registra los transportes con `svc.Use(dovela.WithTransport(…))`.
+- `messaging.RelaySettings` (`OUTBOX_INTERVAL`, `OUTBOX_BATCH`, `OUTBOX_MAX_ATTEMPTS`…) configuran el relay que publica el outbox. Consulta [Relay](TRANSPORTS.md#retransmitir).
+- `messaging.SigningSettings` (`MESSAGING_SIGNING_KEYS`, `MESSAGING_SIGNATURE_MAX_AGE`, `MESSAGING_ALLOW_UNSIGNED`) firman y verifican mensajes. La firma está desactivada mientras `MESSAGING_SIGNING_KEYS` no esté definida. Consulta [Firmar mensajes](TRANSPORTS.md#firmar-mensajes).
+- `streams.Settings` (paquete `contrib/redisdovela/streams`, con `STREAMS_PREFIX`, `STREAMS_RETRY_DELAY`, `STREAMS_DEAD_MAX_LEN`, `STREAMS_DEAD_RETENTION`…) configuran el broker sobre Valkey o Redis Streams. Consulta [Valkey y Redis Streams](TRANSPORTS.md#valkey-y-redis-streams).
+- `rabbitdovela.Settings` (paquete `contrib/rabbitdovela`, con `RABBITMQ_URL`, `RABBITMQ_CA_FILE`, `RABBITMQ_RETRY_DELAY`, `RABBITMQ_MAX_ATTEMPTS`…) configuran, como alternativa, el broker sobre RabbitMQ. Consulta [RabbitMQ](TRANSPORTS.md#rabbitmq).
+- `kafkadovela.Settings` (paquete `contrib/kafkadovela`, con `KAFKA_BROKERS`, `KAFKA_USER`, `KAFKA_TLS`, `KAFKA_RETRY_DELAY`, `KAFKA_MAX_ATTEMPTS`…) configuran el broker sobre Kafka. Consulta [Kafka](TRANSPORTS.md#kafka).
+- `wsdovela.Settings` (paquete `contrib/wsdovela`, con `WS_MAX_MESSAGE_BYTES`, `WS_MESSAGE_RPS`, `WS_MESSAGE_BURST`, `WS_COMPRESSION`) limitan los mensajes enviados por [WebSockets](REALTIME.md#límites-y-configuración).
+
+## Trabajos en segundo plano
+
+`queue.Settings` (paquete `contrib/sqldovela/queue`, con `QUEUE_CONCURRENCY`, `QUEUE_TIMEOUT`, `QUEUE_RETRY_DELAY`, `QUEUE_MAX_ATTEMPTS`…) configuran la cola de trabajos guardada en la base de datos de la aplicación. [Trabajos en segundo plano](JOBS.md#configuración) lista estas variables.
+
+## Tareas programadas
+
+`schedule.Settings` (`SCHEDULE_TIME_ZONE`, `SCHEDULE_TIMEOUT`, `SCHEDULE_LEASE`, `SCHEDULE_DISABLED`…) configuran las tareas que el servicio ejecuta en momentos fijados. [Tareas programadas](SCHEDULING.md#configuración) lista estas variables.
+
+## Trazas y métricas: oteldovela
+
+`oteldovela.Settings` eligen a dónde se envían las trazas y las métricas. Usan las variables estándar de OpenTelemetry (`OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_EXPORTER_OTLP_ENDPOINT`…). Todo está desactivado por defecto. Llama a `oteldovela.Setup(svc, settings)` como primera llamada de la función de inicio. [Trazas y métricas](OBSERVABILITY.md#variables) lista todas las variables y describe lo que se exporta.
+
+## Dónde se documenta cada variable
+
+| Variables | Settings | Documentadas en |
+|---|---|---|
+| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (salvo `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG` | `dovela.Settings` | [Variables estándar](#variables-estándar) |
+| `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Bases de datos: gormdovela](#bases-de-datos-gormdovela) |
+| `DB_*` de SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
+| `DB_*` de PostgreSQL y MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` y sus equivalentes de `gormdovela` | [Bases de datos](DATABASES.md#dialectos) |
+| `OIDC_*`, `DOCS_OIDC_*` | `oidcdovela.Settings` | [Autenticación](AUTHENTICATION.md#tokens-bearer-con-openid-connect) |
+| `REDIS_*` | `redisdovela.Settings` | [Resiliencia](RESILIENCE.md#límites-compartidos-redisdovela) |
+| `GRPC_*` | `grpcdovela.Settings` | [Transportes](TRANSPORTS.md#grpc-grpcdovela) |
+| `OUTBOX_*` | `messaging.RelaySettings` | [Transportes](TRANSPORTS.md#retransmitir) |
+| `MESSAGING_*` | `messaging.SigningSettings` | [Transportes](TRANSPORTS.md#firmar-mensajes) |
+| `STREAMS_*` | `streams.Settings` | [Transportes](TRANSPORTS.md#valkey-y-redis-streams) |
+| `RABBITMQ_*` | `rabbitdovela.Settings` | [Transportes](TRANSPORTS.md#rabbitmq) |
+| `KAFKA_*` | `kafkadovela.Settings` | [Transportes](TRANSPORTS.md#kafka) |
+| `WS_*` | `wsdovela.Settings` | [Tiempo real](REALTIME.md#límites-y-configuración) |
+| `QUEUE_*` | `queue.Settings` | [Trabajos en segundo plano](JOBS.md#configuración) |
+| `SCHEDULE_*` | `schedule.Settings` | [Tareas programadas](SCHEDULING.md#configuración) |
+| `OTEL_*` | `oteldovela.Settings` | [Trazas y métricas](OBSERVABILITY.md#variables) |
+
+## Tus propias variables y reglas
+
+Agrega campos con etiquetas `env` junto a `Settings`. Para las reglas que involucran varios campos, usa uno de estos dos métodos:
+- `Validate() error`, para reglas que solo involucran tu configuración.
+- `Check(dovela.Settings) error`, para reglas que dependen del entorno. Por ejemplo, un ajuste puede estar permitido solo fuera de producción.
+
+```go
+func (c Config) Validate() error {
+	if c.RequireIfMatch && c.Env == "development" {
+		return errors.New("HTTP_REQUIRE_IF_MATCH is meant for shared environments")
+	}
+	return nil
+}
+```
+
+## El Service
+
+Tu función de inicio recibe un `*dovela.Service`. Este ofrece lo siguiente:
+
+- `Settings` y `Logger`.
+- `Context()`, el contexto con el que inicia el servicio. Este contexto no se cancela cuando el servicio se detiene. Usa `OnStop` para detener el trabajo en segundo plano.
+- `Use(opts...)` agrega opciones del servidor, como comprobaciones de salud. `/readyz` ejecuta las comprobaciones como máximo una vez por segundo. Las solicitudes concurrentes comparten una misma ejecución, y las que llegan dentro del mismo segundo reciben su resultado. Así, una ráfaga de sondas no puede sobrecargar la base de datos. `(*Server).Ready` comparte una ejecución en curso, pero nunca reutiliza un resultado anterior.
+- `Options(extra...)` devuelve todas las opciones para `dovelagen.New`, en este orden: el logger, las opciones de `Settings`, las opciones agregadas con `Use` y `extra`. Una opción que fija un valor único, como el almacén de idempotencia, reemplaza el valor fijado por una opción anterior. Así es como `redisdovela.Setup` reemplaza el almacén en memoria de `HTTP_IDEMPOTENCY`.
+- `OnStop(fn)` ejecuta `fn` cuando el servicio se detiene, después de que el servidor terminó sus solicitudes. Estas funciones se ejecutan en orden inverso al de registro.
+
+En pruebas, `dovela.NewService(ctx, settings, logger)` construye un servicio, y `Stop` ejecuta sus funciones de `OnStop`. Construye esos settings con `dovela.DefaultSettings()` y cambia solo lo que la prueba necesite. Un valor `dovela.Settings{}` escrito en código tiene valores cero. Estos valores cero desactivan funciones que las variables activan por defecto. Por ejemplo, un límite de solicitudes en cero desactiva la limitación.
+
+## Settings y opciones
+
+Cada valor de un servidor se define mediante `dovela.Settings`, ya sea desde el entorno o en código. Esto incluye las claves, los límites, los tiempos límite, los proxies, CORS, TLS, la documentación y el idioma. Las opciones (`dovela.With…`) agregan solo lo que tiene que venir del código. Son el logger, los observadores, un verificador de tokens, un método de inicio de sesión o un almacén para la documentación, los simuladores, las comprobaciones de salud, los transportes, un limitador de solicitudes, un almacén de idempotencia, un destino de auditoría, las revocaciones de claves, los mensajes muertos y las tareas programadas de la documentación, los WebSockets y `WithJSONCaseSensitiveNames`. Esta última opción cambia el contrato de los cuerpos de solicitud.
+
+Si no usas `dovela.Run`, por ejemplo en una herramienta, una prueba o tu propio `main`, construye los settings en código y pasa sus opciones a `New`. `New` aplica las mismas reglas que `Run`, incluidas las de producción:
+
+```go
+s := dovela.DefaultSettings()
+s.APIKeys = []string{key}
+s.Docs.AccessKey = docsKey
+srv, err := dovelagen.New(deps, append(s.Options(), dovela.WithLogger(log))...)
+```

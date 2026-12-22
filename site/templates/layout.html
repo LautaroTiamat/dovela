@@ -1,0 +1,130 @@
+{{/* The parts every page shares. site.js swaps #top, #app and #foot when it
+     navigates in place, and copies the <head> fields marked data-sync. */}}
+
+{{define "head"}}<!DOCTYPE html>
+<html lang="{{.Lang}}" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>{{.Title}}</title>
+<meta name="description" content="{{.Description}}" data-sync>
+<link rel="canonical" href="{{.URL}}" data-sync>
+{{if .Alt}}<link rel="alternate" hreflang="en" href="{{.Abs (index .Alt "en")}}" data-sync="en">
+<link rel="alternate" hreflang="es" href="{{.Abs (index .Alt "es")}}" data-sync="es">
+<link rel="alternate" hreflang="x-default" href="{{.Abs (index .Alt "en")}}" data-sync="x-default">{{end}}
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c10" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="{{if eq .Kind "home"}}website{{else}}article{{end}}" data-sync>
+<meta property="og:site_name" content="Dovela">
+<meta property="og:title" content="{{.Title}}" data-sync>
+<meta property="og:description" content="{{.Description}}" data-sync>
+<meta property="og:url" content="{{.URL}}" data-sync>
+<meta property="og:locale" content="{{.T.locale}}" data-sync>
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="{{.Asset "mark.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{.Asset "site.css"}}">
+<script>{{.ThemeScript}}</script>
+<script src="{{.Asset "site.js"}}" defer></script>
+{{with .LD}}<script type="application/ld+json" data-sync>{{json .}}</script>{{end}}
+</head>{{end}}
+
+{{define "mark"}}<svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">{{.Mark}}</svg>{{end}}
+
+{{define "header"}}
+<header class="top" id="top">
+  <div class="top-in">
+    <button type="button" class="icon-btn menu-btn" data-menu aria-controls="sidebar" aria-expanded="false" aria-label="{{.T.menu}}">{{icon "menu"}}</button>
+    <a class="brand" href="{{.Href (print .Lang "/")}}" aria-label="Dovela · {{.T.home}}">{{template "mark" .}}<span>Dovela</span></a>
+    {{with .Version}}<a class="ver" href="{{$.Href (print $.Lang "/changelog/")}}" title="{{$.T.version}} {{.}}">{{.}}</a>{{end}}
+    <nav class="top-nav" aria-label="Dovela">
+      <a href="{{.Href (print .Lang "/docs/")}}"{{if .InDocs}} aria-current="page"{{end}}>{{.T.docs}}</a>
+      <a href="{{.Href (print .Lang "/changelog/")}}"{{if .Current (print .Lang "/changelog/")}} aria-current="page"{{end}}>{{.T.changelog}}</a>
+      <a href="{{.Repo}}" class="ext" rel="noopener">{{.T.github}}</a>
+    </nav>
+    <div class="top-tools">
+      <button type="button" class="search-btn" data-search aria-label="{{.T.searchDocs}}" aria-keyshortcuts="Control+K Meta+K /">{{icon "search"}}<span class="search-label">{{.T.search}}</span><kbd data-shortcut>Ctrl K</kbd></button>
+      <a class="icon-btn lang-btn" href="{{.OtherURL}}" hreflang="{{.Other}}" lang="{{.Other}}" data-lang="{{.Other}}" title="{{.T.language}}: {{.T.otherLang}}" aria-label="{{.T.language}}: {{.T.otherLang}}">{{icon "globe"}}<span>{{.T.otherLangShort}}</span></a>
+      <button type="button" class="icon-btn theme-btn" data-theme-toggle aria-label="{{.T.theme}}" title="{{.T.theme}}"><span class="t-system">{{icon "monitor"}}</span><span class="t-light">{{icon "sun"}}</span><span class="t-dark">{{icon "moon"}}</span></button>
+      <a class="icon-btn gh-btn" href="{{.Repo}}" rel="noopener" aria-label="{{.T.viewGitHub}}" title="{{.T.viewGitHub}}">{{icon "github"}}</a>
+    </div>
+  </div>
+</header>{{end}}
+
+{{define "sidebar"}}
+<aside class="sidebar" id="sidebar" aria-label="{{.T.docs}}">
+  <div class="sidebar-in">
+    <div class="sidebar-head">
+      <a class="brand" href="{{.Href (print .Lang "/")}}">{{template "mark" .}}<span>Dovela</span></a>
+      <button type="button" class="icon-btn" data-menu-close aria-label="{{.T.closeMenu}}">{{icon "x"}}</button>
+    </div>
+    <nav class="side-main" aria-label="Dovela">
+      <a href="{{.Href (print .Lang "/")}}"{{if eq .Kind "home"}} aria-current="page"{{end}}>{{icon "home"}}{{.T.home}}</a>
+      <a href="{{.Href (print .Lang "/changelog/")}}"{{if .Current (print .Lang "/changelog/")}} aria-current="page"{{end}}>{{icon "clock"}}{{.T.changelog}}</a>
+      <a href="{{.Repo}}" rel="noopener" class="ext">{{icon "github"}}{{.T.github}}</a>
+    </nav>
+    <nav class="side-docs" aria-label="{{.T.docs}}">
+      {{range .Nav}}
+      <p class="side-title">{{.Title}}</p>
+      <ul role="list">
+        {{range .Items}}<li><a href="{{$.Href .URL}}"{{if .External}} class="ext" rel="noopener"{{else if $.Current .URL}} aria-current="page"{{end}}>{{.Title}}</a></li>{{end}}
+      </ul>
+      {{end}}
+    </nav>
+  </div>
+</aside>
+<div class="scrim" data-menu-close hidden></div>{{end}}
+
+{{define "search"}}
+<dialog class="palette" id="search" aria-label="{{.T.searchDocs}}" data-index="{{.Href (print .Lang "/search.json")}}">
+  <div class="palette-in">
+    <div class="palette-field">
+      {{icon "search"}}
+      <input type="search" id="search-input" placeholder="{{.T.searchDocs}}" autocomplete="off" spellcheck="false" enterkeyhint="go" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-label="{{.T.searchDocs}}">
+      <button type="button" class="icon-btn" data-search-close aria-label="{{.T.searchClose}}"><kbd>Esc</kbd></button>
+    </div>
+    <ul class="palette-results" id="search-results" role="listbox" aria-label="{{.T.searchDocs}}"></ul>
+    <p class="palette-hint" id="search-hint">{{.T.searchHint}}</p>
+  </div>
+</dialog>
+<script type="application/json" id="client-text">{{json .Client}}</script>{{end}}
+
+{{define "footer"}}
+<footer class="foot" id="foot">
+  <div class="foot-in">
+    <div class="foot-brand">
+      <a class="brand" href="{{.Href (print .Lang "/")}}">{{template "mark" .}}<span>Dovela</span></a>
+      <p>{{.T.license}}<br>{{.T.generated}}</p>
+    </div>
+    <nav class="foot-col" aria-label="{{.T.footerDocs}}">
+      <p class="foot-title">{{.T.footerDocs}}</p>
+      <a href="{{.Href (print .Lang "/docs/getting-started/")}}">{{.T.gettingStarted}}</a>
+      <a href="{{.Href (print .Lang "/docs/")}}">{{.T.overview}}</a>
+      <a href="{{.Href (print .Lang "/changelog/")}}">{{.T.changelog}}</a>
+      <a href="https://pkg.go.dev/github.com/LautaroTiamat/dovela" rel="noopener" class="ext">{{.T.pkgGo}}</a>
+    </nav>
+    <nav class="foot-col" aria-label="{{.T.footerProject}}">
+      <p class="foot-title">{{.T.footerProject}}</p>
+      <a href="{{.Repo}}" rel="noopener" class="ext">{{.T.github}}</a>
+      <a href="{{.Repo}}/releases" rel="noopener" class="ext">{{.T.releases}}</a>
+      <a href="{{.Repo}}/wiki" rel="noopener" class="ext">{{.T.wiki}}</a>
+      <a href="{{.Href (print .Lang "/docs/contributing/")}}">{{.T.contributing}}</a>
+      <a href="{{.Repo}}/blob/{{.Ref}}/.github/CODE_OF_CONDUCT.md" rel="noopener" class="ext">{{.T.conduct}}</a>
+      <a href="{{.Repo}}/blob/{{.Ref}}/.github/SECURITY.md" rel="noopener" class="ext">{{.T.securityPolicy}}</a>
+    </nav>
+  </div>
+</footer>{{end}}
+
+{{define "body-start"}}
+<body>
+{{.Sprite}}
+<a class="skip" href="#content">{{.T.skip}}</a>
+<div class="loadbar" aria-hidden="true"></div>
+{{template "header" .}}{{end}}
+
+{{define "body-end"}}
+{{template "footer" .}}
+</body>
+</html>{{end}}

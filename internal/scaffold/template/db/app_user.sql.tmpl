@@ -1,0 +1,34 @@
+-- =============================================================================
+-- LOCAL ONLY: creates the login the application connects with. In test and
+-- production, the DBA creates it with these same minimal permissions.
+--
+-- Least privilege:
+--   * SELECT, INSERT, UPDATE, DELETE on schema dbo.
+--   * No DDL (CREATE, ALTER, DROP): only the migrations change the schema,
+--     with another credential.
+-- sqlcmd variables:
+--   APP_DB_USER      letters, digits and underscores only (db/migrate.sh checks it).
+--   APP_DB_PASSWORD  with every single quote doubled (' becomes ''), because it
+--                    goes inside N'...'. db/migrate.sh doubles them and passes
+--                    it as an environment variable, which sqlcmd also reads:
+--                    a password on the command line would show in ps.
+-- =============================================================================
+
+IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'$(APP_DB_USER)')
+    CREATE LOGIN [$(APP_DB_USER)] WITH PASSWORD = N'$(APP_DB_PASSWORD)', CHECK_POLICY = ON;
+ELSE
+    ALTER LOGIN [$(APP_DB_USER)] WITH PASSWORD = N'$(APP_DB_PASSWORD)';
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'$(APP_DB_USER)')
+    CREATE USER [$(APP_DB_USER)] FOR LOGIN [$(APP_DB_USER)] WITH DEFAULT_SCHEMA = dbo;
+GO
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::dbo TO [$(APP_DB_USER)];
+GO
+
+-- The migration history does not belong to the application: if it could write
+-- it, an SQL injection could mark migrations as applied, or clear the mark so
+-- they run again. DENY wins over the GRANT on the schema.
+DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.schema_migrations TO [$(APP_DB_USER)];
+GO

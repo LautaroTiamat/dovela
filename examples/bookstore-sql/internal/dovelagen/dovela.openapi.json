@@ -1,0 +1,902 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Bookstore SQL",
+    "version": "1.0.0",
+    "description": "A small catalog of books with stock and sales, built with Dovela on database/sql and sqldovela."
+  },
+  "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+  "tags": [
+    {
+      "name": "Books"
+    }
+  ],
+  "paths": {
+    "/api/v1/books": {
+      "post": {
+        "operationId": "books.create",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Adds a book to the catalog.",
+        "description": "The ISBN must be unique. The response carries a Location header with the URL of the new book.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewBookRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_input",
+              "invalid_json",
+              "unsupported_media_type"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "409": {
+            "description": "A book with this ISBN already exists.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "duplicate_isbn"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "422": {
+            "description": "The price must be greater than zero.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_price"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-dovela-errors": [
+          "duplicate_isbn",
+          "invalid_price"
+        ]
+      },
+      "get": {
+        "operationId": "books.list",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Returns a page of the catalog.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "After is the next field of the previous page.",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Size is the number of books per page.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "description": "Author keeps only the books of this author.",
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success: returns a page of the catalog.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_cursor",
+              "invalid_input"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [],
+        "x-dovela-errors": [
+          "invalid_cursor"
+        ]
+      }
+    },
+    "/api/v1/books/{id}": {
+      "get": {
+        "operationId": "books.get",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Returns one book.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID of the book.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "examples": [
+                42
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success: returns one book.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request input is not valid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_input"
+            ]
+          },
+          "404": {
+            "description": "The book does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "book_not_found"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [],
+        "x-dovela-errors": [
+          "book_not_found"
+        ]
+      },
+      "delete": {
+        "operationId": "books.delete",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Removes a book that was never sold.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID of the book.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "examples": [
+                42
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "400": {
+            "description": "The request input is not valid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_input"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "404": {
+            "description": "The book does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "book_not_found"
+            ]
+          },
+          "409": {
+            "description": "A book with recorded sales cannot be deleted.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "book_has_sales"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-dovela-errors": [
+          "book_has_sales",
+          "book_not_found"
+        ]
+      }
+    },
+    "/api/v1/books/{id}/sales": {
+      "post": {
+        "operationId": "books.sell",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Sells copies of a book.",
+        "description": "Stock and the sale record change atomically: either both are stored or neither is.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID of the book.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "examples": [
+                42
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success: sells copies of a book.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_input",
+              "invalid_json",
+              "unsupported_media_type"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "404": {
+            "description": "The book does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "book_not_found"
+            ]
+          },
+          "409": {
+            "description": "There are not enough copies in stock.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "out_of_stock"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-dovela-errors": [
+          "book_not_found",
+          "out_of_stock"
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Book": {
+        "type": "object",
+        "description": "Is a book as the API returns it.",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID identifies the book.",
+            "examples": [
+              42
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Title of the book.",
+            "examples": [
+              "The Left Hand of Darkness"
+            ]
+          },
+          "author": {
+            "type": "string",
+            "description": "Author of the book.",
+            "examples": [
+              "Ursula K. Le Guin"
+            ]
+          },
+          "isbn": {
+            "type": "string",
+            "description": "ISBN is the 13-digit ISBN.",
+            "examples": [
+              "9780441478125"
+            ]
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "PriceCents is the price in cents.",
+            "examples": [
+              1599
+            ]
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stock is the number of copies available.",
+            "examples": [
+              12
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "CreatedAt is when the book was added."
+          }
+        }
+      },
+      "BookPage": {
+        "type": "object",
+        "description": "Is a page of books.",
+        "properties": {
+          "items": {
+            "type": "array",
+            "description": "Items are the books of the page.",
+            "items": {
+              "$ref": "#/components/schemas/Book"
+            }
+          },
+          "next": {
+            "type": "string",
+            "description": "Next is the cursor of the next page, for after.",
+            "examples": [
+              "WyIzYjI0OGU1NSIsNDJd"
+            ]
+          }
+        }
+      },
+      "NewBookRequest": {
+        "type": "object",
+        "description": "Is the body of a book creation.",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title of the book.",
+            "maxLength": 200,
+            "examples": [
+              "The Left Hand of Darkness"
+            ]
+          },
+          "author": {
+            "type": "string",
+            "description": "Author of the book.",
+            "maxLength": 120,
+            "examples": [
+              "Ursula K. Le Guin"
+            ]
+          },
+          "isbn": {
+            "type": "string",
+            "description": "ISBN is the 13-digit ISBN, digits only.",
+            "pattern": "^[0-9]{13}$",
+            "examples": [
+              "9780441478125"
+            ]
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "PriceCents is the price in cents.",
+            "minimum": 1,
+            "maximum": 10000000,
+            "examples": [
+              1599
+            ]
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stock is the initial number of copies.",
+            "minimum": 0,
+            "maximum": 100000,
+            "examples": [
+              12
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "author",
+          "isbn"
+        ]
+      },
+      "SaleRequest": {
+        "type": "object",
+        "description": "Is the body of a sale.",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quantity is the number of copies sold.",
+            "minimum": 1,
+            "maximum": 100,
+            "examples": [
+              2
+            ]
+          }
+        },
+        "required": [
+          "quantity"
+        ]
+      },
+      "DovelaProblem": {
+        "type": "object",
+        "description": "An RFC 9457 problem detail.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Problem type URI."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary of the problem type."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable error code."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Request identifier, also sent in the X-Request-ID header."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Path of the offending field."
+                },
+                "rule": {
+                  "type": "string",
+                  "description": "Rule that failed."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Human-readable explanation."
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ]
+            }
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  }
+}

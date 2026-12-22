@@ -1,0 +1,56 @@
+// Package ports declares the interfaces between the core and the adapters.
+//
+//   - Inbound ports are the use cases the core offers. The services implement
+//     them, and the HTTP handlers call them.
+//   - Outbound ports are what the core needs, such as storage. The core declares
+//     them, and the database adapter implements them.
+//
+// Ports speak in domain types only, never in database rows or HTTP DTOs.
+package ports
+
+import (
+	"context"
+
+	"github.com/LautaroTiamat/dovela/page"
+
+	"{{.Module}}/internal/domain"
+)
+
+// TaskService is the use cases of tasks.
+type TaskService interface {
+	// List returns a page of tasks.
+	List(ctx context.Context, f domain.Filter) (page.Result[domain.Task], error)
+	// Get returns a task.
+	Get(ctx context.Context, id int64) (domain.Task, error)
+	// Create adds a task.
+	Create(ctx context.Context, d domain.TaskData) (domain.Task, error)
+	// Update replaces the data of a task, only if it still has one of the
+	// expected versions.
+	Update(ctx context.Context, id int64, d domain.TaskData, expected domain.Expected) (domain.Task, error)
+	// Delete removes a task, only if it still has one of the expected versions.
+	Delete(ctx context.Context, id int64, expected domain.Expected) error
+}
+
+// TaskRepository stores tasks.
+type TaskRepository interface {
+	// List returns the page of tasks the filter selects, newest first, and how
+	// many match in all.
+	List(ctx context.Context, f domain.Filter) ([]domain.Task, int64, error)
+	// Get returns a task, or domain.ErrTaskNotFound.
+	Get(ctx context.Context, id int64) (domain.Task, error)
+	// Create inserts a task and sets its ID, version and times.
+	Create(ctx context.Context, t *domain.Task) error
+	// Update saves a task that is still at version from and sets its new
+	// version, or returns domain.ErrTaskChanged.
+	Update(ctx context.Context, t *domain.Task, from domain.Version) error
+	// Delete removes a task that is still at version from, or returns
+	// domain.ErrTaskChanged.
+	Delete(ctx context.Context, id int64, from domain.Version) error
+}
+
+// UnitOfWork runs a function in a transaction.
+type UnitOfWork interface {
+	// WithinTx runs fn in a transaction: it commits if fn returns nil and
+	// rolls back otherwise.
+	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
+}

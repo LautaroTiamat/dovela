@@ -1,0 +1,28 @@
+name: Feature request / Propuesta
+description: Suggest a change or something new. / Sugiere un cambio o algo nuevo.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Spanish. Dovela never breaks applications within a major version (docs/COMPATIBILITY.md): proposals that need a breaking change wait for the next major version.
+        Puedes escribir en inglés o en español. Dovela nunca rompe aplicaciones dentro de una versión mayor (docs/es/COMPATIBILITY.md): las propuestas que necesitan un cambio incompatible esperan a la próxima versión mayor.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem / El problema
+      description: What you are trying to do and why it is hard today. / Qué intentas hacer y por qué hoy es difícil.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal / Propuesta
+      description: How it could work, from the point of view of an application. / Cómo podría funcionar, desde el punto de vista de una aplicación.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / Alternativas
+      description: What you tried or considered. / Qué probaste o consideraste.

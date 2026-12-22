@@ -1,0 +1,425 @@
+What the Go examples of README.md and docs/ take from the application around
+them, for examples.go, which compiles them.
+
+A section called "<document>: <text>" goes with the example of that document
+that contains the text. It holds Go declarations, without imports, and may have:
+
+	//returns (T, error)	the results of the function the statements are in
+	//wrap before @ after	code around an example that is a fragment
+
+The other sections are the packages of example.com/app, a made-up application.
+
+-- app/app.go --
+package app
+
+import (
+	"context"
+
+	"example.com/app/repo"
+
+	"github.com/LautaroTiamat/dovela/messaging"
+)
+
+type Mail interface{}
+
+type Jobs interface {
+	Publish(ctx context.Context, msgs ...messaging.Message) error
+}
+
+type SendInvoice struct{ ID int64 }
+
+type InvoiceService struct{}
+
+func NewInvoiceService(*repo.Repo, Mail, Jobs) *InvoiceService { return nil }
+
+func (*InvoiceService) Send(context.Context, SendInvoice) error { return nil }
+
+type HistoryService struct{}
+
+func NewHistoryService(*repo.Repo) *HistoryService { return nil }
+
+func (*HistoryService) Purge(context.Context) error { return nil }
+
+func (*HistoryService) SyncStock(context.Context) error { return nil }
+-- domain/domain.go --
+package domain
+
+import "github.com/LautaroTiamat/dovela/fault"
+
+type Version uint64
+
+type Book struct {
+	ID, Stock int64
+	Title     string
+	Version   Version
+}
+
+type Order struct{}
+
+type StockChange struct{}
+
+var (
+	ErrBookNotFound  = fault.NotFound("book_not_found", "The book does not exist.")
+	ErrBookChanged   = fault.PreconditionFailed("book_changed", "The book changed.")
+	ErrDuplicateISBN = fault.Conflict("duplicate_isbn", "There is a book with that ISBN.")
+)
+-- given/given.go --
+// Package given holds the variables that every example may use.
+package given
+
+import (
+	"context"
+
+	"example.com/app/domain"
+
+	"github.com/LautaroTiamat/dovela"
+	"github.com/LautaroTiamat/dovela/contrib/oteldovela"
+	"github.com/LautaroTiamat/dovela/contrib/sqldovela/outbox"
+	"github.com/LautaroTiamat/dovela/live"
+	"github.com/LautaroTiamat/dovela/messaging"
+)
+
+var (
+	Ctx    context.Context
+	Hub    *live.Hub[domain.StockChange]
+	Routes []messaging.Route
+	Srv    *dovela.Server
+	Store  *outbox.Store
+	Svc    *dovela.Service
+	Tel    *oteldovela.Telemetry
+)
+-- ports/ports.go --
+package ports
+
+import (
+	"context"
+
+	"example.com/app/domain"
+
+	"github.com/LautaroTiamat/dovela/live"
+)
+
+type CreateBook struct{ Title, ISBN string }
+
+type Catalog interface {
+	AddBook(context.Context, CreateBook) (*domain.Book, error)
+	Book(context.Context, int64) (domain.Book, error)
+	WatchStock(context.Context, string) live.Events[domain.StockChange]
+	SellBook(context.Context, int64, int) (domain.Book, error)
+}
+
+type Orders interface {
+	Create(context.Context, string, domain.Order) (struct{}, error)
+	Get(context.Context, string, int64) (*domain.Order, error)
+}
+
+type UnitOfWork interface {
+	WithinTx(context.Context, func(context.Context) error) error
+}
+
+type StockFeed interface {
+	Publish(context.Context, domain.StockChange) error
+}
+-- queries/queries.go --
+// Package queries has the shape of what sqlc generates for database/sql.
+package queries
+
+import (
+	"context"
+	"database/sql"
+)
+
+type DBTX interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+type Queries struct{}
+
+type Book struct{}
+
+func New(DBTX) *Queries { return nil }
+
+func (*Queries) GetBook(context.Context, int64) (Book, error) { return Book{}, nil }
+-- repo/repo.go --
+package repo
+
+import "gorm.io/gorm"
+
+type Repo struct{}
+
+func NewInvoiceRepository(*gorm.DB) *Repo { return nil }
+
+func NewHistoryRepository(*gorm.DB) *Repo { return nil }
+-- dovelagen/dovelagen.go --
+// Package dovelagen has the shape of what dovela generate writes.
+package dovelagen
+
+import "github.com/LautaroTiamat/dovela"
+
+type Deps struct{ DB, Hub, Invoices any }
+
+func New(Deps, ...dovela.Option) (*dovela.Server, error) { return nil, nil }
+-- README.md: h.catalog.AddBook(ctx --
+type BookHandler struct{ catalog ports.Catalog }
+type CreateBookInput struct{ Body struct{ Title, ISBN string } }
+type Book struct{}
+
+func toBook(*domain.Book) Book { return Book{} }
+-- docs/AUTHENTICATION.md: s.APIKeysNamed = --
+var s dovela.Settings
+var billingKey, opsKey string
+-- docs/AUTHENTICATION.md: NewAPIKeyRevocations --
+var client *redis.Client
+-- docs/AUTHENTICATION.md: //dovela:scope orders:write --
+type Order struct{}
+type CreateOrderInput struct{}
+type OrderHandler struct{}
+-- docs/AUTHENTICATION.md: h.orders.Create(ctx, caller.Subject --
+type Order = struct{}
+type CreateOrderInput struct{}
+type OrderHandler struct{ orders ports.Orders }
+
+func (CreateOrderInput) toDomain() domain.Order { return domain.Order{} }
+-- docs/AUTHENTICATION.md: h.orders.Get(ctx, caller.Subject --
+type Order struct{}
+type GetOrderInput struct{ ID int64 }
+type OrderHandler struct{ orders ports.Orders }
+type OrderStore struct{ db *sql.DB }
+
+func toOrder(*domain.Order) Order { return Order{} }
+-- docs/CONFIGURATION.md: func (c Config) Validate() error --
+type Config struct {
+	dovela.Settings
+	RequireIfMatch bool
+}
+-- docs/CONFIGURATION.md: s.Docs.AccessKey = docsKey --
+var key, docsKey string
+var deps dovelagen.Deps
+var log *slog.Logger
+-- docs/CONVENTIONS.md: type Catalog interface --
+type CreateBook struct{}
+-- docs/CONVENTIONS.md: gormdovela.Get[bookRow] --
+type BookStore struct{ db *gorm.DB }
+type bookRow struct{}
+
+func (bookRow) toDomain() domain.Book { return domain.Book{} }
+-- docs/CONVENTIONS.md: in GetBookInput) (Book, error) --
+type Book struct{}
+type GetBookInput struct{}
+type BookHandler struct{}
+-- docs/CONVENTIONS.md: func (h *H) M(ctx context.Context) error --
+type H struct{}
+type In struct{}
+type Out struct{}
+type Msg struct{}
+-- docs/CONVENTIONS.md: type SellBookInput struct --
+type SaleRequest struct{}
+-- docs/CONVENTIONS.md: etag.Versions[domain.Version](in.IfMatch) --
+type BookHandler struct{ catalog ports.Catalog }
+type GetBookInput struct{ ID int64 }
+type BookRequest struct{}
+type Book struct{}
+
+var in UpdateBookInput
+
+func toBook(domain.Book) Book { return Book{} }
+-- docs/CONVENTIONS.md: gormdovela.FindPage(q, f.Page --
+type Book struct{}
+type BookStore struct{ db *gorm.DB }
+type BookFilter struct{ Page page.Request }
+
+var r BookStore
+var f BookFilter
+var rows []Book
+
+func filter(q *gorm.DB, f BookFilter) *gorm.DB { return q }
+-- docs/CONVENTIONS.md: page.After{Cursor: in.After --
+var in ListBooksInput
+-- docs/CONVENTIONS.md: gormdovela.FindAfter(q, f.After --
+//returns (page.Window[Book], error)
+type Book struct{}
+type BookStore struct{ db *gorm.DB }
+type BookFilter struct{ After page.After }
+
+var r BookStore
+var f BookFilter
+var rows []Book
+
+func filter(q *gorm.DB, f BookFilter) *gorm.DB { return q }
+func toBooks([]Book) []Book                    { return nil }
+-- docs/CONVENTIONS.md: gormdovela.CursorAfter( --
+type Book struct{}
+
+var q *gorm.DB
+var p page.Request
+var rows []Book
+var keys []gormdovela.Key
+var next string
+var sortedByKeys func(*gorm.DB) *gorm.DB
+-- docs/CONVENTIONS.md: gormdovela.FindPageByKeys( --
+type Book struct{}
+type BookStore struct{ db *gorm.DB }
+type BookFilter struct{ Page page.Request }
+
+var r BookStore
+var f BookFilter
+var rows []Book
+var keys []gormdovela.Key
+
+func filter(q *gorm.DB, f BookFilter) *gorm.DB { return q }
+func withAuthor(q *gorm.DB) *gorm.DB           { return q }
+-- docs/CONVENTIONS.md: page.EncodeCursor(order --
+//returns (page.Window[Book], error)
+type Book struct{ Price, ID int64 }
+
+var q *sql.DB
+var a page.After
+var books []Book
+var err error
+-- docs/DATABASES.md: queries.New( --
+type BookStore struct{ db *sql.DB }
+-- docs/DATABASES.md: sqldovela.WithinTx(ctx, u.db, fn) --
+type UnitOfWork struct{ db *sql.DB }
+-- docs/DATABASES.md: gormdovela.Setup(svc, cfg.DB.Dialector --
+var cfg Config
+-- docs/IDEMPOTENCY.md: type IdempotencyStore interface --
+type IdempotencyEntry = dovela.IdempotencyEntry
+
+// The interface shown is the one Dovela has.
+var _ dovela.IdempotencyStore = IdempotencyStore(nil)
+var _ IdempotencyStore = dovela.IdempotencyStore(nil)
+-- docs/JOBS.md: app.NewInvoiceService( --
+var mail app.Mail
+-- docs/JOBS.md: type Jobs interface --
+type NewInvoice struct{}
+type SendInvoice struct{ ID int64 }
+type InvoiceService struct {
+	tx       ports.UnitOfWork
+	invoices interface {
+		Create(context.Context, NewInvoice) (int64, error)
+	}
+	jobs Jobs
+}
+
+// What the text says of the port and of the job.
+var _ Jobs = (*queue.Queue)(nil)
+var _ = messaging.HandleJSON((*InvoiceService)(nil).Send)
+-- docs/JOBS.md: reminders.PublishAll(ctx) --
+var s *schedule.Scheduler
+var reminders interface{ PublishAll(context.Context) error }
+-- docs/JOBS.md: tel.ObserveQueue(jobs) --
+var jobs *queue.Queue
+-- docs/REALTIME.md: type StockChange struct --
+type BookHandler struct{ catalog ports.Catalog }
+
+func toStockChange(domain.StockChange) StockChange { return StockChange{} }
+-- docs/REALTIME.md: range job.Progress(ctx) --
+//returns (live.Events[Progress], error)
+type Progress struct{}
+
+var job interface {
+	Progress(context.Context) iter.Seq[Progress]
+}
+-- docs/REALTIME.md: svc.OnStop(hub.Close) --
+var db *gorm.DB
+-- docs/REALTIME.md: f.hub.Subscribe(ctx, after, "stock") --
+type StockFeed struct{ hub *live.Hub[domain.StockChange] }
+-- docs/REALTIME.md: s.feed.Publish(ctx, change) --
+var s struct {
+	uow  ports.UnitOfWork
+	feed ports.StockFeed
+}
+var change domain.StockChange
+-- docs/REALTIME.md: messaging.PublishFeeds(broker, feed) --
+var db *sql.DB
+var broker messaging.Publisher
+var cfg struct{ Outbox messaging.RelaySettings }
+-- docs/REALTIME.md: s.feed.Publish(ctx, "stock", "stock", change) --
+var s struct {
+	uow  ports.UnitOfWork
+	feed *messaging.Feed[domain.StockChange]
+}
+var change domain.StockChange
+-- docs/REALTIME.md: redisdovela.Setup(svc, cfg.Redis) --
+var cfg struct{ Redis redisdovela.Settings }
+-- docs/REALTIME.md: redis.NewClusterClient( --
+var nodes []string
+-- docs/REALTIME.md: type Sale struct --
+type BookHandler struct{ catalog ports.Catalog }
+type StockChange struct{}
+type TillInput struct{ After string }
+
+func toStockChange(domain.StockChange) StockChange { return StockChange{} }
+-- docs/RESILIENCE.md: redisdovela.Setup(svc, c.Redis) --
+type Config struct{ Redis redisdovela.Settings }
+-- docs/RULES.md: ORDER BY "+column --
+var q *sql.DB
+var column string
+-- docs/SCHEDULING.md: "close-month" --
+var s *schedule.Scheduler
+var billing interface{ CloseMonth(context.Context) error }
+-- docs/SCHEDULING.md: tel.ObserveTasks(s) --
+var c struct{ Schedule schedule.Settings }
+var store schedule.Store
+-- docs/SCHEDULING.md: registerTasks(s, history) --
+var t *testing.T
+var history *app.HistoryService
+
+func registerTasks(*schedule.Scheduler, *app.HistoryService) {}
+-- docs/TRANSPORTS.md: srv.Invoke(ctx --
+var key string
+-- docs/TRANSPORTS.md: type Events interface --
+type Outbox struct{ out *messaging.Outbox }
+type BookSold struct {
+	BookID   int64
+	Quantity int
+}
+
+var _ Events = (*Outbox)(nil)
+-- docs/TRANSPORTS.md: s.books.RecordSale( --
+var s struct {
+	uow   ports.UnitOfWork
+	books interface {
+		RecordSale(context.Context, int64, int) error
+	}
+	events interface {
+		BookSold(context.Context, int64, int) error
+	}
+}
+var id int64
+var qty int
+-- docs/TRANSPORTS.md: streams.Setup(svc, c.Redis, c.Streams) --
+var c struct {
+	Redis   redisdovela.Settings
+	Streams streams.Settings
+	Outbox  messaging.RelaySettings
+}
+-- docs/TRANSPORTS.md: {c.EventsKey} --
+var broker messaging.Subscriber
+var c struct{ EventsKey string }
+-- docs/TRANSPORTS.md: messaging.HandleJSON(stats.BookSold) --
+//wrap var _ = []messaging.Route{ @ }
+type BookSold struct{}
+
+var stats interface {
+	BookSold(context.Context, BookSold) error
+}
+-- docs/TRANSPORTS.md: c.Signing.Signer() --
+var broker messaging.Subscriber
+var c struct{ Signing messaging.SigningSettings }
+-- docs/TRANSPORTS.md: rabbitdovela.Settings --
+var c Config
+-- docs/TRANSPORTS.md: kafkadovela.Settings --
+var c Config
+-- docs/TRANSPORTS.md: messaging.DeadLetterConsole( --
+var broker messaging.DeadLetterQueue
+-- docs/TRANSPORTS.md: tel.RelayHooks() --
+var broker interface {
+	messaging.Publisher
+	messaging.Subscriber
+	messaging.DeadLetterQueue
+}
+var c struct{ Outbox messaging.RelaySettings }

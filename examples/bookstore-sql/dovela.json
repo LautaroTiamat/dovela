@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app": {
+    "name": "Bookstore SQL",
+    "version": "1.0.0",
+    "description": "A small catalog of books with stock and sales, built with Dovela on database/sql and sqldovela."
+  },
+  "output": "internal/dovelagen",
+  "database": {"outages": true},
+  "layers": {
+    "domain": ["internal/domain"],
+    "ports": ["internal/ports"],
+    "application": ["internal/app"],
+    "inbound": ["internal/adapters/rest"],
+    "outbound": ["internal/adapters/store", "internal/adapters/events"]
+  },
+  "security": {
+    "default": "apikey",
+    "apiKeyHeader": "X-API-Key"
+  }
+}
