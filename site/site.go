@@ -30,7 +30,11 @@ var files embed.FS
 
 type config struct {
 	root, out, base, repo, ref, cname string
+	analytics                         string // token of Cloudflare Web Analytics, or empty
 }
+
+// analyticsToken is the form of a token of Cloudflare Web Analytics.
+var analyticsToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // site is the state of a build.
 type site struct {
@@ -58,6 +62,9 @@ func build(cfg config) (*site, error) {
 	u, err := url.Parse(cfg.base)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("-base %q is not an absolute URL", cfg.base)
+	}
+	if cfg.analytics != "" && !analyticsToken.MatchString(cfg.analytics) {
+		return nil, errors.New("-analytics is not a token of Cloudflare Web Analytics (32 hexadecimal digits)")
 	}
 	s := &site{config: cfg, path: u.Path, search: map[string][]searchEntry{}, nav: map[string][]navGroup{}}
 	if s.c, err = loadDocs(cfg.root); err != nil {
@@ -353,6 +360,7 @@ func (p *page) Abs(path string) string   { return p.S.base + path }
 func (p *page) Version() string          { return p.S.version }
 func (p *page) Repo() string             { return p.S.repo }
 func (p *page) Ref() string              { return p.S.ref }
+func (p *page) Analytics() string        { return p.S.analytics }
 func (p *page) Mark() template.HTML      { return p.S.mark }
 func (p *page) Sprite() template.HTML    { return p.S.sprite }
 
@@ -372,7 +380,7 @@ func (s *site) newPage(lang, kind, path string, alt map[string]string) *page {
 	for _, k := range clientKeys {
 		client[k] = ui[lang][k]
 	}
-	p := &page{S: s, T: ui[lang], Lang: lang, Other: other, Kind: kind, Path: path, Alt: alt, Nav: s.nav[lang], Client: client, CSP: csp(themeScript)}
+	p := &page{S: s, T: ui[lang], Lang: lang, Other: other, Kind: kind, Path: path, Alt: alt, Nav: s.nav[lang], Client: client, CSP: s.csp(themeScript)}
 	p.OtherURL = s.path + alt[other]
 	return p
 }
@@ -517,14 +525,19 @@ const themeScript = `try{var t=localStorage.getItem("dovela-theme");if(t==="ligh
 const langScript = `(function(){var l;try{l=localStorage.getItem("dovela-lang")}catch(e){}if(l!=="en"&&l!=="es"){l="en";var a=navigator.languages||[navigator.language||""];for(var i=0;i<a.length;i++){var c=String(a[i]).slice(0,2).toLowerCase();if(c==="en"||c==="es"){l=c;break}}}location.replace(l+"/"+location.search+location.hash)})()`
 
 // csp is the Content-Security-Policy of a page: its own files, and the inline
-// scripts by hash.
-func csp(scripts ...string) string {
-	src := "'self'"
+// scripts by hash. With analytics, also the script of Cloudflare Web Analytics
+// and the address it reports to.
+func (s *site) csp(scripts ...string) string {
+	src, connect := "'self'", "'self'"
 	for _, sc := range scripts {
 		sum := sha256.Sum256([]byte(sc))
 		src += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
-	return "default-src 'self'; script-src " + src + "; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
+	if s.analytics != "" {
+		src += " https://static.cloudflareinsights.com"
+		connect += " https://cloudflareinsights.com"
+	}
+	return "default-src 'self'; script-src " + src + "; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src " + connect + "; object-src 'none'; base-uri 'self'; form-action 'none'"
 }
 
 // special writes the root, 404.html, the sitemap, robots.txt, the files of
@@ -532,7 +545,7 @@ func csp(scripts ...string) string {
 func (s *site) special() error {
 	p := s.newPage("en", "root", "", map[string]string{"en": "en/", "es": "es/"})
 	p.Title, p.Description = ui["en"]["homeTitle"], s.homeDescription("en")
-	p.CSP = csp(themeScript, langScript)
+	p.CSP = s.csp(themeScript, langScript)
 	if err := s.render("root", p); err != nil {
 		return err
 	}
