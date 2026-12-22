@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/LautaroTiamat/dovela"
@@ -265,19 +267,43 @@ func TestServerDownAtStart(t *testing.T) {
 
 func TestTopicDeleted(t *testing.T) {
 	s := server(t)
-	b := broker(t, s)
+	var logs hookLog
+	b := broker(t, s, WithLogger(slog.New(slog.NewTextHandler(writer(func(p []byte) { logs.add("%s", p) }), nil))))
 	remove := func(n string) error {
 		_, err := b.adm.DeleteTopics(context.Background(), n)
+		logs.add("%s test: deleted %s: %v", time.Now().Format(time.StampMicro), n, err)
 		return err
 	}
 	var got received
 	var fail atomic.Bool
 	subscribe(t, b, "g", []string{"a"}, func(_ context.Context, d messaging.Delivery) error {
+		logs.add("%s test: delivered %s, attempt %d", time.Now().Format(time.StampMicro), d.ID, d.Attempt)
 		if fail.Swap(false) {
 			return errors.Join(errors.New("its retries are gone"), remove(b.retry("g", "a")))
 		}
 		got.add(d)
 		return nil
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, d := range got.all() {
+				t.Logf("delivered %s, attempt %d", d.ID, d.Attempt)
+			}
+			for _, l := range logs.all() {
+				t.Log(l)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			ends, err := b.adm.ListEndOffsets(ctx, b.events("a"), b.retry("g", "a"))
+			ends.Each(func(o kadm.ListedOffset) { t.Logf("end of %s/%d: %d", o.Topic, o.Partition, o.Offset) })
+			committed, err2 := b.adm.FetchOffsets(ctx, b.s.Prefix+"g")
+			committed.Each(func(o kadm.OffsetResponse) {
+				t.Logf("committed %s/%d: %d %q", o.Topic, o.Partition, o.At, o.Metadata)
+			})
+			if err != nil || err2 != nil {
+				t.Log(err, err2)
+			}
+		}
 	})
 	publish(t, b, messaging.Message{ID: "0", Topic: "a"})
 	eventually(t, "the first", func() bool { return len(got.all()) == 1 })
@@ -293,6 +319,46 @@ func TestTopicDeleted(t *testing.T) {
 	eventually(t, "the retry", func() bool {
 		return slices.ContainsFunc(got.all(), func(d messaging.Delivery) bool { return d.ID == "2" && d.Attempt == 2 })
 	})
+}
+
+// TestStoppedWhileMoving: a message that failed after others of its partition
+// were handled, and whose retry was not stored yet when its consumer stopped,
+// is delivered again as its next attempt.
+func TestStoppedWhileMoving(t *testing.T) {
+	s := server(t)
+	s.Partitions = 1
+	auto := s
+	create := func() {
+		if err := broker(t, auto).prepare(t.Context(), "g", []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	s.ManualTopics = true // the retries cannot be stored while their topic is missing
+	b := broker(t, s)
+	var got received
+	stop := subscribe(t, b, "g", []string{"a"}, func(_ context.Context, d messaging.Delivery) error {
+		got.add(d)
+		if d.ID == "2" {
+			return errors.New("not now")
+		}
+		return nil
+	})
+	publish(t, b, messaging.Message{ID: "1", Topic: "a"})
+	eventually(t, "the first", func() bool { return lag(t, b, "g", b.events("a")) == 0 && len(got.all()) == 1 })
+	if _, err := b.adm.DeleteTopics(t.Context(), b.retry("g", "a")); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, b, messaging.Message{ID: "2", Topic: "a"})
+	eventually(t, "the second", func() bool { return len(got.all()) == 2 })
+	stop()
+	create()
+	var again received
+	subscribe(t, broker(t, s), "g", []string{"a"}, again.ok)
+	eventually(t, "the second again", func() bool { return len(again.all()) > 0 })
+	if ds := again.all(); ds[0].ID != "2" || ds[0].Attempt != 2 {
+		t.Errorf("delivered %s, attempt %d; want 2, attempt 2", ds[0].ID, ds[0].Attempt)
+	}
 }
 
 // TestStopLeavesTheRest: a consumer that stops finishes what it is doing and

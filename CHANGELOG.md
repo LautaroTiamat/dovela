@@ -4,7 +4,9 @@ All notable changes are listed here, newest first. Dovela follows [semantic vers
 
 ## Unreleased
 
-No changes yet.
+### Fixed
+
+- **kafkadovela: a failed delivery is counted when its retry cannot be stored before the consumer stops.** If the partition was given up while a failed message was moving to its retry topic, Kafka delivered the message again with the same `Attempt`. The next delivery now reports the next attempt.
 
 ## v1.0.0
 

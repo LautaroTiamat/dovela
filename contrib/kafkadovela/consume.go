@@ -105,6 +105,8 @@ type item struct {
 	due  time.Time // retries: not before
 	lost int       // deliveries that ended without an outcome
 	done bool      // handled, or safe in another topic
+	// counted: the start mark at the committed offset counts this delivery.
+	counted bool
 }
 
 // partition is the state of a partition this replica has.
@@ -638,7 +640,7 @@ func (c *consumer) begin(p *partition, first *item) {
 	p.marking = false
 	if ok {
 		p.marked = true
-		first.lost = p.starts
+		first.lost, first.counted = p.starts, true
 		if p.starts >= suspicious {
 			p.careful = first.r.Offset + int64(c.b.s.Prefetch)
 			c.b.log.Warn("kafkadovela: replicas stopped again and again while handling the first messages of a partition; handling them one at a time", "group", c.group, "kafka_topic", p.topic, "partition", p.n, "offset", first.r.Offset, "times", p.starts)
@@ -670,6 +672,13 @@ func (c *consumer) handle(p *partition, it *item) {
 	done := c.process(p, it)
 	c.mu.Lock()
 	it.done = done
+	if !done && !it.counted && len(p.queue) > 0 && p.queue[0] == it {
+		// It ran, and the partition was given up before its outcome was
+		// stored: Kafka delivers it again, first, from the offset to
+		// commit, where progress took the mark away. The mark counts this
+		// delivery, so the next one is the next attempt.
+		p.meta, p.dirty = mark+"1", true
+	}
 	n := 0
 	for ; n < len(p.queue) && p.queue[n].done; n++ {
 		p.offset, p.epoch, p.meta, p.dirty = p.queue[n].r.Offset+1, p.queue[n].r.LeaderEpoch, "", true
