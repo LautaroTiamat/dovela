@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-func mustZone(t testing.TB, name string) *time.Location {
+// mustZone takes *testing.T, not testing.TB: ClusterFuzzLite builds this file
+// with a replacement of package testing that has no TB (see
+// .clusterfuzzlite/build.sh).
+func mustZone(t *testing.T, name string) *time.Location {
 	t.Helper()
 	loc, err := zone(name)
 	if err != nil {
@@ -274,16 +277,3 @@ func TestLatest(t *testing.T) {
 type stuck struct{}
 
 func (stuck) Next(time.Time) time.Time { return time.Date(2026, 1, 1, 5, 0, 0, 0, time.UTC) }
-
-func BenchmarkCronNext(b *testing.B) {
-	for _, expr := range []string{"0 3 * * *", "*/5 * * * *", "0 0 29 2 *"} {
-		b.Run(strings.ReplaceAll(expr, " ", "_"), func(b *testing.B) {
-			c, _ := ParseCron(expr, mustZone(b, "Europe/Madrid"))
-			at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-			b.ReportAllocs()
-			for b.Loop() {
-				c.Next(at)
-			}
-		})
-	}
-}
