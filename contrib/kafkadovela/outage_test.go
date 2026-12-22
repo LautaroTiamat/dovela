@@ -361,6 +361,48 @@ func TestStoppedWhileMoving(t *testing.T) {
 	}
 }
 
+// TestStoppedWhileMovingSeveral: every message that failed while others ran
+// along with it, and whose retry was not stored yet when its consumer
+// stopped, is delivered again as its next attempt, not only the first.
+func TestStoppedWhileMovingSeveral(t *testing.T) {
+	s := server(t)
+	s.Partitions, s.Concurrency = 1, 3
+	auto := s
+	create := func() {
+		if err := broker(t, auto).prepare(t.Context(), "g", []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	s.ManualTopics = true // the retries cannot be stored while their topic is missing
+	b := broker(t, s)
+	var got received
+	stop := subscribe(t, b, "g", []string{"a"}, func(_ context.Context, d messaging.Delivery) error {
+		got.add(d)
+		if d.ID != "0" {
+			return errors.New("not now")
+		}
+		return nil
+	})
+	publish(t, b, messaging.Message{ID: "0", Topic: "a"})
+	eventually(t, "the first", func() bool { return lag(t, b, "g", b.events("a")) == 0 && len(got.all()) == 1 })
+	if _, err := b.adm.DeleteTopics(t.Context(), b.retry("g", "a")); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, b, messaging.Message{ID: "1", Topic: "a"}, messaging.Message{ID: "2", Topic: "a"}, messaging.Message{ID: "3", Topic: "a"})
+	eventually(t, "the others", func() bool { return len(got.all()) == 4 })
+	stop()
+	create()
+	var again received
+	subscribe(t, broker(t, s), "g", []string{"a"}, again.ok)
+	eventually(t, "the others again", func() bool { return len(again.all()) >= 3 })
+	for _, d := range again.all() {
+		if d.ID == "0" || d.Attempt != 2 {
+			t.Errorf("delivered %s, attempt %d; want 1, 2 and 3, attempt 2", d.ID, d.Attempt)
+		}
+	}
+}
+
 // TestStopLeavesTheRest: a consumer that stops finishes what it is doing and
 // leaves what it had only received.
 func TestStopLeavesTheRest(t *testing.T) {
