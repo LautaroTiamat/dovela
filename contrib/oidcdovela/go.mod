@@ -3,7 +3,7 @@ module github.com/LautaroTiamat/dovela/contrib/oidcdovela
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.0.0
+	github.com/LautaroTiamat/dovela v1.0.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 )
 

@@ -4,9 +4,21 @@ All notable changes are listed here, newest first. Dovela follows [semantic vers
 
 ## Unreleased
 
+No changes yet.
+
+## v1.0.1
+
+### Added
+
+- **A container image of the `dovela` command**, `ghcr.io/lautarotiamat/dovela`, for linux/amd64 and linux/arm64. Each release publishes it with signed build provenance, so projects that do not install Go tools can run, for example, `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.0.1 check` ([releasing](docs/RELEASING.md)).
+
 ### Fixed
 
-- **kafkadovela: a failed delivery is counted when its retry cannot be stored before the consumer stops.** If the partition was given up while a failed message was moving to its retry topic, Kafka delivered the message again with the same `Attempt`. The next delivery now reports the next attempt.
+- **kafkadovela: deliveries that end without an outcome are counted.** When a consumer gave a partition up (a stop, a rebalance or a deleted topic) while a failed message was moving to its retry topic, or while a message was still running, Kafka delivered the message again with the same `Attempt`. Every such message, not only the first of its partition, now reports the next attempt, so `MaxAttempts` holds. The counts travel in the metadata of the commit; a v1.0.0 replica reads them as no count, only during a rolling upgrade.
+
+### Changed
+
+- The base images of `cmd/dovela/Dockerfile` are pinned by digest, and the image builds the command for the platform it targets (`docker buildx build --platform`).
 
 ## v1.0.0
 
