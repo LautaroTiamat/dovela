@@ -316,6 +316,9 @@ func TestStopLeavesTheRest(t *testing.T) {
 	if len(first.all()) != 1 {
 		t.Errorf("handled %d after the stop", len(first.all())-1)
 	}
+	// RabbitMQ may count the stopped consumer for a moment: subscribe waits
+	// for one more consumer than it finds, so wait for none first.
+	eventually(t, "no consumer of a", func() bool { return inspect(b, b.queue("g", "a")).Consumers == 0 })
 	subscribe(t, broker(t, s), "g", []string{"a"}, rest.ok)
 	eventually(t, "the other 19", func() bool { return len(rest.all()) == 19 })
 }

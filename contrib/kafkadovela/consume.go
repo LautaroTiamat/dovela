@@ -105,8 +105,6 @@ type item struct {
 	due  time.Time // retries: not before
 	lost int       // deliveries that ended without an outcome
 	done bool      // handled, or safe in another topic
-	// counted: the start mark at the committed offset counts this delivery.
-	counted bool
 }
 
 // partition is the state of a partition this replica has.
@@ -136,6 +134,10 @@ type partition struct {
 	marked  bool
 	ran     bool   // a message started, so the mark says something
 	meta    string // to commit with offset
+	// Deliveries without an outcome of messages after the one at the
+	// committed offset, by offset, read from the commit: a replica gave the
+	// partition up while they ran or waited.
+	again map[int64]int
 	// After a few, messages run one at a time up to this offset, each
 	// committed before the next. Then the first one is the one that kills.
 	careful int64
@@ -411,7 +413,88 @@ func (c *consumer) assigned(_ context.Context, _ *kgo.Client, m map[string][]int
 }
 
 // mark is what the metadata of a commit starts with when it counts starts.
+// The count is of the message at the committed offset. Counts of later
+// messages may follow, as ";offset:count" each. A replica of v1.0.0 reads
+// such metadata as no count: only during a rolling upgrade, and only for
+// those messages.
 const mark = "dovela:starts="
+
+// maxMeta bounds the metadata of a commit, well below the 4096 bytes Kafka
+// accepts by default (offset.metadata.max.bytes). Counts that do not fit are
+// left out: those messages report an attempt again.
+const maxMeta = 1024
+
+// parseMark reads the metadata of a commit: the count of the message at the
+// committed offset, and those of later messages. ok is false without a mark.
+func parseMark(meta string) (starts int, again map[int64]int, ok bool) {
+	s, ok := strings.CutPrefix(meta, mark)
+	if !ok {
+		return 0, nil, false
+	}
+	first, rest, _ := strings.Cut(s, ";")
+	starts, _ = strconv.Atoi(first)
+	for e := range strings.SplitSeq(rest, ";") {
+		o, n, _ := strings.Cut(e, ":")
+		offset, err1 := strconv.ParseInt(o, 10, 64)
+		count, err2 := strconv.Atoi(n)
+		if err1 != nil || err2 != nil || offset < 0 || count <= 0 {
+			continue
+		}
+		if again == nil {
+			again = map[int64]int{}
+		}
+		again[offset] = count
+	}
+	return max(starts, 0), again, true
+}
+
+// metadata is what to commit with the offset of p: its meta, and the counts
+// of the messages that the next replica would otherwise deliver as the same
+// attempt again. Once p is given up, a message that started and has no
+// outcome stored ended without one: that delivery counts too. The caller
+// holds c.mu.
+func (p *partition) metadata() string {
+	given := p.live.Err() != nil
+	meta, rest := p.meta, ""
+	add := func(offset int64, n int) {
+		if e := ";" + strconv.FormatInt(offset, 10) + ":" + strconv.Itoa(n); len(mark)+len(meta)+len(rest)+len(e) <= maxMeta {
+			rest += e
+		}
+	}
+	last := p.offset - 1
+	for i, it := range p.queue {
+		last = it.r.Offset
+		ended := given && i < p.next && !it.done
+		n := it.lost
+		if ended {
+			n++
+		}
+		switch {
+		case it.done || n == 0:
+		case i == 0:
+			// The first that is not done is the one at the committed offset:
+			// Kafka delivers it first, and the mark counts it. A mark of the
+			// start of the partition counts it already, unless it ran.
+			if ended || meta == "" {
+				meta = mark + strconv.Itoa(n)
+			}
+		default:
+			add(it.r.Offset, n)
+		}
+	}
+	for _, offset := range slices.Sorted(maps.Keys(p.again)) {
+		if offset > last {
+			add(offset, p.again[offset])
+		}
+	}
+	if rest == "" {
+		return meta
+	}
+	if meta == "" {
+		meta = mark + "0"
+	}
+	return meta + rest
+}
 
 // fetched reads the marks of the partitions just assigned.
 func (c *consumer) fetched(_ context.Context, _ *kgo.Client, resp *kmsg.OffsetFetchResponse) error {
@@ -424,8 +507,8 @@ func (c *consumer) fetched(_ context.Context, _ *kgo.Client, resp *kmsg.OffsetFe
 		}
 		p.expect, p.offset = offset, offset
 		if meta != nil {
-			if s, ok := strings.CutPrefix(*meta, mark); ok {
-				p.starts, _ = strconv.Atoi(s)
+			if starts, again, ok := parseMark(*meta); ok {
+				p.starts, p.again = starts, again
 			}
 		}
 	}
@@ -470,6 +553,13 @@ func (c *consumer) release(m map[string][]int32, owned bool) {
 		// A handler that takes longer goes on, and its message is delivered
 		// to another replica too.
 		c.idle(ps, rebalanceTimeout-10*time.Second)
+		c.mu.Lock()
+		for _, p := range ps {
+			// Started and not done: still running, or ended without an
+			// outcome. Its delivery counts (metadata).
+			p.dirty = p.dirty || p.next > 0
+		}
+		c.mu.Unlock()
 		c.unmark(ps)
 		c.commit(ps, true)
 	}
@@ -534,6 +624,10 @@ func (c *consumer) take(fs kgo.Fetches) {
 		for _, r := range f.Records {
 			p.expect = r.Offset + 1
 			it := &item{r: r}
+			if n, ok := p.again[r.Offset]; ok {
+				it.lost = n
+				delete(p.again, r.Offset)
+			}
 			if ms := getInt(r, headerDue); ms != 0 {
 				// Never later than the delay from now, whatever the clock of the
 				// other replica said.
@@ -640,7 +734,9 @@ func (c *consumer) begin(p *partition, first *item) {
 	p.marking = false
 	if ok {
 		p.marked = true
-		first.lost, first.counted = p.starts, true
+		// A count of the commit may name the first message too: a replica
+		// that gave the partition up before it received anything.
+		first.lost = max(first.lost, p.starts)
 		if p.starts >= suspicious {
 			p.careful = first.r.Offset + int64(c.b.s.Prefetch)
 			c.b.log.Warn("kafkadovela: replicas stopped again and again while handling the first messages of a partition; handling them one at a time", "group", c.group, "kafka_topic", p.topic, "partition", p.n, "offset", first.r.Offset, "times", p.starts)
@@ -672,12 +768,11 @@ func (c *consumer) handle(p *partition, it *item) {
 	done := c.process(p, it)
 	c.mu.Lock()
 	it.done = done
-	if !done && !it.counted && len(p.queue) > 0 && p.queue[0] == it {
+	if !done {
 		// It ran, and the partition was given up before its outcome was
-		// stored: Kafka delivers it again, first, from the offset to
-		// commit, where progress took the mark away. The mark counts this
-		// delivery, so the next one is the next attempt.
-		p.meta, p.dirty = mark+"1", true
+		// stored: Kafka delivers it again. The commit counts this delivery
+		// (metadata), so the next one is the next attempt.
+		p.dirty = true
 	}
 	n := 0
 	for ; n < len(p.queue) && p.queue[n].done; n++ {
@@ -733,7 +828,7 @@ func (c *consumer) commit(ps []*partition, now bool) {
 	for _, p := range ps {
 		if p.dirty {
 			p.dirty = false
-			offsets[p.place] = commitment{offset: p.offset, epoch: p.epoch, meta: p.meta}
+			offsets[p.place] = commitment{offset: p.offset, epoch: p.epoch, meta: p.metadata()}
 		}
 	}
 	c.mu.Unlock()

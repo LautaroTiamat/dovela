@@ -4,7 +4,7 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Use GitHub's **private vulnerability reporting** on this repository (Security → Report a vulnerability). Include a description, the affected version and, if possible, a reproduction. You will get an answer within a few days. Fixes are released as patch versions and announced in the changelog.
+Please do not open a public issue. Use GitHub's **private vulnerability reporting** on this repository: [Security → Report a vulnerability](https://github.com/LautaroTiamat/dovela/security/advisories/new). Include a description, the affected version and, if possible, a reproduction. You will get an answer within a few days. Fixes are released as patch versions and announced in the changelog.
 
 ## Supported versions
 
@@ -22,7 +22,7 @@ How Dovela protects an application, and what an operator must do, is in [docs/SE
 
 ### Cómo informar una vulnerabilidad
 
-No abras un issue público. Usa el **informe privado de vulnerabilidades** de GitHub en este repositorio (Security → Report a vulnerability). Incluye una descripción, la versión afectada y, si es posible, una forma de reproducirla. Recibirás una respuesta en pocos días. Las correcciones se publican como versiones de parche y se anuncian en el changelog.
+No abras un issue público. Usa el **informe privado de vulnerabilidades** de GitHub en este repositorio: [Security → Report a vulnerability](https://github.com/LautaroTiamat/dovela/security/advisories/new). Incluye una descripción, la versión afectada y, si es posible, una forma de reproducirla. Recibirás una respuesta en pocos días. Las correcciones se publican como versiones de parche y se anuncian en el changelog.
 
 ### Versiones con soporte
 

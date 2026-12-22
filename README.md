@@ -2,7 +2,7 @@
 
 **English** · [Español](README.es.md)
 
-[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
+[![CI](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LautaroTiamat/dovela/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/LautaroTiamat/dovela.svg)](https://pkg.go.dev/github.com/LautaroTiamat/dovela) [![Release](https://img.shields.io/github/v/release/LautaroTiamat/dovela)](https://github.com/LautaroTiamat/dovela/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LautaroTiamat/dovela/badge)](https://scorecard.dev/viewer/?uri=github.com/LautaroTiamat/dovela) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18578/badge)](https://www.bestpractices.dev/projects/18578) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/LautaroTiamat/dovela/blob/main/LICENSE)
 
 *A dovela (voussoir) is one of the wedge-shaped stones of an arch. Each stone supports the others, and the keystone holds them in place.*
 
@@ -155,6 +155,8 @@ Diagrams, including the SVG and Mermaid downloads, use the language of the reade
 | `dovela version` | Prints the version of Dovela. |
 
 The `init`, `generate`, `check`, `openapi` and `diagram` commands accept `-C <dir>` to run in another directory of the module. The `build` command accepts it as its first argument. Diagrams are produced in SVG unless `-format mermaid` is given.
+
+Each release also publishes the command as a container image, `ghcr.io/lautarotiamat/dovela`, for projects that do not install Go tools. Run it in the directory of the module, for example `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.0.1 check`.
 
 ## Modules
 

@@ -1,6 +1,7 @@
-# Keeps the actions in .github/workflows and the Go dependencies current. The
-# actions are pinned to commit hashes, so nothing changes without a reviewed
-# pull request.
+# Keeps the actions in .github/workflows, the Go dependencies and the base
+# images of the Dockerfiles current. The actions are pinned to commit hashes
+# and the images to digests, so nothing changes without a reviewed pull
+# request.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -20,4 +21,11 @@ updates:
       - dependency-name: "github.com/LautaroTiamat/dovela*"
     groups:
       go:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: ["/cmd/dovela", "/.clusterfuzzlite"]
+    schedule:
+      interval: monthly
+    groups:
+      images:
         patterns: ["*"]
