@@ -56,10 +56,14 @@ jobs:
 
       - name: Build and check
         working-directory: site
-        # The edit links of the pages point to the branch that was built.
+        # The edit links of the pages point to the branch that was built. The
+        # repository variable CLOUDFLARE_ANALYTICS_TOKEN, when set, adds
+        # Cloudflare Web Analytics.
+        env:
+          ANALYTICS: ${{ vars.CLOUDFLARE_ANALYTICS_TOKEN }}
         run: |
           go vet ./...
-          go run . -out "$RUNNER_TEMP/site" -repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -ref "$GITHUB_REF_NAME"
+          go run . -out "$RUNNER_TEMP/site" -repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -ref "$GITHUB_REF_NAME" -analytics "$ANALYTICS"
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request'

@@ -28,6 +28,7 @@
 <link rel="stylesheet" href="{{.Asset "site.css"}}">
 <script>{{.ThemeScript}}</script>
 <script src="{{.Asset "site.js"}}" defer></script>
+{{template "analytics" .}}
 {{with .LD}}<script type="application/ld+json" data-sync>{{json .}}</script>{{end}}
 </head>{{end}}
 

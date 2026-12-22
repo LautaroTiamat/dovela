@@ -244,6 +244,7 @@
 <link rel="stylesheet" href="{{.Asset "site.css"}}">
 <script>{{.ThemeScript}}</script>
 <script src="{{.Asset "site.js"}}" defer></script>
+{{template "analytics" .}}
 </head>
 <body class="center-page">
 {{.Sprite}}
@@ -265,3 +266,8 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="{{.T.ogImageAlt}}">
 <meta name="twitter:card" content="summary_large_image">{{end}}
+
+{{/* analytics: Cloudflare Web Analytics, when the site is built with a token
+     (-analytics). It sets no cookies and follows the SPA navigation; the root,
+     which only redirects, does not count. */}}
+{{define "analytics"}}{{with .Analytics}}<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "{{.}}", "spa": true}'></script>{{end}}{{end}}
