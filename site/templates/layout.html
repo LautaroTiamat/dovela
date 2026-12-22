@@ -23,7 +23,7 @@
 <meta property="og:description" content="{{.Description}}" data-sync>
 <meta property="og:url" content="{{.URL}}" data-sync>
 <meta property="og:locale" content="{{.T.locale}}" data-sync>
-<meta name="twitter:card" content="summary">
+{{template "ogimage" .}}
 <link rel="icon" href="{{.Asset "mark.svg"}}" type="image/svg+xml">
 <link rel="stylesheet" href="{{.Asset "site.css"}}">
 <script>{{.ThemeScript}}</script>

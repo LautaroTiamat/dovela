@@ -158,6 +158,9 @@ var (
 	linkRe     = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)\)`)
 	inlineRe   = regexp.MustCompile("`([^`]*)`")
 	langLineRe = regexp.MustCompile(`(?m)^(\*\*English\*\*|\[English\]\([^)]*\)) · (\*\*Español\*\*|\[Español\]\([^)]*\))\n\n?`)
+	// badgeLineRe is a line of linked images only: the badges of the READMEs,
+	// served by other sites that the CSP of the website does not allow.
+	badgeLineRe = regexp.MustCompile(`(?m)^\[!\[[^\]]*\]\([^)\s]+\)\]\([^)\s]+\)( \[!\[[^\]]*\]\([^)\s]+\)\]\([^)\s]+\))*\n\n?`)
 )
 
 // plain is the text of a heading as GitHub reads it to build its anchor.
@@ -203,9 +206,10 @@ var md = goldmark.New(
 )
 
 // parse reads a document, without the line that links its other language
-// (the site has its own switch). The transform, when given, runs on the tree.
+// (the site has its own switch) and without its badges. The transform, when
+// given, runs on the tree.
 func parse(s string, transform func(ast.Node, []byte)) (ast.Node, []byte) {
-	src := []byte(langLineRe.ReplaceAllString(s, ""))
+	src := []byte(badgeLineRe.ReplaceAllString(langLineRe.ReplaceAllString(s, ""), ""))
 	ctx := parser.NewContext(parser.WithIDs(&githubIDs{seen: map[string]int{}}))
 	root := md.Parser().Parse(text.NewReader(src), parser.WithContext(ctx))
 	if transform != nil {
