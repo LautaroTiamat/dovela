@@ -78,7 +78,7 @@ When those checks pass, the `artifacts` job performs these steps:
 - It runs `go mod verify`. It then builds the `dovela` command for Linux, macOS and Windows, on amd64 and arm64. The build is reproducible: it uses `-trimpath`, no build ID and fixed timestamps in the archives. The archives are `.tar.gz` files, or `.zip` files for Windows, and each one includes the `LICENSE`. Finally, the job writes `SHA256SUMS`.
 - It writes a CycloneDX SBOM of the root module (`dovela.cdx.json`).
 - It signs the SLSA build provenance and the SBOM of every archive with GitHub artifact attestations. These attestations use Sigstore without keys. The signing identity is this workflow running on this tag.
-- It creates a **draft** GitHub release named `Dovela v1.0.0`. The draft contains the archives, the checksums, the SBOM and the provenance bundle (`dovela_v1.0.0.intoto.jsonl`), and it uses the changelog section as its notes.
+- It creates a **draft** GitHub release named `Dovela v1.0.0`. The draft contains the archives, the checksums, the SBOM and the provenance bundle (`dovela_v1.0.0.intoto.jsonl`), and it uses the changelog section as its notes, with the links relative to the repository pointing at the files of the tag.
 
 The archives are named `dovela_<tag>_<os>_<arch>`. Users verify a download with the GitHub CLI:
 

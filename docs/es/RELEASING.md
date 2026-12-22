@@ -78,7 +78,7 @@ Cuando esas comprobaciones pasan, el job `artifacts` realiza estos pasos:
 - Ejecuta `go mod verify`. Luego compila el comando `dovela` para Linux, macOS y Windows, en amd64 y arm64. La compilación es reproducible: usa `-trimpath`, no incluye build ID y usa marcas de tiempo fijas en los archivos comprimidos. Los archivos comprimidos son `.tar.gz`, o `.zip` para Windows, y cada uno incluye la `LICENSE`. Por último, el job escribe `SHA256SUMS`.
 - Escribe un SBOM CycloneDX del módulo raíz (`dovela.cdx.json`).
 - Firma la procedencia de build SLSA y el SBOM de cada archivo comprimido con las attestations de artefactos de GitHub. Estas attestations usan Sigstore sin claves. La identidad que firma es este workflow ejecutado en esta etiqueta.
-- Crea una versión **borrador** de GitHub llamada `Dovela v1.0.0`. El borrador contiene los archivos comprimidos, las sumas de verificación, el SBOM y el paquete de procedencia (`dovela_v1.0.0.intoto.jsonl`), y usa la sección del changelog como notas.
+- Crea una versión **borrador** de GitHub llamada `Dovela v1.0.0`. El borrador contiene los archivos comprimidos, las sumas de verificación, el SBOM y el paquete de procedencia (`dovela_v1.0.0.intoto.jsonl`), y usa la sección del changelog como notas, con los enlaces relativos al repositorio apuntando a los archivos del tag.
 
 Los archivos comprimidos se llaman `dovela_<tag>_<os>_<arch>`. Los usuarios verifican una descarga con la CLI de GitHub:
 

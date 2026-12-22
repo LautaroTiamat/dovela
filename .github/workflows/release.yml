@@ -158,4 +158,7 @@ jobs:
           cp "$BUNDLE" "dist/dovela_${tag}.intoto.jsonl"
           awk -v h="## $tag" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "CHANGELOG.md has no section $tag"; exit 1; }
+          # A release page does not resolve links relative to the repository
+          # (docs/X.md): point them at the files of the tag.
+          sed -E -i "s|\\]\\((\\./)?([^)#:]+(#[^)]*)?)\\)|](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/\\2)|g" notes.md
           gh release create "$tag" --draft --verify-tag --title "Dovela $tag" --notes-file notes.md dist/*
