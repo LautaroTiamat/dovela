@@ -565,14 +565,21 @@ func TestStreamsOfHub(t *testing.T) {
 	}
 	wg.Wait()
 	ts.Close()
-	for i := 0; runtime.NumGoroutine() > before+5; i++ {
+	// A handler may still be leaving after Close: read the count under its lock,
+	// and wait for it as for the goroutines.
+	open := func() int {
+		srv.streams.mu.Lock()
+		defer srv.streams.mu.Unlock()
+		return srv.streams.open
+	}
+	for i := 0; runtime.NumGoroutine() > before+5 || open() != 0; i++ {
 		if i > 500 {
-			t.Fatalf("%d goroutines, %d before", runtime.NumGoroutine(), before)
+			t.Fatalf("%d goroutines, %d before, %d streams open", runtime.NumGoroutine(), before, open())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if hub.Subscribers() != 0 || srv.streams.open != 0 {
-		t.Error(hub.Subscribers(), srv.streams.open)
+	if hub.Subscribers() != 0 {
+		t.Error(hub.Subscribers())
 	}
 }
 

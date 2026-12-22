@@ -170,7 +170,7 @@ A send is a real request. It goes through the complete middleware chain, as if i
 | `examples/bookstore-sql/` | The same example with `database/sql` and `sqldovela` (separate module) |
 | `api/`, `messaging/api/`, `contrib/*/api/` | Snapshots of the public API of each module (see [COMPATIBILITY.md](COMPATIBILITY.md)) |
 | `scripts/` | CI and repository tools. `docs/` compiles the Go examples of the docs. `wiki/` checks the links and translations of the docs and builds the wiki. `load/` runs the memory test. `security/` runs the security scanners. `scaffold-check.sh` checks the project created by `dovela new`. `github/setup.sh` applies the settings of the GitHub repository |
-| `site/` | The website (separate module). It is a static site generator that builds the pages published on GitHub Pages, in English and Spanish. It uses the READMEs, `docs/`, the changelog and the diagrams of `examples/bookstore` |
+| `site/` | The website (separate module). It is a static site generator that builds the pages published on GitHub Pages, in English and Spanish. It uses the READMEs, `docs/`, the changelog and the diagrams of `examples/bookstore`. The files of `site/static/`, such as the verification files of search engines, are published as they are |
 | `testdata/`, `.clusterfuzzlite/` | The fuzzing corpus, and the setup for continuous fuzzing |
 | `docs/`, `docs/es/` | The documentation, in English and Spanish. It is also published as the website and the wiki |
 | `.github/` | Workflows, the contributing guide, the security policy, the code of conduct, and the issue and pull request templates |

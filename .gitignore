@@ -14,6 +14,8 @@ coverage.*
 .env
 .env.*
 !.env.example
+# The scaffold template of .env.example holds no values.
+!/internal/scaffold/template/.env.example.tmpl
 
 # Editors and OS
 .idea/
