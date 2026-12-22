@@ -283,7 +283,9 @@ func runDialect(t *testing.T, d dialect, host, pw string) {
 	if !strings.Contains(out, "SQL statement failed") {
 		t.Errorf("logs:\n%s", out)
 	}
-	for _, leak := range []string{"4111", pw} {
+	// Whole values: a part as short as "4111" also turns up in the digits of a
+	// timestamp of the logs.
+	for _, leak := range []string{"4111-1111", pw} {
 		if strings.Contains(out, leak) {
 			t.Errorf("the logs must not contain %q:\n%s", "…", out)
 		}
