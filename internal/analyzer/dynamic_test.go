@@ -671,6 +671,137 @@ func TestNonConstantKind(t *testing.T) {
 	}
 }
 
+// TestInlineErrorInInitializer: the DOV400 warning about an error created in
+// the initializer of a package-level variable that is not an error
+// declaration names that variable.
+func TestInlineErrorInInitializer(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, domain, "import \"github.com/LautaroTiamat/dovela/fault\"", "import (\n\t\"fmt\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n)")
+	f[domain] += `
+func conflict(code, msg string) error { return fault.Conflict(code, msg) }
+
+var errTable = map[string]error{"a": fault.NotFound("table_a", "A.")}
+
+// ErrS lists errors.
+var ErrS = []error{fault.Conflict("slice_b", "B."), conflict("slice_c", "C.")}
+
+// ErrW wraps an error.
+var ErrW = fmt.Errorf("w: %w", fault.NotFound("wrap_d", "D."))
+
+var errA, errB = []error{fault.Invalid("pair_e", "E.")}, 1
+
+// Check fails.
+func Check() error { return fault.Invalid("func_f", "F.") }
+
+var _, _, _ = errTable, errA, errB
+`
+	res := run(t, f)
+	var got []string
+	for _, d := range diagsOf(res, "DOV400") {
+		if d.Severity != analyzer.Warning {
+			t.Errorf("not a warning: %s", d)
+		}
+		got = append(got, d.Message)
+	}
+	want := []string{
+		`error "table_a" is created in the initializer of errTable instead of in a package-level variable of its own`,
+		`error "slice_b" is created in the initializer of ErrS instead of in a package-level variable of its own`,
+		`error "wrap_d" is created in the initializer of ErrW instead of in a package-level variable of its own`,
+		`error "pair_e" is created in the initializer of errA instead of in a package-level variable of its own`,
+		`error "func_f" is created inside a function instead of in a package-level variable`,
+		`error "slice_c" is created in the initializer of ErrS instead of in a package-level variable of its own`,
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("DOV400:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestConstantKinds: a constant of type fault.Kind that is not a selector
+// of fault, such as a constant of the module or a conversion, is a constant
+// kind: no DOV402, and the error is in the catalog with its kind.
+func TestConstantKinds(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+const lockedKind = fault.KindConflict
+
+// ErrTyped is declared with a constant of the module.
+var ErrTyped = fault.New(lockedKind, "note_typed", "Typed.")
+`
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, fault.New(frozenKind, "note_frozen", "Frozen.")
+	case 4:
+		return nil, fault.New(fault.Kind(4), "note_gone", "Gone.")
+	case 5:
+		return nil, of(frozenKind, "note_five")
+	case 6:
+		return nil, domain.ErrTyped
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+const frozenKind fault.Kind = fault.KindForbidden
+
+func of(kind fault.Kind, code string) error { return fault.New(kind, code, "Five.") }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_frozen", "note_gone", "note_five", "note_typed") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	for code, kind := range map[string]string{"note_frozen": "forbidden", "note_gone": "not_found", "note_five": "forbidden", "note_typed": "conflict"} {
+		i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == code })
+		if i < 0 || res.Manifest.Errors[i].Kind != kind {
+			t.Errorf("%s: want the kind %s in the catalog: %+v", code, kind, res.Manifest.Errors)
+		}
+	}
+}
+
+// TestErrorHelperCallForms: a recursive helper that passes on its own code
+// is resolved at its other calls, and a method expression call skips the
+// receiver argument.
+func TestErrorHelperCallForms(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, retry("note_retry", 2)
+	case 4:
+		return nil, maker.mk(maker{}, "note_method", "Made.")
+	case 5:
+		return nil, maker{}.mk("note_value", "Value.")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func retry(code string, n int) error {
+	if n == 0 {
+		return fault.Invalid(code, "Retried.")
+	}
+	return retry(code, n-1)
+}
+
+type maker struct{}
+
+func (maker) mk(code, msg string) error { return fault.Conflict(code, msg) }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_retry", "note_method", "note_value") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	for code, msg := range map[string]string{"note_retry": "Retried.", "note_method": "Made.", "note_value": "Value."} {
+		i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == code })
+		if i < 0 || res.Manifest.Errors[i].Message != msg {
+			t.Errorf("%s: want the message %q in the catalog: %+v", code, msg, res.Manifest.Errors)
+		}
+	}
+}
+
 // TestUnreachedErrors: DOV404 reports a declared error that code of the
 // layers returns while nothing reaches that code.
 func TestUnreachedErrors(t *testing.T) {

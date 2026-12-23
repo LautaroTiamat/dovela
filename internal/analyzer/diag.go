@@ -86,7 +86,7 @@ var Rules = []Rule{
 	{"DOV303", "Invalid constructor", "Constructors must return T or (T, error) where T is a named type, a pointer to one, or a port."},
 	{"DOV304", "Unsupported dependency", "A constructor parameter cannot be supplied (context.Context, error, func or channel types)."},
 	{"DOV305", "Shared dependency value", "Constructor parameters with different names share one Deps field because they have the same named type with a basic underlying type (time.Duration, a named string...), so they all receive the same value (warning)."},
-	{"DOV400", "Invalid error declaration", "fault errors must be package-level variables with constant code and message; an error created inside a function is documented, with a warning."},
+	{"DOV400", "Invalid error declaration", "fault errors must be package-level variables with constant code and message; an error created inside a function, or in the initializer of another variable, is documented, with a warning."},
 	{"DOV401", "Duplicate error code", "Two fault errors share the same code, or one code is created with different kinds."},
 	{"DOV402", "Error code not constant", "A fault error created inside a function has a code or a kind that is not a constant, so no endpoint documents it (warning)."},
 	{"DOV403", "Call not followed", "A function that an endpoint reaches calls a function value, or a method of a generic interface, that the analyzer cannot follow, so the errors of that call are not documented; list them with //dovela:returns (warning)."},

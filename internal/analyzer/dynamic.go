@@ -476,7 +476,7 @@ func (a *analysis) varEntries(c valueCtx, v *types.Var, id *ast.Ident, e *entrie
 			if s.fd != nil {
 				sc.body = s.fd.decl.Body
 			}
-			for j, arg := range s.call.Args {
+			for j, arg := range paramArgs(s.pkg.TypesInfo, s.call) {
 				if j == i || variadic && j > i {
 					a.valueEntries(sc, arg, e, subject, depth+1)
 				}
@@ -567,6 +567,18 @@ func funcIdentOf(e ast.Expr) *ast.Ident {
 func (fd *funcDecl) fnObj() *types.Func {
 	fn, _ := fd.pkg.TypesInfo.Defs[fd.decl.Name].(*types.Func)
 	return fn
+}
+
+// paramArgs returns the arguments of call that fill the parameters of the
+// function it calls, by position: all of them, but for a method expression,
+// as in H.mk(h, "code"), whose first argument is the receiver.
+func paramArgs(info *types.Info, call *ast.CallExpr) []ast.Expr {
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && len(call.Args) > 0 {
+		if s, ok := info.Selections[sel]; ok && s.Kind() == types.MethodExpr {
+			return call.Args[1:]
+		}
+	}
+	return call.Args
 }
 
 // paramIndex returns the position of the parameter v of fn, or -1.
@@ -715,9 +727,10 @@ func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc
 				}
 			}
 			if fn := namedFunc(info, x.Fun); fn != nil {
+				args := paramArgs(info, x)
 				for _, h := range a.helpers[fn.Origin()] {
-					if h.code < len(x.Args) {
-						if code, ok := constString(info, x.Args[h.code]); ok {
+					if h.code < len(args) {
+						if code, ok := constString(info, args[h.code]); ok {
 							acc.codes[code] = true
 						}
 					}
