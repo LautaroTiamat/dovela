@@ -136,3 +136,26 @@ func TestDatabaseDown(t *testing.T) {
 		t.Error("no database accepted")
 	}
 }
+
+// named is a dialector known only by its name: New reads nothing else.
+type named struct {
+	gorm.Dialector
+	name string
+}
+
+func (n named) Name() string { return n.name }
+
+// TestDialects: New takes the dialect of the database from its dialector and
+// refuses one that sqldovela/tasks does not support.
+func TestDialects(t *testing.T) {
+	for _, name := range []string{"postgres", "mysql", "sqlserver", "sqlite"} {
+		db := &gorm.DB{Config: &gorm.Config{Dialector: named{name: name}}}
+		if _, err := tasks.New(db); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	db := &gorm.DB{Config: &gorm.Config{Dialector: named{name: "oracle"}}}
+	if _, err := tasks.New(db); err == nil {
+		t.Error("an unsupported dialect is accepted")
+	}
+}
