@@ -232,6 +232,10 @@ type LogSettings struct {
 	Format string `env:"LOG_FORMAT" default:"json" oneof:"json|text"`
 	// Audit turns on the audit log (see AuditEvent).
 	Audit bool `env:"AUDIT_LOG"`
+	// AuditUserAgent adds the client's User-Agent to the audit records
+	// (AuditEvent.UserAgent). It is off by default: a User-Agent can help
+	// identify a person's device, which privacy laws may cover.
+	AuditUserAgent bool `env:"AUDIT_USER_AGENT"`
 }
 
 // DefaultSettings returns the settings of a service with no variable set:
@@ -376,6 +380,9 @@ func (s Settings) Options() []Option {
 	}
 	if s.Log.Audit {
 		opts = append(opts, withAudit())
+	}
+	if s.Log.AuditUserAgent {
+		opts = append(opts, func(o *settings) { o.auditUserAgent = true })
 	}
 	if len(h.AllowedHosts) > 0 {
 		opts = append(opts, withAllowedHosts(h.AllowedHosts...))

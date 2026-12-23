@@ -214,6 +214,10 @@ var ruleCases = []struct {
 		f[domain] += "\n// ErrGone repeats a code.\nvar ErrGone = fault.NotFound(\"note_not_found\", \"Gone.\")\n"
 		return nil
 	}},
+	{"DOV405", func(t *testing.T, f testmod.Files) []string {
+		f[domain] += "\n// ErrLegacy carries the code of the legacy system.\nvar ErrLegacy = ErrNoteNotFound.WithExtension(\"Legacy-Code\", \"204\")\n"
+		return nil
+	}},
 	{"DOV500", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, memory, "\"example.com/notes/internal/domain\"", "\"example.com/notes/internal/domain\"\n\t\"gorm.io/gorm\"")
 		f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *gorm.DB\n}")

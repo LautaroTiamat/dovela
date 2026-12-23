@@ -130,6 +130,7 @@ type settings struct {
 	namedKeys      []namedKey
 	weakKeys       []int
 	auditLog       bool
+	auditUserAgent bool // AUDIT_USER_AGENT: audit records hold the User-Agent
 	auditSinks     []func(context.Context, AuditEvent)
 	allowedHosts   []hostRule
 	tlsCert        string

@@ -44,6 +44,7 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 | DOV305 | Valor de dependencia compartido | advertencia | |
 | DOV400 | Declaración de error inválida | error, o advertencia en algunos casos | |
 | DOV401 | Código de error duplicado | error, o advertencia para los códigos propios de Dovela | |
+| DOV405 | Extensión de error inválida | error | |
 | DOV500 | Unidad de trabajo eludida | error | `simulation.disabled` (desactiva la comprobación) |
 | DOV600 | Símbolo exportado sin documentar | advertencia | |
 | DOV700 | Autorización a nivel de objeto sin comprobar | advertencia | `//dovela:shared` |
@@ -145,6 +146,13 @@ Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese t
 Los códigos de error deben conocerse en el build para que se puedan documentar. La variable puede agregar información al error, como en `fault.Unavailable("code", "Message.").WithRetryAfter(d)`. También puede construirse a partir de otro error, como en `ErrX.WithDetail("…")`. Si una declaración agrega información al error y el analizador no puede leerla, la regla informa una advertencia. Un error creado dentro de una función, en lugar de en una variable de nivel de paquete, funciona, pero ningún endpoint lo documenta. La regla también informa una advertencia en ese caso.
 
 **DOV401 — Código de error duplicado.** Dos errores tienen el mismo código. Los códigos son parte del contrato de la API, y cada código debe identificar un solo error. Si el código es uno que responde el propio framework, como `invalid_input`, la regla informa una advertencia.
+
+**DOV405 — Extensión de error inválida.** Un nombre o un valor constante que se pasa a `WithExtension` no cumple sus reglas, así que el runtime deja la extensión fuera del documento de problema. Tiene uno de estos problemas:
+
+- El nombre no está en snake_case, o tiene más de 60 bytes. Un nombre válido empieza con una letra minúscula y sigue con letras minúsculas, dígitos y `_`, como en `legacy_code`.
+- El valor no es UTF-8 válido, o tiene más de 256 bytes.
+
+La regla informa un error, porque la extensión nunca puede llegar al cliente. Los nombres y valores que no son constantes no se comprueban: el runtime deja fuera los que no cumplen las reglas y registra sus nombres en el nivel `DEBUG` ([extensiones de error](CONVENTIONS.md#extensiones-de-error)).
 
 ## Datos
 

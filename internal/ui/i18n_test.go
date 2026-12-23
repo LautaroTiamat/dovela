@@ -75,7 +75,8 @@ func TestCatalogCoversEveryKey(t *testing.T) {
 		used["ep.loc."+in] = true
 	}
 	used["arch.ports.inbound"], used["arch.ports.outbound"] = true, true
-	for k := fault.KindInternal; k <= fault.KindUnavailable; k++ {
+	// Every kind, up to the first that has no name of its own.
+	for k := fault.KindInternal; k == fault.KindInternal || k.String() != "internal"; k++ {
 		used["kind."+k.String()] = true
 	}
 	for _, src := range []string{"render.go", "ui.go", "signin.go", "store.go"} {

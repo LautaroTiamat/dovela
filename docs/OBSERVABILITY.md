@@ -23,10 +23,11 @@ Dovela writes logs with `log/slog`. `dovela.Run` builds the logger from the sett
 | `LOG_LEVEL` | `Log.Level` | `info` | The lowest level that is written: `debug`, `info`, `warn` or `error`. `debug` is not allowed in production. |
 | `LOG_FORMAT` | `Log.Format` | `json` | `json` (one JSON object per line) or `text` (`key=value` pairs). |
 | `AUDIT_LOG` | `Log.Audit` | `false` | Turns on the [audit log](#audit-log). |
+| `AUDIT_USER_AGENT` | `Log.AuditUserAgent` | `false` | Adds the client's `User-Agent` to the audit records (`user_agent`). |
 
 Every record includes `service` (`APP_NAME`, when it is set), `version` (`APP_VERSION`, `dev` by default) and `env` (`APP_ENV`). While [traces](#turning-on-traces-and-metrics) are on, the records written during a request also include `trace_id` and `span_id`.
 
-The framework never writes request or response bodies, headers, query strings, API keys or tokens to the log.
+The framework never writes request or response bodies, headers, query strings, API keys or tokens to the log. The one exception is the `User-Agent` in audit records, and only with `AUDIT_USER_AGENT=true`.
 
 ### The access log
 
@@ -55,7 +56,7 @@ One record is written for each request when its response ends. The record has th
 The level of the record shows how the request ended:
 
 - `INFO`: successful requests, redirects and `499`. A `499` means that the client disconnected, which is not a problem with the request.
-- `WARN`: `4xx` responses. It also covers three kinds of `503` response. These are requests shed under load (`overloaded`), requests rejected by an open circuit breaker (`dependency_unavailable`) and tokens that cannot be verified while the identity provider is unavailable (`auth_unavailable`). These responses are expected while the condition lasts.
+- `WARN`: `4xx` responses, and `501` responses (an operation that the deployment does not offer). It also covers three kinds of `503` response. These are requests shed under load (`overloaded`), requests rejected by an open circuit breaker (`dependency_unavailable`) and tokens that cannot be verified while the identity provider is unavailable (`auth_unavailable`). These responses are expected while the condition lasts.
 - `ERROR`: any other `5xx`.
 
 With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/healthz`, `/readyz`) and simulations from the docs are never logged.
@@ -65,6 +66,8 @@ With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/heal
 | Message | Level | |
 |---|---|---|
 | `dovela: request failed` | `ERROR` | A `5xx` response, with `route`, `status`, `error` and `request_id`. The `error` field holds the internal cause, which the client never sees. The errors `overloaded`, `dependency_unavailable` and `auth_unavailable` are logged instead as `dovela: request refused`, at `DEBUG` level. |
+| `dovela: operation not offered` | `DEBUG` | A `501` response, with `route`, `code`, `error` (the cause, if the fault wraps one) and `request_id`. |
+| `dovela: error extensions left out` | `DEBUG` | An error whose [extensions](CONVENTIONS.md#error-extensions) broke the rules, with `code`, `names` and `request_id`. |
 | `dovela: panic` | `ERROR` | A handler panicked. The record includes `panic`, `request_id`, `route` and `stack`. The client receives `500 internal_error`. |
 | `dovela: client canceled the request` | `DEBUG` | The client disconnected before an error response could be sent. |
 | `dovela: readiness check failed` | `WARN` | A [readiness check](#health-and-readiness) failed. The record includes `check` and `error`. |
@@ -197,7 +200,7 @@ GET /api/v1/books/{id}            server   http.route, http.response.status_code
 | Run of a scheduled task, with `ScheduleHooks` | internal | `schedule <task>`, in a separate trace | `dovela.task`, `dovela.task.trigger`, `dovela.task.run_id`, `dovela.task.attempt`, `outcome` |
 
 - The server span continues the caller's trace when the request has a W3C `traceparent` header. A consumed message continues the trace given in its `traceparent` header.
-- A domain error (`book_not_found`) is an expected outcome. The span receives `dovela.error.code` but is not marked as failed. Unexpected errors, timeouts and `5xx` faults are marked as failed, with `error.type`. A consumed message is marked as failed unless it was acknowledged. A task run is marked as failed unless it succeeded.
+- A domain error (`book_not_found`) is an expected outcome. The span receives `dovela.error.code` but is not marked as failed. Unexpected errors, timeouts and `5xx` faults are marked as failed, with `error.type`. A `501` marks the request span as failed, as the HTTP conventions require, but not the handler and port spans. If a feature is off on purpose, leave `http.response.status_code=501` out of the alerts on failed requests. A consumed message is marked as failed unless it was acknowledged. A task run is marked as failed unless it succeeded.
 - When a circuit breaker changes state, it adds the event `circuit_breaker.state_change` to the span of the call that caused the change.
 - To create your own spans, call `ctx, span := trace.Start(ctx, trace.LayerDomain, "Pricing.Quote")` from the package `github.com/LautaroTiamat/dovela/trace`. Then call `span.Set(key, value)` to add an attribute, and `span.End(err)` to end the span. Attribute values are formatted with `fmt` and cut to 512 bytes. When nothing records the spans, each one costs a single context lookup.
 - Health checks, the docs and simulations are not traced.
@@ -343,8 +346,34 @@ In the logger, the audit record is an Info record with the message `audit`. Its 
 | `reason` (`Reason`) | The reason a docs sign-in failed: `invalid_key`, `sso_failed` or `no_read_role`. It is absent otherwise. |
 | `topic`, `ids`, `count` (`Topic`, `IDs`, `Count`) | For dead letters requeued or discarded from the docs: the topic, the requested IDs (at most 50) and the number of dead letters requeued or discarded. They are absent otherwise. Refused or failed attempts are also recorded, with their `status` (`400`, `403`, `404`, `503`) and the count reached, which is usually `0`. |
 | `task` (`Task`) | For a scheduled task that was run, paused or resumed from the docs (status `303`): the task name. It is absent otherwise. Refused or failed attempts are also recorded, with their `status`, such as `409` for a task that was already running. |
+| `user_agent` (`UserAgent`) | The client's `User-Agent`, as [`dovela.UserAgent`](#your-own-audit-records) returns it. It is present only with `AUDIT_USER_AGENT=true`, and empty otherwise. For docs actions, it is the reader's browser. |
 | (`Time`) | The time the request arrived. It is the record's `time`. |
 
-The audit log never contains request or response bodies, headers, the query string, tokens or API keys. It records the route pattern instead of the path, so identifiers in URLs are also kept out of it.
+The audit log never contains request or response bodies, headers, the query string, tokens or API keys. The one exception is the `User-Agent`, and only with `AUDIT_USER_AGENT=true`. The audit log records the route pattern instead of the path, so identifiers in URLs are also kept out of it.
 
 A sink runs on the request's goroutine after the response is written. Keep it fast, and hand slow work to a queue of your own. The sink must also be safe for concurrent use.
+
+### Your own audit records
+
+An application can write audit rows of its own, such as one row for each change to a sale. These functions of the `dovela` package read the request of `ctx`:
+
+```go
+func (s *AuditStore) Record(ctx context.Context, action string) error {
+	p, _ := dovela.PrincipalFrom(ctx)
+	_, err := sqldovela.Conn(ctx, s.db).ExecContext(ctx,
+		"INSERT INTO audit (action, actor, request_id, ip, user_agent) VALUES (@p1, @p2, @p3, @p4, @p5)",
+		action, p.Subject, dovela.RequestID(ctx), dovela.ClientIP(ctx), dovela.UserAgent(ctx))
+	return err
+}
+```
+
+`dovela.UserAgent(ctx)` returns the `User-Agent` of the request, or `""` when there is none:
+
+- Only the first `User-Agent` header counts. Control characters, format characters (such as bidirectional and zero-width characters), line and paragraph separators and invalid UTF-8 are removed. Spaces at both ends are trimmed. The value is cut to at most 512 bytes, never inside a character. A column of `VARCHAR(512)` in UTF-8, or `NVARCHAR(512)` in SQL Server, always holds it.
+- The messages of a [WebSocket](REALTIME.md#websockets) have the `User-Agent` of the request that opened it.
+- A request sent or simulated from the docs has the `User-Agent` of the reader's browser, never one that the reader typed. An input declared with `header:"User-Agent"` still receives the typed value.
+- A call made with `Server.Invoke` has the `User-Agent` of `Call.Header`. `grpcdovela` and `messaging` never set it, so their calls have none. Scheduled tasks and queue jobs have none either.
+
+A sink of `WithAuditSink` receives the context of the request, so it can call these functions too, whatever `AUDIT_USER_AGENT` says.
+
+Clients choose the `User-Agent` freely. Record it, but never trust it or base a decision on it. A `User-Agent` can help identify a person's device, so privacy laws such as the GDPR or Argentina's Law 25,326 may cover it. Record it only when you need it, say so in your privacy notice, and keep it no longer than the rest of the audit data. The same applies to `AUDIT_USER_AGENT`.

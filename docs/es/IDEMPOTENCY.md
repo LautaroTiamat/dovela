@@ -16,7 +16,7 @@ Los settings construidos en código la activan de la misma manera, con los campo
 ## El contrato del cliente
 
 1. Genera una clave nueva, como un UUID v4, para cada operación que deba ejecutarse una sola vez: `Idempotency-Key: 6f1c1c64-1b4e-4a53-9f0b-8b5a2f9e5d10`. Una clave tiene de 1 a 255 caracteres ASCII imprimibles (del espacio a `~`) y se envía en un único encabezado `Idempotency-Key`. Cualquier otro valor recibe `400 invalid_idempotency_key`.
-2. Envía la solicitud con la clave. Si no recibes respuesta, o recibes un `5xx` o un `429`, envía otra vez **la misma solicitud con la misma clave**.
+2. Envía la solicitud con la clave. Si no recibes respuesta, o recibes un `5xx` distinto de `501` o un `429`, envía otra vez **la misma solicitud con la misma clave**.
 3. Usa una clave nueva para cada operación nueva, aunque el cuerpo sea el mismo. Por ejemplo, dos pedidos del mismo libro necesitan dos claves.
 
 El servidor responde de la siguiente manera:
@@ -34,7 +34,7 @@ Cada clave se aplica a un llamador y a una operación. Si dos claves de API o do
 Las siguientes reglas deciden qué respuestas se guardan:
 
 - **Éxitos y errores del cliente** (`2xx`, `3xx` y `4xx` salvo `429`) se guardan y se repiten. Si una solicitud falló la validación, un reintento falla de la misma manera. Corrige la solicitud y envíala con una clave nueva.
-- **`5xx` y `429`** no se guardan. La clave se libera, y un reintento ejecuta la operación otra vez. Lo mismo ocurre cuando el handler entró en pánico o cuando el cliente se desconectó antes de la respuesta.
+- **`5xx` y `429`** no se guardan. La clave se libera, y un reintento ejecuta la operación otra vez. Lo mismo ocurre cuando el handler entró en pánico o cuando el cliente se desconectó antes de la respuesta. Esto incluye `501`. No reintentes un `501`, porque el despliegue no ofrece la operación.
 - **Respuestas grandes.** Un cuerpo de respuesta de más de 1 MiB se envía, pero no se guarda, y la clave se libera. Para las respuestas que no son `2xx`, el límite es de 64 KiB. Los errores son fáciles de provocar, y es aceptable que una solicitud rechazada se ejecute de nuevo.
 
 Una respuesta repetida incluye `Content-Type`, `Content-Language`, `Content-Encoding`, `Content-Location`, `Location`, `ETag`, `Last-Modified`, `Link`, `Preference-Applied` y los encabezados que el endpoint documenta con `//dovela:header`. Nunca incluye `Set-Cookie`. Su `X-Request-ID` es el del reintento. Dentro de un documento de problema repetido, el `request_id` es el de la solicitud original.

@@ -16,7 +16,7 @@ Settings built in code turn it on in the same way, with the fields `HTTP.Idempot
 ## The client contract
 
 1. Generate a new key, such as a UUID v4, for each operation that must run only once: `Idempotency-Key: 6f1c1c64-1b4e-4a53-9f0b-8b5a2f9e5d10`. A key has 1 to 255 printable ASCII characters (from space to `~`) and is sent in a single `Idempotency-Key` header. Any other value gets `400 invalid_idempotency_key`.
-2. Send the request with the key. If you get no answer, a `5xx` or a `429`, send **the same request with the same key** again.
+2. Send the request with the key. If you get no answer, a `5xx` other than `501`, or a `429`, send **the same request with the same key** again.
 3. Use a new key for each new operation, even if the body is the same. For example, two orders for the same book need two keys.
 
 The server answers as follows:
@@ -34,7 +34,7 @@ Each key is scoped to a caller and an operation. If two API keys or two token su
 The following rules decide which responses are stored:
 
 - **Success and client errors** (`2xx`, `3xx`, and `4xx` except `429`) are stored and replayed. If a request failed validation, a retry fails in the same way. Fix the request and send it with a new key.
-- **`5xx` and `429`** are not stored. The key is released, and a retry runs the operation again. The same happens when the handler panicked or when the client disconnected before the response.
+- **`5xx` and `429`** are not stored. The key is released, and a retry runs the operation again. The same happens when the handler panicked or when the client disconnected before the response. This includes `501`. Do not retry a `501`, because the deployment does not offer the operation.
 - **Large responses.** A response body larger than 1 MiB is sent but not stored, and the key is released. For responses other than `2xx`, the limit is 64 KiB. Errors are cheap to trigger, and it is acceptable for a rejected request to run again.
 
 A replayed response includes `Content-Type`, `Content-Language`, `Content-Encoding`, `Content-Location`, `Location`, `ETag`, `Last-Modified`, `Link`, `Preference-Applied` and the headers that the endpoint documents with `//dovela:header`. It never includes `Set-Cookie`. Its `X-Request-ID` belongs to the retry. Inside a replayed problem document, the `request_id` is the one from the original request.

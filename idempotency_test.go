@@ -58,6 +58,10 @@ func (o *orders) handle(w http.ResponseWriter, r *http.Request) error {
 		return fault.Unavailable("busy", "Try again.")
 	case strings.Contains(b, "panic"):
 		panic("kaboom")
+	case strings.Contains(b, "off"):
+		return fault.NotImplemented("orders_off", "Orders are not offered here.")
+	case strings.Contains(b, "legacy"):
+		return fault.Unprocessable("rule_failed", "A rule failed.").WithExtension("legacy_code", "204")
 	case strings.Contains(b, "invalid"):
 		return fault.Invalid("bad_item", "The item is not sold.")
 	case strings.Contains(b, "big"):

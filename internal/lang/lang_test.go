@@ -46,3 +46,10 @@ func TestContext(t *testing.T) {
 		t.Error("titles")
 	}
 }
+
+// A 501 problem has a Spanish title, as the other problems do.
+func TestTitleNotImplemented(t *testing.T) {
+	if Title(Spanish, 501) != "No implementado" || StatusText(Spanish, 501) != "No implementado" || Title(English, 501) != "Not Implemented" {
+		t.Errorf("titles of 501: %q %q %q", Title(Spanish, 501), StatusText(Spanish, 501), Title(English, 501))
+	}
+}

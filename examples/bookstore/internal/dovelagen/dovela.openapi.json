@@ -1201,6 +1201,18 @@
                 "message"
               ]
             }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "Extension members of this error, which the application sets: snake_case names with string values.",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxProperties": 16
           }
         },
         "required": [

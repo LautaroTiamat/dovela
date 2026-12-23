@@ -620,6 +620,9 @@ func (s *Server) simulationFunc() func(ctx context.Context, id string, req sim.R
 			return nil, ctx.Err()
 		}
 		h := s.withMiddleware(s.routes, false)
+		// The User-Agent of the simulated request is the reader's browser,
+		// never one the reader typed.
+		ctx = context.WithValue(ctx, docsAgentKey{}, UserAgent(ctx))
 		res, err := sim.Run(ctx, h, s.beginSimulation, ep, req)
 		if res != nil && res.RollbackError != nil {
 			s.settings.logger.ErrorContext(ctx, "dovela: rolling back a simulation failed", "endpoint", id, "error", res.RollbackError.Error())
@@ -682,7 +685,9 @@ func (s *Server) sendFunc() func(r *http.Request, id string, req sim.Request) (*
 			remote = net.JoinHostPort(ip, "0")
 		}
 		// The reader's request passed the host check (withAllowedHosts); the
-		// inner one has no Host of its own.
+		// inner one has no Host of its own. Its User-Agent, for UserAgent,
+		// is the reader's browser, never one the reader typed.
+		ctx = context.WithValue(ctx, docsAgentKey{}, UserAgent(ctx))
 		return sim.Trace(context.WithValue(ctx, hostCheckedKey{}, true), s.handler, ep, req, remote)
 	}
 }

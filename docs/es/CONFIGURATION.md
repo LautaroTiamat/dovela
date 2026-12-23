@@ -8,7 +8,7 @@
 //go:generate go tool dovela generate
 
 type Config struct {
-	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG
+	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG, AUDIT_USER_AGENT
 	DB   sqlserver.Settings              // DB_HOST, DB_NAME, DB_USER, DB_PASSWORD…
 	Pool gormdovela.Settings             // DB_MAX_OPEN_CONNS, DB_SLOW_QUERY_THRESHOLD…
 	RequireIfMatch bool `env:"HTTP_REQUIRE_IF_MATCH"` // tus propias variables
@@ -126,6 +126,7 @@ Todas estas variables son opcionales. Los valores predeterminados los define el 
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
 | `LOG_FORMAT` | `json` | `json` o `text`. |
 | `AUDIT_LOG` | `false` | Escribe un registro `audit` por cada solicitud que cambia el estado y por cada respuesta `401`/`403`. Consulta [Observabilidad](OBSERVABILITY.md#log-de-auditoría). |
+| `AUDIT_USER_AGENT` | `false` | Agrega el `User-Agent` del cliente a los registros de auditoría. Necesita `AUDIT_LOG` o `WithAuditSink`; sin ellos, se registra una advertencia al arrancar. Consulta [Observabilidad](OBSERVABILITY.md#tus-propios-registros-de-auditoría). |
 
 `contrib/redisdovela` agrega dos variables más. `REDIS_DOCS_STATE` comparte las sesiones de la documentación entre réplicas. `REDIS_APIKEY_REVOCATION` revoca claves de API con nombre en todas las réplicas. Consulta [más abajo](#límites-de-solicitudes-compartidos-redisdovela).
 
@@ -267,7 +268,7 @@ Para la mensajería, carga los siguientes settings junto con el resto de la conf
 
 | Variables | Settings | Documentadas en |
 |---|---|---|
-| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (salvo `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG` | `dovela.Settings` | [Variables estándar](#variables-estándar) |
+| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (salvo `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG`, `AUDIT_USER_AGENT` | `dovela.Settings` | [Variables estándar](#variables-estándar) |
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Bases de datos: gormdovela](#bases-de-datos-gormdovela) |
 | `DB_*` de SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` de PostgreSQL y MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` y sus equivalentes de `gormdovela` | [Bases de datos](DATABASES.md#dialectos) |

@@ -202,6 +202,7 @@ func TestClassify(t *testing.T) {
 		{bg, fault.NotFound("book_not_found", "y"), success},
 		{bg, fault.Conflict("dup", "y"), success},
 		{bg, fault.Invalid("bad", "y"), success},
+		{bg, fault.NotImplemented("feature_off", "y"), success}, // the port answered: the deployment does not offer it
 		{bg, ErrOpen, neutral},
 		{bg, fmt.Errorf("wrapped: %w", ErrOpen.WithRetryAfter(time.Second)), neutral},
 		{canceled, context.Canceled, neutral},

@@ -40,6 +40,7 @@ if p := res.Problem(); p != nil {  // la operación respondió con un problema
 
 - La llamada recorre toda la cadena de handlers, pero solo ejecuta la operación que nombra. Las comprobaciones de salud, la comprobación de disponibilidad (readiness) y la documentación no se pueden invocar.
 - Los encabezados de la solicitud pasan tal cual. La excepción son los encabezados que solo tienen sentido en una conexión de red, como `Host`, `Cookie`, `Origin`, `Forwarded` y `X-Forwarded-Proto`. `X-Forwarded-For` se mantiene. Igual que por HTTP, solo cuenta cuando `RemoteAddr` es un proxy de confianza (`HTTP_TRUSTED_PROXIES`).
+- El `User-Agent` de `Call.Header` es lo que [`dovela.UserAgent`](OBSERVABILITY.md#tus-propios-registros-de-auditoría) informa a la operación. Déjalo fuera salvo que el transporte conozca el del usuario final. `grpcdovela` y `messaging` nunca pasan uno.
 - Un valor de ruta que el router reescribiría se rechaza con un error. Algunos ejemplos son `a//b`, `./a` y un valor con una barra final. Los valores vacíos, `.` y `..` se rechazan de la misma forma.
 - Una operación que tiene cuerpo siempre recibe uno. Si se llama sin `Body`, responde `400 body_required`, igual que por HTTP.
 - `Result.Header` contiene los encabezados de la respuesta sin `Content-Length`. El cuerpo completo está en `Result.Body`.
@@ -128,7 +129,7 @@ El servicio de salud estándar (`grpc.health.v1.Health`) responde con el resulta
 - **Metadatos de la solicitud.** Los metadatos de la solicitud se convierten en los encabezados de la solicitud, por ejemplo `authorization`, el encabezado de la clave de API, `x-request-id`, `accept-language`, `if-match` y `traceparent`. Las claves propias de gRPC se descartan. Son las claves que empiezan con `:`, `grpc-*`, `content-type`, `te` y `user-agent`. Los valores binarios (`-bin`) también se descartan, y también `if-none-match`, porque gRPC no tiene una respuesta "no modificado".
 - **Encabezados de la respuesta.** Los encabezados `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` e `idempotent-replayed` se devuelven como metadatos de encabezado.
 - **Problemas.** Un problema se convierte en un estado gRPC. El mensaje del estado es el detalle del problema, o su título cuando no tiene detalle. El estado lleva estos detalles de error estándar:
-  - `ErrorInfo`, con el código del problema como motivo, el nombre de la aplicación como dominio y el ID de la solicitud.
+  - `ErrorInfo`, con el código del problema como motivo, el nombre de la aplicación como dominio y el ID de la solicitud. Cada [extensión](CONVENTIONS.md#extensiones-de-error) del problema se agrega a sus metadatos como `ext_<name>`, como `ext_legacy_code`. El prefijo evita que una extensión reemplace a `request_id`.
   - `BadRequest`, con los errores de los campos.
   - `RetryInfo`, que se obtiene de `Retry-After`.
 
@@ -288,11 +289,14 @@ La respuesta de la operación decide qué pasa con el mensaje. La tabla usa las 
 | Respuesta | Mensaje |
 |---|---|
 | Éxito | Se confirma (ack). |
-| 408, 425, 429, 499, 5xx (una dependencia caída, o el servidor sobrecargado o deteniéndose) | Se reintenta después de `STREAMS_RETRY_DELAY`, en cualquier réplica. |
+| 408, 425, 429, 499, 5xx salvo 501 (una dependencia caída, o el servidor sobrecargado o deteniéndose) | Se reintenta después de `STREAMS_RETRY_DELAY`, en cualquier réplica. |
+| 501 (el despliegue no ofrece la operación) | Se mueve a los mensajes muertos de inmediato. Reencólalos cuando el despliegue la ofrezca. |
 | Cualquier otro problema (payload inválido, no encontrado, conflicto) | Se mueve a los mensajes muertos de inmediato. |
 | Entregado `STREAMS_MAX_ATTEMPTS` veces | Se mueve a los mensajes muertos. |
 | Un panic en la operación o a su alrededor | Se trata como una respuesta 5xx. El mensaje se reintenta y luego se mueve a los mensajes muertos. El proceso sigue funcionando. |
 | El proceso muere mientras lo procesa | Otra réplica lo reintenta. Después de `STREAMS_MAX_ATTEMPTS` entregas y tres más, se mueve a los mensajes muertos sin ejecutarse. Esto evita que un mensaje que hace caer el proceso lo haga para siempre. Los mensajes que se procesaron junto con él cada vez también pueden moverse. Reprocésalos. |
+
+Un consumidor de `messaging` v1.0.x reintenta un `501` como cualquier otro `5xx`, hasta que se agotan los intentos. Actualiza `messaging` junto con el módulo raíz.
 
 `NewConsumer` necesita un grupo y al menos una ruta. Cada ruta necesita un tópico y exactamente uno de `Operation` y `Handle`. Un tópico solo puede tener una ruta. `Header` y `Credentials` solo se aplican a operaciones, y `NewConsumer` rechaza una ruta con `Handle` que los define. Al arrancar, `Serve` comprueba que cada ruta nombre una operación existente que no sea un stream. Un mensaje cuyos encabezados no permiten armar una llamada va a los mensajes muertos, por ejemplo cuando falta un parámetro de ruta o su valor es `.` o `..`. Lo mismo ocurre con un mensaje cuyo tópico no tiene ruta.
 
@@ -304,7 +308,7 @@ El consumidor es el transporte llamado `messaging`. Sus llamadas llevan ese nomb
 {Topic: "books.sold", Handle: messaging.HandleJSON(stats.BookSold)}, // func(ctx context.Context, e BookSold) error
 ```
 
-`HandleJSON` decodifica el payload. Una función `Handle` que escribas tú recibe el `messaging.Message` completo. No hay una solicitud alrededor de la función, así que no hay credenciales, límites de solicitudes ni validación. Comprueba lo que recibes. El error de la función se trata igual que la respuesta de una operación. Estos errores envían el mensaje a los mensajes muertos: un `fault` que atribuye la culpa al mensaje (inválido, no encontrado, conflicto), un error `messaging.Permanent` y un payload que no es el JSON esperado. Cualquier otro error se reintenta, y también un `fault` con `WithRetryAfter`. El inbox funciona de la misma forma, con el tópico en lugar de la operación.
+`HandleJSON` decodifica el payload. Una función `Handle` que escribas tú recibe el `messaging.Message` completo. No hay una solicitud alrededor de la función, así que no hay credenciales, límites de solicitudes ni validación. Comprueba lo que recibes. El error de la función se trata igual que la respuesta de una operación. Estos errores envían el mensaje a los mensajes muertos: un `fault` que atribuye la culpa al mensaje (inválido, no encontrado, conflicto), un `fault.NotImplemented`, un error `messaging.Permanent` y un payload que no es el JSON esperado. Cualquier otro error se reintenta, y también un `fault` con `WithRetryAfter`. El inbox funciona de la misma forma, con el tópico en lugar de la operación.
 
 **El inbox.** La entrega es al menos una vez. Un mensaje puede llegar dos veces, por ejemplo después de un timeout o del reinicio de una réplica. Con `WithInbox(store)`, el consumidor registra cada mensaje que procesó. El registro se escribe en la misma transacción que los cambios de la operación. Ambos hacen commit juntos, y un mensaje repetido se omite. Sin un inbox, haz que las operaciones sean idempotentes.
 

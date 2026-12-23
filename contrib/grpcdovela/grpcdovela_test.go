@@ -119,6 +119,10 @@ func shopRoutes() []dovela.Route {
 			switch r.PathValue("id") {
 			case "404":
 				return fault.NotFound("item_not_found", "The item does not exist.")
+			case "2":
+				// What the operation sees as the User-Agent of the call.
+				b, _ := json.Marshal(map[string]any{"id": 2, "name": "ua=" + dovela.UserAgent(r.Context())})
+				return write(w, 200, string(b))
 			case "1":
 				w.Header().Set("ETag", `"v1"`)
 				var item map[string]any
@@ -157,6 +161,10 @@ func shopRoutes() []dovela.Route {
 				return fault.Unavailable("busy", "Try later.").WithRetryAfter(3 * time.Second)
 			case "taken":
 				return fault.Conflict("taken", "Taken.")
+			case "off":
+				return fault.NotImplemented("deletes_off", "Deletes are not offered here.")
+			case "legacy":
+				return fault.Conflict("taken", "Taken.").WithExtension("legacy_code", "204").WithExtension("request_id", "forged")
 			}
 			w.WriteHeader(204)
 			return nil
@@ -417,6 +425,23 @@ func TestErrors(t *testing.T) {
 	check("conflict", err, codes.Aborted, "taken")
 	_, err = h.call(t.Context(), "ItemsDelete", `{"id": ".."}`)
 	check("dot segment", err, codes.InvalidArgument, "")
+
+	// An operation that the deployment does not offer.
+	_, err = h.call(t.Context(), "ItemsDelete", `{"id": "off"}`)
+	if st := check("not implemented", err, codes.Unimplemented, "deletes_off"); st.Message() != "Deletes are not offered here." {
+		t.Fatalf("message %q", st.Message())
+	}
+	// Extensions travel in ErrorInfo with a prefix of their own, so that one
+	// named request_id never replaces the request ID.
+	_, err = h.call(t.Context(), "ItemsDelete", `{"id": "legacy"}`)
+	st = check("extensions", err, codes.Aborted, "taken")
+	for _, d := range st.Details() {
+		if i, ok := d.(*errdetails.ErrorInfo); ok {
+			if i.Metadata["ext_legacy_code"] != "204" || i.Metadata["ext_request_id"] != "forged" || i.Metadata["request_id"] == "forged" || len(i.Metadata) != 3 {
+				t.Fatalf("metadata %v", i.Metadata)
+			}
+		}
+	}
 
 	// A response its schema does not allow is an internal error.
 	_, err = h.call(t.Context(), "ItemsBad", `{}`)
@@ -1441,5 +1466,19 @@ func TestCountElements(t *testing.T) {
 		if got := wireType(k); got != want {
 			t.Errorf("wireType(%v) = %v, want %v", k, got, want)
 		}
+	}
+}
+
+// The user-agent metadata names the gRPC library of the client, not the end
+// user: an operation never sees it as its User-Agent.
+func TestUserAgentNotPassed(t *testing.T) {
+	h := start(t, shopServer(t), Settings{})
+	ctx := metadata.AppendToOutgoingContext(t.Context(), "x-api-key", apiKey, "user-agent", "forged/1")
+	got, err := h.call(ctx, "ItemsGet", `{"id": 2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["name"] != "ua=" {
+		t.Fatalf("the operation saw %v", got["name"])
 	}
 }

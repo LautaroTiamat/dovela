@@ -21,12 +21,14 @@ import (
 
 	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/internal/clientkey"
+	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 	"github.com/LautaroTiamat/dovela/internal/jsonopt"
 	"github.com/LautaroTiamat/dovela/internal/kinds"
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/resil"
 	"github.com/LautaroTiamat/dovela/internal/respond"
+	"github.com/LautaroTiamat/dovela/internal/textclean"
 	"github.com/LautaroTiamat/dovela/internal/tracehook"
 	"github.com/LautaroTiamat/dovela/rt"
 	"github.com/LautaroTiamat/dovela/trace"
@@ -67,6 +69,7 @@ type requestInfo struct {
 	route   string // endpoint ID
 	pattern string // path pattern of the route
 	ip      string
+	ua      string // the User-Agent, cleaned (see userAgent)
 	code    string // problem code of an error response
 	// closed is set when the client went away before an error could be
 	// answered: nothing was sent, and logs and metrics report status 499.
@@ -117,6 +120,44 @@ func ClientIP(ctx context.Context) string {
 	return ""
 }
 
+// UserAgent returns the User-Agent of the request of ctx, as the client sent
+// it, without control or format characters or invalid UTF-8 and cut to at
+// most 512 bytes; "" without one. Calls made with Server.Invoke have the
+// User-Agent of Call.Header, which neither grpcdovela nor messaging fills in;
+// the messages of a WebSocket have the one of the request that opened it;
+// and a request sent or simulated from the docs UI has the one of the
+// reader's browser. Clients choose it freely: record it, never trust it.
+func UserAgent(ctx context.Context) string {
+	if ri := info(ctx); ri != nil {
+		return ri.ua
+	}
+	return ""
+}
+
+// maxUserAgent is the longest User-Agent that UserAgent returns, in bytes.
+const maxUserAgent = 512
+
+// docsAgentKey carries the User-Agent of the docs reader into the requests
+// that the docs UI runs for them (send, simulate), so that a User-Agent the
+// reader types is never the one that UserAgent reports.
+type docsAgentKey struct{}
+
+// userAgent returns the User-Agent that UserAgent reports for r: the first
+// User-Agent header, cleaned (see textclean), or the one of the docs reader.
+func userAgent(r *http.Request) string {
+	if ua, ok := r.Context().Value(docsAgentKey{}).(string); ok {
+		return ua
+	}
+	return cleanUserAgent(firstHeader(r.Header, "User-Agent"))
+}
+
+// cleanUserAgent removes the characters of ua that textclean hides, cuts it
+// to maxUserAgent bytes and trims its spaces. The printable ASCII that
+// browsers send is returned without allocating.
+func cleanUserAgent(ua string) string {
+	return strings.TrimSpace(textclean.Clean(strings.TrimSpace(ua), "", maxUserAgent))
+}
+
 // chain wraps the root handler with the full middleware stack.
 func (s *Server) chain(h http.Handler) http.Handler { return s.withMiddleware(h, true) }
 
@@ -138,7 +179,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 	checkHost := full && len(s.settings.allowedHosts) > 0
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r)}
+		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r), ua: userAgent(r)}
 		ctx := lang.With(context.WithValue(r.Context(), infoKey, ri), s.settings.language)
 		if s.breakers != nil {
 			ctx = resil.With(ctx, s.breakers)
@@ -528,11 +569,12 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	switch {
 	case ri.closed:
 		// The client's choice, not a problem of the request.
-	case status >= 500 && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
+	case status >= 500 && status != http.StatusNotImplemented && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
 		// Shed requests, calls refused by an open breaker and tokens that
 		// cannot be verified during an identity provider outage are
 		// expected under load or during an outage, whose cause is logged
-		// once (see quietError).
+		// once (see quietError). A 501 is the application's answer for an
+		// operation that the deployment does not offer, like a 4xx.
 		level = slog.LevelError
 	case status >= 400:
 		level = slog.LevelWarn
@@ -697,6 +739,8 @@ type problem struct {
 	Code      string             `json:"code"`
 	RequestID string             `json:"request_id,omitempty"`
 	Errors    []fault.FieldError `json:"errors,omitempty"`
+	// Extensions are the extension members of a fault (WithExtension).
+	Extensions map[string]string `json:"extensions,omitempty"`
 }
 
 // writeError renders err as problem+json. Internal errors are logged with
@@ -749,6 +793,10 @@ func (s *Server) describe(r *http.Request, err error) (p problem, retryAfter tim
 				p.Detail += " (" + fe.Detail() + ")"
 			}
 			p.Errors = fe.Fields()
+			p.Extensions = fe.Extensions()
+			if dropped := faultinfo.DroppedExtensions(fe); len(dropped) > 0 {
+				s.logDroppedExtensions(r.Context(), fe.Code(), dropped)
+			}
 			retryAfter = fe.RetryAfter()
 		} else {
 			p.Status, p.Code, p.Detail = http.StatusInternalServerError, errInternal.Code(), lang.Builtin(tag, errInternal.Code(), errInternal.Message())
@@ -771,12 +819,30 @@ func (s *Server) report(r *http.Request, p problem, err error) {
 			route = ri.route
 		}
 		switch {
+		case p.Status == http.StatusNotImplemented:
+			// The application's answer, not a failure: its cause, if
+			// it wrapped one, only at DEBUG.
+			s.settings.logger.DebugContext(r.Context(), "dovela: operation not offered", "route", route, "code", p.Code, "error", err.Error(), "request_id", p.RequestID)
 		case quietError(err):
 			s.settings.logger.DebugContext(r.Context(), "dovela: request refused", "route", route, "code", p.Code, "request_id", p.RequestID)
 		default:
 			s.settings.logger.ErrorContext(r.Context(), "dovela: request failed", "route", route, "status", p.Status, "error", err.Error(), "request_id", p.RequestID)
 		}
 	}
+}
+
+// logDroppedExtensions logs, at DEBUG, the names of the extensions that
+// (*fault.Error).WithExtension left out of the error with the given code
+// because they broke its rules. Names are cleaned and cut, since a name that
+// is not constant may come from anywhere.
+func (s *Server) logDroppedExtensions(ctx context.Context, code string, names []string) {
+	if !s.settings.logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	for i, n := range names {
+		names[i] = textclean.Clean(n, "", 64)
+	}
+	s.settings.logger.DebugContext(ctx, "dovela: error extensions left out", "code", code, "names", names, "request_id", RequestID(ctx))
 }
 
 // live answers the liveness probe.

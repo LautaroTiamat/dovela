@@ -397,6 +397,7 @@ var catalog = map[string]map[string]string{
 		"kind.unavailable":           "unavailable",
 		"kind.precondition_failed":   "precondition failed",
 		"kind.precondition_required": "precondition required",
+		"kind.not_implemented":       "not implemented",
 
 		// JSON errors of the docs API.
 		"api.unauthenticated":  "Sign in to the docs first.",
@@ -951,6 +952,7 @@ var catalog = map[string]map[string]string{
 		"kind.unavailable":           "no disponible",
 		"kind.precondition_failed":   "precondición",
 		"kind.precondition_required": "precondición requerida",
+		"kind.not_implemented":       "no implementado",
 
 		"api.unauthenticated":  "Primero inicia sesión en la documentación.",
 		"api.csrf":             "La solicitud no pasó la verificación contra falsificación de solicitudes (CSRF). Recarga la página.",

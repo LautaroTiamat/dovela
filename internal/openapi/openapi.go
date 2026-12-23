@@ -314,6 +314,8 @@ func statusText(code int) string {
 		return http.StatusText(code) + "."
 	case code >= 400 && code < 500:
 		return "Client error."
+	case code == http.StatusNotImplemented:
+		return "Not implemented."
 	default:
 		return "Server error."
 	}
@@ -469,7 +471,12 @@ func problemSchema() *obj {
 		set("instance", str("Request path.")).
 		set("code", str("Stable, machine-readable error code.")).
 		set("request_id", str("Request identifier, also sent in the X-Request-ID header.")).
-		set("errors", newObj().set("type", "array").set("items", fieldErr))
+		set("errors", newObj().set("type", "array").set("items", fieldErr)).
+		set("extensions", newObj().set("type", "object").
+			set("description", "Extension members of this error, which the application sets: snake_case names with string values.").
+			set("propertyNames", newObj().set("pattern", "^[a-z][a-z0-9_]{0,59}$")).
+			set("additionalProperties", newObj().set("type", "string").set("maxLength", 256)).
+			set("maxProperties", 16))
 	return newObj().set("type", "object").
 		set("description", "An RFC 9457 problem detail.").
 		set("properties", props).

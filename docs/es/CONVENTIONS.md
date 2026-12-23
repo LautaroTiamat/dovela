@@ -94,21 +94,54 @@ El código y el mensaje deben ser cadenas constantes (DOV400). Los códigos debe
 | `fault.Unprocessable` | 422 |
 | `fault.PreconditionRequired` | 428 |
 | `fault.RateLimited` | 429 |
+| `fault.NotImplemented` | 501 |
 | `fault.Unavailable` | 503 |
 | `fault.Internal` | 500 |
 
 `fault.New(kind, code, message)` hace lo mismo con una constante `fault.Kind`, como `fault.KindNotFound`.
 
+Usa `fault.NotImplemented` cuando este despliegue no ofrece la operación en absoluto, para ningún llamador. Por ejemplo, una funcionalidad desactivada o una funcionalidad cuyas tablas faltan en la base de datos. Los clientes no deberían reintentar un `501`. No lo uses para una caída: una dependencia que está caída por ahora es `fault.Unavailable`. Marca una funcionalidad como no ofrecida solo a partir de una respuesta definitiva, como "la tabla no existe". Una comprobación que falla, como un timeout o un error de inicio de sesión, debe hacer fallar `/readyz` en su lugar. De lo contrario, una caída breve al arrancar desactiva la funcionalidad durante toda la vida de la réplica. Un `501` se registra en el nivel `WARN`, como un `4xx`, y nunca lo guarda la [idempotencia](IDEMPOTENCY.md) ni lo cuentan los [circuit breakers](RESILIENCE.md). Un consumidor de [messaging](TRANSPORTS.md#consumir) mueve el mensaje a los mensajes muertos en lugar de reintentarlo.
+
 Devuelve la variable tal cual, o una copia con más contexto. Estos métodos crean esa copia:
 
 - `ErrBookNotFound.WithDetail("book 42")` agrega un detalle que el cliente ve después del mensaje.
 - `.WithField("isbn", "is taken")` agrega un error para un campo. `.WithFieldErrors(...)` agrega varios.
-- `.Wrap(err)` agrega una causa. La causa nunca se envía al cliente. Queda en la cadena de errores y se registra en el log cuando la respuesta es un 5xx.
+- `.Wrap(err)` agrega una causa. La causa nunca se envía al cliente. Queda en la cadena de errores y se registra en el log cuando la respuesta es un 5xx. Para un `501`, se registra solo en el nivel `DEBUG`.
 - `.WithRetryAfter(5 * time.Second)` envía una cabecera `Retry-After`, redondeada hacia arriba a segundos enteros. Está pensada para `fault.Unavailable` y `fault.RateLimited`. Una duración de cero o menos quita la cabecera.
+- `.WithExtension("legacy_code", "204")` agrega un miembro al objeto `extensions` del documento de problema. Consulta [extensiones de error](#extensiones-de-error).
 
 También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
 
 El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, igual llega al cliente. Sin embargo, ningún endpoint lo documenta, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud.
+
+### Extensiones de error
+
+Una extensión lleva un valor que los clientes leen por nombre, como el código de un sistema heredado. `WithExtension(name, value)` devuelve una copia del error con un miembro más en el objeto `extensions` del documento de problema (RFC 9457). Definir otra vez un nombre reemplaza su valor. `Extensions()` devuelve una copia de los miembros.
+
+```go
+// ErrRuleFailed se devuelve cuando el sistema heredado rechaza una operación.
+var ErrRuleFailed = fault.Unprocessable("rule_failed", "A business rule of the legacy system failed.")
+
+func legacyError(code int) error {
+	return ErrRuleFailed.WithExtension("legacy_code", strconv.Itoa(code))
+}
+```
+
+El cliente recibe este documento:
+
+```json
+{"type":"about:blank","title":"Unprocessable Entity","status":422,"detail":"A business rule of the legacy system failed.","instance":"/api/v1/orders","code":"rule_failed","request_id":"8f2c…","extensions":{"legacy_code":"204"}}
+```
+
+Se aplican estas reglas:
+
+- Un nombre está en snake_case y tiene como máximo 60 bytes, como `legacy_code`. Un valor es UTF-8 válido y tiene como máximo 256 bytes. Los valores son cadenas, así que envía un número como texto, como `"204"`.
+- Un error tiene como máximo 16 extensiones.
+- Un nombre o un valor que no cumple estas reglas queda fuera, y también un nombre número 17. El error se envía igual, y el runtime registra en el nivel `DEBUG` los nombres que dejó fuera. El analizador informa los nombres y valores constantes que no cumplen las reglas (DOV405).
+- Una extensión no cambia la identidad del error. `errors.Is` sigue comparando códigos, y el endpoint documenta el código de la variable.
+- Un documento sin extensiones no tiene el miembro `extensions`.
+
+Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
 
 ## Puertos
 

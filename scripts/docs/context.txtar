@@ -312,6 +312,8 @@ var s *schedule.Scheduler
 var reminders interface{ PublishAll(context.Context) error }
 -- docs/JOBS.md: tel.ObserveQueue(jobs) --
 var jobs *queue.Queue
+-- docs/OBSERVABILITY.md: func (s *AuditStore) Record( --
+type AuditStore struct{ db *sql.DB }
 -- docs/REALTIME.md: type StockChange struct --
 type BookHandler struct{ catalog ports.Catalog }
 

@@ -72,7 +72,7 @@ return func(yield func(live.Event[Progress], error) bool) {
 }, nil
 ```
 
-- Si el iterador entrega un error, el stream termina con un evento `dovela.problem`. Sus datos son el documento de problema que habría contenido una respuesta normal. Las causas internas se registran en el log y no se envían al cliente. Un handler que devuelve eventos nil y ningún error es un bug, y el cliente recibe un `500`.
+- Si el iterador entrega un error, el stream termina con un evento `dovela.problem`. Sus datos son el documento de problema que habría contenido una respuesta normal, con sus [extensiones](CONVENTIONS.md#extensiones-de-error) si las tiene. Las causas internas se registran en el log y no se envían al cliente. Un handler que devuelve eventos nil y ningún error es un bug, y el cliente recibe un `500`.
 - El paquete `live` no importa el servidor (el paquete `dovela`) ni ninguna biblioteca de terceros. Por eso, los puertos y los casos de uso pueden devolver `live.Events` de sus tipos de dominio, y el handler los convierte con `live.Map`. El ejemplo [bookstore](../../examples/bookstore) funciona así.
 
 ## El hub
@@ -341,7 +341,7 @@ func (h *BookHandler) Till(ctx context.Context, in TillInput) (live.Socket[Sale,
 - La ruta siempre es `GET` (DOV101). Todo lo que ocurre antes de que se abra la conexión funciona como en cualquier otro endpoint. Si el handler devuelve un error, el cliente recibe una respuesta de problema normal. Una solicitud que no es un handshake de WebSocket recibe `426 upgrade_required` con `Upgrade: websocket`. El handshake debe usar HTTP/1.1 y no debe tener cuerpo.
 - Un servidor con una ruta de WebSocket no arranca sin `wsdovela.Setup` (o `dovela.WithWebSockets`). El error de arranque nombra la ruta.
 - **Cada mensaje se atiende como una solicitud independiente.** Se valida con las etiquetas `validate` de su tipo. `Receive` tiene el timeout del handler y usa un lugar de `HTTP_MAX_IN_FLIGHT`. Cada mensaje genera una línea en el log de acceso, una traza y un registro de auditoría. Estos registros contienen el ID de solicitud de la conexión seguido de un número (`5f3c…-12`), y el transporte `websocket`. `PrincipalFrom` devuelve quién llama.
-- Los mensajes se atienden uno por uno y en orden, y cada uno recibe una respuesta. Un error se devuelve como el mismo documento de problema que habría recibido una solicitud. Después, la conversación continúa.
+- Los mensajes se atienden uno por uno y en orden, y cada uno recibe una respuesta. Un error se devuelve como el mismo documento de problema que habría recibido una solicitud, [extensiones](CONVENTIONS.md#extensiones-de-error) incluidas. Después, la conversación continúa.
 - Escribe `Receive` en el handler, o como un método, para que la documentación y las reglas puedan seguir lo que hace.
 - `Receive` es obligatorio. Sin él, el cliente recibe un `500`. `Events` puede ser nil cuando no hay nada que enviar además de las respuestas. En ese caso, la conversación dura hasta que el cliente se desconecta. Para responder con datos, publica un evento.
 - El `ctx` de `Receive` pertenece al mensaje. Se cancela si el cliente se desconecta, pero no cuando el servicio se detiene. Durante el apagado, el servidor espera al mensaje en curso, hasta `HTTP_SHUTDOWN_TIMEOUT`.

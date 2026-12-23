@@ -208,7 +208,7 @@ El error que devuelve el puerto decide si una llamada cuenta como fallo:
 | Error | Cuenta como |
 |---|---|
 | `nil` | Éxito |
-| Un fault que es una respuesta válida: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`… | Éxito, porque la dependencia respondió |
+| Un fault que es una respuesta válida: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`, `NotImplemented`… | Éxito, porque la dependencia respondió |
 | Un error que no es un fault, `fault.Internal`, `fault.Unavailable` (como `database_unavailable` de `gormdovela`) o un plazo vencido | Fallo |
 | `transaction_conflict`: un deadlock o un fallo de serialización que informan `gormdovela` o `sqldovela` | No se cuenta, porque la base de datos respondió |
 | Una solicitud que el cliente canceló | No se cuenta |

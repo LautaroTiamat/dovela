@@ -86,10 +86,10 @@ Threats are grouped by trust boundary. Each threat is classified with STRIDE: **
 
 | Threat | STRIDE | Controls | Residual risk |
 |---|---|---|---|
-| Revealing internal details in errors | I | Problem documents with stable codes. Unexpected errors and panics become a generic `500`. The text of database errors is redacted. | |
+| Revealing internal details in errors | I | Problem documents with stable codes. Unexpected errors and panics become a generic `500`. The text of database errors is redacted. The cause of a fault (`Wrap`) is logged and never sent. | Error [extensions](CONVENTIONS.md#error-extensions) and details are a channel that the application controls, and they reach the client as they are. Never put `err.Error()` or the text of a driver in them. |
 | Returning secrets in responses | I | The analyzer reports warning DOV702 for response fields with names that suggest credentials (`password`, `token`, `secret`, `api_key`…). | Secrets stored under names that do not suggest a secret. |
 | Secrets in logs | I | Dovela never logs keys or tokens. The analyzer reports a warning (DOV703) when values with names that suggest credentials are logged. Traces never export SQL arguments or rows. | Application logs that write whole objects. |
-| Denying an action, or not detecting abuse | R | The audit log (`AUDIT_LOG`) writes one record for every write and every `401`/`403`. Each record holds the caller, operation, status, request ID and client address, and never bodies or credentials. Actions in the docs are also recorded. A pluggable sink can send records to a tamper-evident store. | Anyone who controls the host can erase records kept on that host. Send the records to another location. |
+| Denying an action, or not detecting abuse | R | The audit log (`AUDIT_LOG`) writes one record for every write and every `401`/`403`. Each record holds the caller, operation, status, request ID and client address, and never bodies or credentials. Actions in the docs are also recorded. A pluggable sink can send records to a tamper-evident store. | Anyone who controls the host can erase records kept on that host. Send the records to another location. With `AUDIT_USER_AGENT`, records hold a value that the client chooses. It is cleaned and cut to 512 bytes, but it is never proof of anything. |
 | Caching of private responses | I | Every API response includes `Cache-Control: no-store` and other security headers. | |
 
 ### 4. Docs UI (`/_dovela`)

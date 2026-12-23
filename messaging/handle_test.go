@@ -70,6 +70,7 @@ func TestConsumerHandle(t *testing.T) {
 		{"not found", `{}`, func() error { return fault.NotFound("order_not_found", "No.") }, OutcomeRejected, true},
 		{"a conflict that passes", `{}`, func() error { return fault.Conflict("busy", "No.").WithRetryAfter(time.Second) }, OutcomeRetry, true},
 		{"down", `{}`, func() error { return fault.Unavailable("down", "No.") }, OutcomeRetry, true},
+		{"not offered", `{}`, func() error { return fault.NotImplemented("orders_off", "No.") }, OutcomeRejected, true},
 		{"a panic", `{}`, func() error { panic("no") }, OutcomeRetry, true},
 	} {
 		got, outcomes, ended, answer = nil, nil, nil, tc.answer

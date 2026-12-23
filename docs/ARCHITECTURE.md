@@ -73,7 +73,7 @@ Every request goes through the middleware chain in this order:
 
 After that, the route runs. Authentication, the rate limit per caller, the handler timeout, conditional `GET` requests and idempotency keys run around the generated adapter. Panic recovery, the access log and the audit log wrap the whole request. Health checks have no rate limit and are not logged. Observers do not see health checks or the docs, and load shedding does not count them.
 
-Errors become RFC 9457 problem documents (`application/problem+json`). A problem document contains `type`, `title`, `status`, `detail`, `instance`, a stable `code` and the `request_id`. For invalid input, it also contains `errors`, with one entry per field. The framework writes its own titles and messages in the language set by `APP_LANGUAGE`. A handler that runs out of time answers `503 timeout`. Errors that are not `fault` errors become `500 internal_error` and are logged. No internal details reach the client.
+Errors become RFC 9457 problem documents (`application/problem+json`). A problem document contains `type`, `title`, `status`, `detail`, `instance`, a stable `code` and the `request_id`. For invalid input, it also contains `errors`, with one entry per field. An error with [extensions](CONVENTIONS.md#error-extensions) also contains `extensions`, an object of string values that the application sets. The framework writes its own titles and messages in the language set by `APP_LANGUAGE`. A handler that runs out of time answers `503 timeout`. Errors that are not `fault` errors become `500 internal_error` and are logged. No internal details reach the client.
 
 ### Docs UI
 

@@ -34,6 +34,8 @@ func Status(k fault.Kind) int {
 		return http.StatusPreconditionFailed
 	case fault.KindPreconditionRequired:
 		return http.StatusPreconditionRequired
+	case fault.KindNotImplemented:
+		return http.StatusNotImplemented
 	default:
 		return http.StatusInternalServerError
 	}
@@ -59,5 +61,6 @@ var Constructors = map[string]fault.Kind{
 	"Unavailable":          fault.KindUnavailable,
 	"PreconditionFailed":   fault.KindPreconditionFailed,
 	"PreconditionRequired": fault.KindPreconditionRequired,
+	"NotImplemented":       fault.KindNotImplemented,
 	"Internal":             fault.KindInternal,
 }

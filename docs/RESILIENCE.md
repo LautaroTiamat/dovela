@@ -208,7 +208,7 @@ The error that the port returns decides whether a call counts as a failure:
 | Error | Counts as |
 |---|---|
 | `nil` | Success |
-| A fault that is a valid answer: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`… | Success, because the dependency answered |
+| A fault that is a valid answer: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`, `NotImplemented`… | Success, because the dependency answered |
 | An error that is not a fault, `fault.Internal`, `fault.Unavailable` (such as `gormdovela`'s `database_unavailable`), or a deadline | Failure |
 | `transaction_conflict`: a deadlock or serialization failure reported by `gormdovela` or `sqldovela` | Not counted, because the database answered |
 | A request that the client canceled | Not counted |

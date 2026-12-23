@@ -423,7 +423,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 	st, s := so.st, so.st.s
 	conn := info(st.ctx)
 	start := time.Now()
-	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject}
+	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject}
 	inv := &invocation{target: conn.route, transport: "websocket", internal: true, message: true}
 	ctx = context.WithValue(context.WithValue(ctx, infoKey, ri), invocationKey{}, inv)
 	r := (&http.Request{

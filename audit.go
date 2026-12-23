@@ -10,7 +10,8 @@ import (
 
 // AuditEvent is one record of the audit log (AUDIT_LOG, WithAuditSink). It
 // describes who did what and how it ended. It never holds a request body,
-// headers, the query string, a token or an API key.
+// headers (except the User-Agent with AUDIT_USER_AGENT), the query string, a
+// token or an API key.
 type AuditEvent struct {
 	// Time is when the request arrived.
 	Time time.Time
@@ -64,6 +65,10 @@ type AuditEvent struct {
 	// Task is the name of a scheduled task run, paused or resumed from the
 	// docs (status 303), or refused (409: it was running); empty otherwise.
 	Task string
+	// UserAgent is the client's User-Agent, as UserAgent returns it. It is
+	// filled only when AUDIT_USER_AGENT is on (LogSettings.AuditUserAgent),
+	// and empty otherwise: it is the one header that records may hold.
+	UserAgent string
 }
 
 // withAudit turns on the audit log: one record per security-relevant request
@@ -121,6 +126,11 @@ func (s *Server) audit(ctx context.Context, e AuditEvent) {
 	if e.Actor == "" {
 		e.Actor = "anonymous"
 	}
+	// Always from ctx, and only when the operator chose it.
+	e.UserAgent = ""
+	if s.settings.auditUserAgent {
+		e.UserAgent = UserAgent(ctx)
+	}
 	for _, sink := range s.settings.auditSinks {
 		sink(ctx, e)
 	}
@@ -159,6 +169,9 @@ func (s *Server) logAudit(ctx context.Context, e AuditEvent) {
 	}
 	if e.Task != "" {
 		attrs = append(attrs, slog.String("task", e.Task))
+	}
+	if e.UserAgent != "" {
+		attrs = append(attrs, slog.String("user_agent", e.UserAgent))
 	}
 	r := slog.NewRecord(e.Time, slog.LevelInfo, "audit", 0)
 	r.AddAttrs(slog.Group("audit", attrs...))

@@ -84,6 +84,7 @@ var Rules = []Rule{
 	{"DOV305", "Shared dependency value", "Constructor parameters with different names share one Deps field because they have the same named type with a basic underlying type (time.Duration, a named string...), so they all receive the same value (warning)."},
 	{"DOV400", "Invalid error declaration", "fault errors must be package-level variables with constant code and message."},
 	{"DOV401", "Duplicate error code", "Two fault errors share the same code."},
+	{"DOV405", "Invalid error extension", "A constant name or value given to (*fault.Error).WithExtension breaks its rules (a snake_case name of at most 60 bytes, a UTF-8 value of at most 256 bytes), so the runtime leaves the extension out."},
 	{"DOV500", "Unit of work bypassed", "An outbound adapter uses *gorm.DB without gormdovela.Conn(ctx, db), or *sql.DB without sqldovela.Conn(ctx, db), so it ignores the request's transaction (and simulations would write data)."},
 	{"DOV600", "Undocumented exported symbol", "Exported types of the layers should have a doc comment."},
 	{"DOV700", "Object-level authorization not checked", "An endpoint that accepts bearer tokens addresses a resource by a path parameter, but nothing it calls reads the caller (dovela.PrincipalFrom), so any authenticated caller can reach any resource; mark it //dovela:shared when that is intended (warning)."},

@@ -413,6 +413,8 @@ func testRoutes(seen chan<- seenCall, ob *Outbox) []dovela.Route {
 				return fault.Unavailable("busy", "Busy.")
 			case "bad":
 				return fault.Invalid("invalid_input", "Bad.")
+			case "off":
+				return fault.NotImplemented("invoices_off", "Invoices are not offered here.")
 			}
 			if seen != nil {
 				seen <- seenCall{body: string(b), requestID: r.Header.Get("X-Request-Id")}
@@ -521,6 +523,11 @@ func TestConsumer(t *testing.T) {
 	if !IsPermanent(err) {
 		t.Fatalf("permanent: %v", err)
 	}
+	// An operation that the deployment does not offer (501) is not retried.
+	err = broker.deliver(ctx, Delivery{Message: Message{ID: "m4b", Topic: "orders.placed", Payload: []byte(`{"fail":"off"}`)}})
+	if !IsPermanent(err) || !strings.Contains(err.Error(), "501 invoices_off") {
+		t.Fatalf("not implemented: %v", err)
+	}
 	if err := broker.deliver(ctx, Delivery{Message: Message{ID: "m5", Topic: "orders.cancelled"}}); !IsPermanent(err) {
 		t.Fatalf("no path parameter: %v", err)
 	}
@@ -593,7 +600,7 @@ func TestConsumerErrors(t *testing.T) {
 	if err := c.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if !retryable(408) || !retryable(429) || !retryable(500) || retryable(404) || retryable(409) {
+	if !retryable(408) || !retryable(429) || !retryable(500) || !retryable(502) || !retryable(503) || retryable(404) || retryable(409) || retryable(501) {
 		t.Fatal("retryable")
 	}
 }

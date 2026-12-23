@@ -8,7 +8,7 @@
 //go:generate go tool dovela generate
 
 type Config struct {
-	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG
+	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG, AUDIT_USER_AGENT
 	DB   sqlserver.Settings              // DB_HOST, DB_NAME, DB_USER, DB_PASSWORD…
 	Pool gormdovela.Settings             // DB_MAX_OPEN_CONNS, DB_SLOW_QUERY_THRESHOLD…
 	RequireIfMatch bool `env:"HTTP_REQUIRE_IF_MATCH"` // your own variables
@@ -126,6 +126,7 @@ All of these variables are optional. The framework sets the default values.
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `json` | `json` or `text`. |
 | `AUDIT_LOG` | `false` | Writes one `audit` record for each request that changes state and for each `401`/`403` response. See [Observability](OBSERVABILITY.md#audit-log). |
+| `AUDIT_USER_AGENT` | `false` | Adds the client's `User-Agent` to the audit records. It needs `AUDIT_LOG` or `WithAuditSink`; without them, a warning is logged at startup. See [Observability](OBSERVABILITY.md#your-own-audit-records). |
 
 `contrib/redisdovela` adds two more variables. `REDIS_DOCS_STATE` shares the docs sessions among replicas. `REDIS_APIKEY_REVOCATION` revokes named API keys on every replica. See [below](#shared-rate-limits-redisdovela).
 
@@ -267,7 +268,7 @@ For messaging, load the following settings with the rest of the configuration. T
 
 | Variables | Settings | Documented in |
 |---|---|---|
-| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (except `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG` | `dovela.Settings` | [Standard variables](#standard-variables) |
+| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (except `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG`, `AUDIT_USER_AGENT` | `dovela.Settings` | [Standard variables](#standard-variables) |
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Databases: gormdovela](#databases-gormdovela) |
 | `DB_*` of SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` of PostgreSQL and MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` and their `gormdovela` counterparts | [Databases](DATABASES.md#dialects) |

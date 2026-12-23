@@ -126,7 +126,9 @@ type Call struct {
 	Query url.Values
 	// Header holds request headers: credentials (the API key header or
 	// Authorization), parameters in headers, If-Match, Accept-Language,
-	// X-Request-Id… Connection-level headers and cookies are ignored.
+	// X-Request-Id… Connection-level headers and cookies are ignored. A
+	// User-Agent here is what dovela.UserAgent reports to the operation;
+	// leave it out unless the transport knows the end user's one.
 	Header http.Header
 	// Body is the JSON request body; it is ignored by operations without one.
 	Body []byte
@@ -170,6 +172,9 @@ type Problem struct {
 	RetryAfter time.Duration
 	// RequestID identifies the request in the logs.
 	RequestID string
+	// Extensions are the extension members of the problem (see
+	// fault.Error.WithExtension), or nil.
+	Extensions map[string]string
 }
 
 // Error returns the code and, when there is one, the detail.
@@ -189,7 +194,7 @@ func (r *Result) Problem() *Problem {
 	if err := json.Unmarshal(r.Body, &p); err != nil || p.Code == "" {
 		p = problem{Code: "http_" + strconv.Itoa(r.Status), Title: http.StatusText(r.Status)}
 	}
-	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID}
+	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID, Extensions: p.Extensions}
 	if out.RequestID == "" {
 		out.RequestID = r.Header.Get("X-Request-Id")
 	}

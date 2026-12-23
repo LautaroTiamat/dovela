@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/LautaroTiamat/dovela/internal/kinds"
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -233,7 +234,58 @@ func (a *analysis) collectErrors() {
 		}
 	}
 	a.checkInlineErrors(codes)
+	a.checkExtensions()
 }
+
+// checkExtensions reports the calls of (*fault.Error).WithExtension whose
+// constant name or value the runtime would leave out (DOV405). Arguments that
+// are not constants are not checked: the runtime leaves them out when they
+// break the rules, and logs their names at DEBUG.
+func (a *analysis) checkExtensions() {
+	for _, p := range a.pkgs {
+		for _, f := range p.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 2 {
+					return true
+				}
+				sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				s, ok := p.TypesInfo.Selections[sel]
+				if !ok || s.Kind() != types.MethodVal || s.Obj().Pkg() == nil || s.Obj().Pkg().Path() != faultPkg || s.Obj().Name() != "WithExtension" {
+					return true
+				}
+				name, constName := constString(p.TypesInfo, call.Args[0])
+				if constName && !validExtensionName(name) {
+					a.d.errorf(call.Args[0].Pos(), "DOV405", "extension names are snake_case, such as legacy_code: a lower-case letter, then lower-case letters, digits and _, at most 60 bytes",
+						"the extension name %q is not valid, so the error is sent without it", name)
+					return true
+				}
+				if v, ok := constString(p.TypesInfo, call.Args[1]); ok && (len(v) > maxExtensionValue || !utf8.ValidString(v)) {
+					const hint = "extension values are valid UTF-8 of at most 256 bytes"
+					if constName {
+						a.d.errorf(call.Args[1].Pos(), "DOV405", hint, "the value of extension %q is not valid, so the error is sent without it", name)
+					} else {
+						a.d.errorf(call.Args[1].Pos(), "DOV405", hint, "the value of the extension is not valid, so the error is sent without it")
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// The rules of (*fault.Error).WithExtension: a snake_case name of at most
+// maxExtensionName bytes, and a value of at most maxExtensionValue bytes.
+const (
+	maxExtensionName  = 60
+	maxExtensionValue = 256
+)
+
+// validExtensionName applies the name rule of (*fault.Error).WithExtension.
+func validExtensionName(s string) bool { return len(s) <= maxExtensionName && validCode(s) }
 
 // varOfCode returns the variable declared with an error code.
 func (a *analysis) varOfCode(code string) *types.Var {

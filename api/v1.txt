@@ -15,6 +15,7 @@ github.com/LautaroTiamat/dovela/fault: const KindForbidden Kind = 3
 github.com/LautaroTiamat/dovela/fault: const KindInternal Kind = 0
 github.com/LautaroTiamat/dovela/fault: const KindInvalid Kind = 1
 github.com/LautaroTiamat/dovela/fault: const KindNotFound Kind = 4
+github.com/LautaroTiamat/dovela/fault: const KindNotImplemented Kind = 12
 github.com/LautaroTiamat/dovela/fault: const KindPreconditionFailed Kind = 10
 github.com/LautaroTiamat/dovela/fault: const KindPreconditionRequired Kind = 11
 github.com/LautaroTiamat/dovela/fault: const KindRateLimited Kind = 8
@@ -34,6 +35,7 @@ github.com/LautaroTiamat/dovela/fault: func Invalid(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: func KindOf(error) Kind
 github.com/LautaroTiamat/dovela/fault: func New(Kind, string, string) *Error
 github.com/LautaroTiamat/dovela/fault: func NotFound(string, string) *Error
+github.com/LautaroTiamat/dovela/fault: func NotImplemented(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: func ParseKind(string) (Kind, bool)
 github.com/LautaroTiamat/dovela/fault: func PreconditionFailed(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: func PreconditionRequired(string, string) *Error
@@ -45,6 +47,7 @@ github.com/LautaroTiamat/dovela/fault: func Unprocessable(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: method (*Error) Code() string
 github.com/LautaroTiamat/dovela/fault: method (*Error) Detail() string
 github.com/LautaroTiamat/dovela/fault: method (*Error) Error() string
+github.com/LautaroTiamat/dovela/fault: method (*Error) Extensions() map[string]string
 github.com/LautaroTiamat/dovela/fault: method (*Error) Fields() []FieldError
 github.com/LautaroTiamat/dovela/fault: method (*Error) Is(error) bool
 github.com/LautaroTiamat/dovela/fault: method (*Error) Kind() Kind
@@ -52,6 +55,7 @@ github.com/LautaroTiamat/dovela/fault: method (*Error) Message() string
 github.com/LautaroTiamat/dovela/fault: method (*Error) RetryAfter() time.Duration
 github.com/LautaroTiamat/dovela/fault: method (*Error) Unwrap() error
 github.com/LautaroTiamat/dovela/fault: method (*Error) WithDetail(string) *Error
+github.com/LautaroTiamat/dovela/fault: method (*Error) WithExtension(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: method (*Error) WithField(string, string) *Error
 github.com/LautaroTiamat/dovela/fault: method (*Error) WithFieldErrors(...FieldError) *Error
 github.com/LautaroTiamat/dovela/fault: method (*Error) WithRetryAfter(time.Duration) *Error
@@ -352,6 +356,7 @@ github.com/LautaroTiamat/dovela: field AuditEvent.Task string
 github.com/LautaroTiamat/dovela: field AuditEvent.Time time.Time
 github.com/LautaroTiamat/dovela: field AuditEvent.Topic string
 github.com/LautaroTiamat/dovela: field AuditEvent.Transport string
+github.com/LautaroTiamat/dovela: field AuditEvent.UserAgent string
 github.com/LautaroTiamat/dovela: field BreakerSettings.Enabled *bool
 github.com/LautaroTiamat/dovela: field BreakerSettings.FailureRatio float64
 github.com/LautaroTiamat/dovela: field BreakerSettings.HalfOpenCalls int
@@ -433,6 +438,7 @@ github.com/LautaroTiamat/dovela: field IdempotentResponse.Body []byte
 github.com/LautaroTiamat/dovela: field IdempotentResponse.Header net/http.Header
 github.com/LautaroTiamat/dovela: field IdempotentResponse.Status int
 github.com/LautaroTiamat/dovela: field LogSettings.Audit bool
+github.com/LautaroTiamat/dovela: field LogSettings.AuditUserAgent bool
 github.com/LautaroTiamat/dovela: field LogSettings.Format string
 github.com/LautaroTiamat/dovela: field LogSettings.Level string
 github.com/LautaroTiamat/dovela: field MemorySettings.Guard bool
@@ -477,6 +483,7 @@ github.com/LautaroTiamat/dovela: field Principal.Subject string
 github.com/LautaroTiamat/dovela: field Problem.Code string
 github.com/LautaroTiamat/dovela: field Problem.Detail string
 github.com/LautaroTiamat/dovela: field Problem.Errors []github.com/LautaroTiamat/dovela/fault.FieldError
+github.com/LautaroTiamat/dovela: field Problem.Extensions map[string]string
 github.com/LautaroTiamat/dovela: field Problem.RequestID string
 github.com/LautaroTiamat/dovela: field Problem.RetryAfter time.Duration
 github.com/LautaroTiamat/dovela: field Problem.Status int
@@ -585,6 +592,7 @@ github.com/LautaroTiamat/dovela: func Run(any, func(svc *Service) (*Server, erro
 github.com/LautaroTiamat/dovela: func ServeEvents[T any](net/http.ResponseWriter, *net/http.Request, github.com/LautaroTiamat/dovela/live.Events[T]) error
 github.com/LautaroTiamat/dovela: func ServeSocket[In any, Out any](net/http.ResponseWriter, *net/http.Request, string, github.com/LautaroTiamat/dovela/live.Socket[In, Out], func(r *net/http.Request, message []byte, in *In) error) error
 github.com/LautaroTiamat/dovela: func Simulating(context.Context) bool
+github.com/LautaroTiamat/dovela: func UserAgent(context.Context) string
 github.com/LautaroTiamat/dovela: func WithAPIKeyRevocations(APIKeyRevocations, time.Duration) Option
 github.com/LautaroTiamat/dovela: func WithAuditSink(func(ctx context.Context, e AuditEvent)) Option
 github.com/LautaroTiamat/dovela: func WithBearer(TokenVerifier) Option

@@ -44,6 +44,7 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV305 | Shared dependency value | warning | |
 | DOV400 | Invalid error declaration | error, or warning in some cases | |
 | DOV401 | Duplicate error code | error, or warning for Dovela's own codes | |
+| DOV405 | Invalid error extension | error | |
 | DOV500 | Unit of work bypassed | error | `simulation.disabled` (turns the check off) |
 | DOV600 | Undocumented exported symbol | warning | |
 | DOV700 | Object-level authorization not checked | warning | `//dovela:shared` |
@@ -145,6 +146,13 @@ This rule also reports the message type of a WebSocket when that type cannot be 
 Error codes must be known at build time so that they can be documented. The variable can add information to the error, as in `fault.Unavailable("code", "Message.").WithRetryAfter(d)`. It can also build on another error, as in `ErrX.WithDetail("…")`. If a declaration adds information to the error and the analyzer cannot read it, the rule reports a warning. An error created inside a function, instead of in a package-level variable, works, but no endpoint documents it. The rule also reports a warning in that case.
 
 **DOV401 — Duplicate error code.** Two errors have the same code. Codes are part of the API contract, and each code must identify a single error. If the code is one that the framework itself returns, such as `invalid_input`, the rule reports a warning.
+
+**DOV405 — Invalid error extension.** A constant name or value given to `WithExtension` breaks its rules, so the runtime leaves the extension out of the problem document. It has one of these problems:
+
+- The name is not in snake_case, or it has more than 60 bytes. A valid name starts with a lower-case letter and continues with lower-case letters, digits and `_`, as in `legacy_code`.
+- The value is not valid UTF-8, or it has more than 256 bytes.
+
+The rule reports an error, because the extension can never reach the client. Names and values that are not constants are not checked: the runtime leaves out those that break the rules and logs their names at `DEBUG` level ([error extensions](CONVENTIONS.md#error-extensions)).
 
 ## Data
 

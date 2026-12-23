@@ -143,3 +143,58 @@ func TestDeclaredResponses(t *testing.T) {
 		t.Error("an endpoint without //dovela:header has no headers")
 	}
 }
+
+// TestProblemExtensionsAndNotImplemented: DovelaProblem describes the
+// optional extensions object, and a 501 error is documented as such.
+func TestProblemExtensionsAndNotImplemented(t *testing.T) {
+	f := testmod.Base()
+	f.Replace(t, "internal/domain/note.go", "\n// Note is a short text.", "\n// ErrNotesOff is returned where this deployment offers no notes.\nvar ErrNotesOff = fault.NotImplemented(\"notes_off\", \"Notes are not offered here.\")\n\n// Note is a short text.")
+	f.Replace(t, "internal/memory/store.go", "\tn, ok := s.notes[id]\n", "\tif s.notes == nil {\n\t\treturn nil, domain.ErrNotesOff\n\t}\n\tn, ok := s.notes[id]\n")
+	res, err := analyzer.Run(analyzer.Options{Dir: testmod.Write(t, f), Version: "test"})
+	if err != nil || len(res.Diagnostics) > 0 {
+		t.Fatalf("%v %v", err, res.Diagnostics)
+	}
+	a, err := openapi.Generate(res.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Description string
+				Content     map[string]struct {
+					Schema map[string]any
+				}
+			}
+		}
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]map[string]any
+				Required   []string
+			}
+		}
+	}
+	if err := json.Unmarshal(a, &doc); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := doc.Paths["/notes/{id}"]["get"].Responses["501"]
+	if !ok || r.Description != "Notes are not offered here." || r.Content["application/problem+json"].Schema["$ref"] != "#/components/schemas/DovelaProblem" {
+		t.Errorf("501: %+v", r)
+	}
+	p := doc.Components.Schemas["DovelaProblem"]
+	ext, ok := p.Properties["extensions"]
+	if !ok || ext["type"] != "object" || ext["maxProperties"] != float64(16) {
+		t.Fatalf("extensions: %v", ext)
+	}
+	if ap, _ := ext["additionalProperties"].(map[string]any); ap["type"] != "string" || ap["maxLength"] != float64(256) {
+		t.Errorf("extension values: %v", ext["additionalProperties"])
+	}
+	if pn, _ := ext["propertyNames"].(map[string]any); pn["pattern"] != "^[a-z][a-z0-9_]{0,59}$" {
+		t.Errorf("extension names: %v", ext["propertyNames"])
+	}
+	for _, req := range p.Required {
+		if req == "extensions" {
+			t.Error("extensions is required")
+		}
+	}
+}
