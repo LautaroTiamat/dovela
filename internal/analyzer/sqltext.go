@@ -101,7 +101,7 @@ func (h *sqlHelperInfo) safeAt(t *textFlow, call *ast.CallExpr) bool {
 	if !h.safe {
 		return false
 	}
-	for i, arg := range call.Args {
+	for i, arg := range paramArgs(t.info, call) {
 		if p := h.param(i); p < len(h.unsafe) && h.unsafe[p] && !t.safe(arg) {
 			return false
 		}
@@ -115,7 +115,7 @@ func (h *sqlHelperInfo) builtAt(t *textFlow, call *ast.CallExpr) bool {
 	if h.builds {
 		return true
 	}
-	for i, arg := range call.Args {
+	for i, arg := range paramArgs(t.info, call) {
 		p := h.param(i)
 		if p >= len(h.taints) {
 			continue
@@ -700,6 +700,42 @@ func (t *textFlow) built(e ast.Expr) bool {
 	return false
 }
 
+// appended returns the parts that x adds after the value of v, when x is v
+// followed by other parts: v + a + b, or fmt.Sprintf with a format that
+// starts with %s or %v and v as the first value, as in
+// fmt.Sprintf("%s LIMIT %d", v, n).
+func (t *textFlow) appended(v *types.Var, x ast.Expr) ([]ast.Expr, bool) {
+	is := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && t.info.Uses[id] == v
+	}
+	switch e := ast.Unparen(x).(type) {
+	case *ast.BinaryExpr:
+		var parts []ast.Expr
+		for e.Op == token.ADD {
+			parts = append(parts, e.Y)
+			if is(e.X) {
+				return parts, true
+			}
+			next, ok := ast.Unparen(e.X).(*ast.BinaryExpr)
+			if !ok {
+				break
+			}
+			e = next
+		}
+	case *ast.CallExpr:
+		fn := calleeOf(t.info, e)
+		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "fmt" || fn.Name() != "Sprintf" || len(e.Args) < 2 || e.Ellipsis.IsValid() {
+			return nil, false
+		}
+		format, ok := constString(t.info, e.Args[0])
+		if ok && (strings.HasPrefix(format, "%s") || strings.HasPrefix(format, "%v")) && is(e.Args[1]) {
+			return e.Args[2:], true
+		}
+	}
+	return nil, false
+}
+
 // builtVar reports whether the local variable v gets text visibly built from
 // values that are not safe.
 func (t *textFlow) builtVar(v *types.Var) bool {
@@ -712,6 +748,13 @@ func (t *textFlow) builtVar(v *types.Var) bool {
 		switch s.tok {
 		case token.ASSIGN:
 			if s.first && t.helperOf(s.x) == nil {
+				continue
+			}
+			if parts, ok := t.appended(v, s.x); ok {
+				// v = v + " LIMIT 10" is v += " LIMIT 10".
+				if !t.allSafe(parts) {
+					return true
+				}
 				continue
 			}
 			if t.built(s.x) {

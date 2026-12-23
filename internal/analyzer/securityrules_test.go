@@ -323,6 +323,33 @@ func limit(q string) string {
 	q += " LIMIT 10"
 	return q
 }
+
+func limitAssign(q string) string {
+	q = q + " LIMIT 10"
+	return q
+}
+
+func limitSprintf(q string, n int) string {
+	q = fmt.Sprintf("%s LIMIT %d", q, n)
+	return q
+}
+
+func wrap(q string) string {
+	q = "SELECT * FROM (" + q + ") sub"
+	return q
+}
+
+func addAssign(q, c string) string {
+	q = q + " AND " + c + " = ?"
+	return q
+}
+
+func (s *Store) orderBy(c string) string { return "ORDER BY " + c }
+
+func (s *Store) orderRe(c string) string {
+	c = "ORDER BY " + c
+	return c
+}
 `
 	cases := []struct {
 		name, body string
@@ -353,13 +380,31 @@ func limit(q string) string {
 		{"parameter of the caller added to", "text += \" AND \" + col\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
 		{"parameter of the caller reassigned", "text = \"SELECT * FROM notes WHERE c = '\" + col + \"'\"\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
 		{"parameter of the caller, constant added", "text += \" AND id = ?\"\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, constant assigned after it", "text = text + \" LIMIT 100\"\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, formatted with a number", "text = fmt.Sprintf(\"%s LIMIT %d\", text, len(col))\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, column assigned after it", "text = text + \" AND \" + col\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller, column formatted after it", "text = fmt.Sprintf(\"%s AND %s = ?\", text, col)\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"received text, constant assigned after it in a helper", "_, _ = s.db.QueryContext(ctx, limitAssign(text))", 0},
+		{"received text, formatted with a number in a helper", "_, _ = s.db.QueryContext(ctx, limitSprintf(text, 3))", 0},
+		{"received text wrapped in a helper", "_, _ = s.db.QueryContext(ctx, wrap(text))", 1},
+		{"local variable, constant assigned after it", "q := text\n\tq = q + \" LIMIT 10\"\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"local variable, column assigned after it", "q := \"SELECT * FROM notes WHERE 1=1\"\n\tq = q + \" AND \" + col + \" = ?\"\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter of the caller, constant assigned before it", "col = \"SELECT * FROM notes ORDER BY \" + col\n\t_, _ = s.db.QueryContext(ctx, col)", 1},
+		{"built text wrapped in a helper", "_, _ = s.db.QueryContext(ctx, wrap(\"SELECT * FROM notes WHERE c = '\"+col+\"'\"))", 1},
+		{"parameter assigned with a column in a helper", "_, _ = s.db.QueryContext(ctx, addAssign(text, col))", 1},
+		{"parameter assigned with a constant in a helper", "_, _ = s.db.QueryContext(ctx, addAssign(text, \"title\"))", 0},
+		{"method expression, constant", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+(*Store).orderBy(s, \"id\"))", 0},
+		{"method expression, column", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+(*Store).orderBy(s, col))", 1},
+		{"method expression, reassigned, constant", "_, _ = s.db.QueryContext(ctx, (*Store).orderRe(s, \"id\"))", 0},
+		{"method expression, reassigned, column", "_, _ = s.db.QueryContext(ctx, (*Store).orderRe(s, col))", 1},
+		{"method value, reassigned, constant", "_, _ = s.db.QueryContext(ctx, s.orderRe(\"id\"))", 0},
 		{"comma ok from a constant table", "sorts := map[string]string{\"id\": \"id\", \"title\": \"title\"}\n\tc, ok := sorts[col]\n\tif !ok {\n\t\treturn\n\t}\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+c)", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := testmod.Base()
-			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n")
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n")
 			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\ttable string\n}")
 			f[memory] += helpers + "\nfunc (s *Store) search(ctx context.Context, text, col string) {\n\t" + c.body + "\n}\n"
 			expectRule(t, f, "DOV701", c.want)

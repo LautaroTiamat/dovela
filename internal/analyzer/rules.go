@@ -442,7 +442,7 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 		msg, msgOK := constString(c.info, args[1])
 		if code, ok := constString(c.info, args[0]); ok {
 			if kindName == "" {
-				a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of error %q is not a constant, so no endpoint documents it", code)
+				a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of error %q %s, so no endpoint documents it", code, kindTrouble(c.info, kindArg))
 				continue
 			}
 			pending = append(pending, func() { a.inlineError(c.call.Pos(), code, kindName, msg, msgOK, c.pkg, c.fd, declared) })
@@ -457,7 +457,7 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 					if kv := paramOf(c.info, kindArg, c.fd); kv != nil {
 						h.kindArg = paramIndex(fn, kv)
 					} else {
-						a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of this error is not a constant, so no endpoint documents it")
+						a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of this error %s, so no endpoint documents it", kindTrouble(c.info, kindArg))
 						continue
 					}
 				}
@@ -491,7 +491,7 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 		kind = h.kind
 		if h.kindArg >= 0 && h.kindArg < len(args) {
 			if kind = kindFromExpr(s.pkg.TypesInfo, args[h.kindArg]); kind == "" {
-				a.d.warnf(args[h.kindArg].Pos(), "DOV402", hintKindConst, "the kind of error %q is not a constant, so no endpoint documents it", code)
+				a.d.warnf(args[h.kindArg].Pos(), "DOV402", hintKindConst, "the kind of error %q %s, so no endpoint documents it", code, kindTrouble(s.pkg.TypesInfo, args[h.kindArg]))
 				return "", "", "", false, token.NoPos, false
 			}
 		}
@@ -652,7 +652,8 @@ func (a *analysis) inlineError(pos token.Pos, code, kind, msg string, msgOK bool
 }
 
 // initializerOf returns the names of the package-level variables of pkg
-// whose initializer holds pos, as in "errTable", or "".
+// whose initializer holds pos, as in "errTable", or "" when pos is in no
+// initializer or in a function literal of one.
 func initializerOf(pkg *packages.Package, pos token.Pos) string {
 	in := func(n ast.Node) bool { return n.Pos() <= pos && pos < n.End() }
 	for _, f := range pkg.Syntax {
@@ -668,6 +669,19 @@ func initializerOf(pkg *packages.Package, pos token.Pos) string {
 				vs := sp.(*ast.ValueSpec)
 				if !in(vs) {
 					continue
+				}
+				// An error created in a function literal of the initializer
+				// is created each time the function runs, not by the
+				// initializer.
+				lit := false
+				ast.Inspect(vs, func(n ast.Node) bool {
+					if f, ok := n.(*ast.FuncLit); ok && in(f) {
+						lit = true
+					}
+					return !lit
+				})
+				if lit {
+					return ""
 				}
 				if len(vs.Values) == len(vs.Names) {
 					for i, x := range vs.Values {
@@ -742,6 +756,16 @@ func kindFromExpr(info *types.Info, e ast.Expr) string {
 		}
 	}
 	return ""
+}
+
+// kindTrouble says why kindFromExpr reads no kind from e: it is not a
+// constant, or it is a constant that names none of the kinds, as in
+// fault.Kind(200).
+func kindTrouble(info *types.Info, e ast.Expr) string {
+	if tv, ok := info.Types[e]; ok && tv.Value != nil {
+		return "is not one of the fault kinds"
+	}
+	return "is not a constant"
 }
 
 func constString(info *types.Info, e ast.Expr) (string, bool) {

@@ -694,7 +694,9 @@ var errA, errB = []error{fault.Invalid("pair_e", "E.")}, 1
 // Check fails.
 func Check() error { return fault.Invalid("func_f", "F.") }
 
-var _, _, _ = errTable, errA, errB
+var mkErr = func() error { return fault.NotFound("lit_g", "G.") }
+
+var _, _, _, _ = errTable, errA, errB, mkErr
 `
 	res := run(t, f)
 	var got []string
@@ -710,12 +712,30 @@ var _, _, _ = errTable, errA, errB
 		`error "wrap_d" is created in the initializer of ErrW instead of in a package-level variable of its own`,
 		`error "pair_e" is created in the initializer of errA instead of in a package-level variable of its own`,
 		`error "func_f" is created inside a function instead of in a package-level variable`,
+		`error "lit_g" is created inside a function instead of in a package-level variable`,
 		`error "slice_c" is created in the initializer of ErrS instead of in a package-level variable of its own`,
 	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("DOV400:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestUnknownKind: a constant of type fault.Kind that names none of the
+// kinds is a DOV402 warning that says so.
+func TestUnknownKind(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id > 0 {\n\t\treturn nil, fault.New(fault.Kind(200), \"x_odd\", \"Odd.\")\n\t}\n\treturn s.store.Find(ctx, id)")
+	res := run(t, f)
+	got := diagsOf(res, "DOV402")
+	if len(got) != 1 || got[0].Message != `the kind of error "x_odd" is not one of the fault kinds, so no endpoint documents it` {
+		t.Fatalf("DOV402: %v", got)
+	}
+	if slices.ContainsFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "x_odd" }) {
+		t.Error("x_odd is in the catalog")
 	}
 }
 
