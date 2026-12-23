@@ -27,12 +27,13 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 | DOV103 | Ruta duplicada | error, o advertencia en algunos casos | |
 | DOV104 | ID de endpoint duplicado | error | |
 | DOV105 | Parámetros de path que no coinciden | error, o advertencia en algunos casos | |
-| DOV106 | Campo de entrada inválido | error | |
+| DOV106 | Campo de entrada inválido | error, o advertencia en algunos casos | |
 | DOV107 | Regla de validación inválida | error, o advertencia en algunos casos | |
 | DOV108 | Falta documentación | error | `rules.allowUndocumented` (la convierte en advertencia) |
 | DOV109 | Cuerpo no permitido | error | |
 | DOV111 | Tipo de salida inválido | error | |
 | DOV112 | Ruta reservada | error | |
+| DOV116 | Cabecera Cookie como entrada | advertencia | |
 | DOV200 | Puerto sin implementación | error | |
 | DOV201 | Implementación ambigua | error | |
 | DOV202 | Puerto no admitido | error | |
@@ -85,7 +86,7 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 - Un ID no está formado por palabras en minúsculas separadas por puntos, como `books.create`.
 - Una etiqueta no es un nombre corto. Un nombre corto es una letra seguida de hasta 40 letras, dígitos, espacios, `_` o `-`.
 
-Un nombre desconocido en una sentencia, un campo o un tipo produce una advertencia. Un `//dovela:returns` que nombra un código que no tiene ningún error de la aplicación también produce una advertencia. Un segundo `//dovela:route` en el mismo método también produce una advertencia. En ese caso, solo cuenta la última ruta.
+Un nombre desconocido en una sentencia, un campo o un tipo produce una advertencia. Un `//dovela:returns` que nombra un código que no tiene ningún error de la aplicación también produce una advertencia. Un segundo `//dovela:route` en el mismo método también produce una advertencia. En ese caso, solo cuenta la última ruta. `//dovela:noidempotency` en un endpoint que no es `POST` ni `PATCH` también produce una advertencia, porque allí no tiene efecto.
 
 **DOV101 — Firma de handler inválida.** El handler no tiene la forma `func(ctx context.Context[, in In]) ([Out, ]error)`, o su entrada no es un tipo struct con nombre pasado por valor. Un handler que devuelve `live.Events[T]` tiene dos requisitos más. Debe tener una ruta `GET` o `POST`, y no debe tener un `//dovela:status` distinto de 200, porque un [stream de eventos](REALTIME.md) siempre responde `200`. Un handler que devuelve `live.Socket[In, Out]` es un [WebSocket](REALTIME.md#websockets). Necesita una ruta `GET`, ningún `//dovela:status` y un tipo struct exportado como `In`.
 
@@ -101,13 +102,15 @@ Un nombre desconocido en una sentencia, un campo o un tipo produce una advertenc
 
 - Tiene una etiqueta de enlace pero no es exportado, o está oculto o promovido desde más de una struct incrustada.
 - No tiene etiqueta de enlace, o tiene más de una.
-- Su nombre de parámetro está vacío o es inválido.
+- Su nombre de parámetro está vacío o es inválido. El nombre de una cookie debe ser un token: letras, dígitos y ``!#$%&'*+-.^_`|~``.
 - Su origen no admite su tipo (consulta [Entrada](CONVENTIONS.md#entrada)), o su tipo de elemento no es exportado.
 - Enlaza un parámetro que otro campo ya enlaza.
 - Fija un valor por defecto en un puntero o en un campo de path, o fija un valor por defecto que no se puede interpretar como el tipo del campo.
 - Es un cuerpo que no se puede decodificar desde JSON, o es un segundo campo de cuerpo.
 
 Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese tipo no se puede decodificar desde JSON.
+
+Una etiqueta `cookie` en un campo que también tiene otra etiqueta de enlace, en un campo no exportado, en una struct incrustada o en un campo oculto produce una advertencia, y la etiqueta se ignora. Antes de v1.1.0, la etiqueta no enlazaba nada, así que ese código conserva su significado.
 
 **DOV107 — Regla de validación inválida.** Una etiqueta `validate` usa una regla desconocida, o una regla que no corresponde al tipo del campo, como `email` en un `int`. Algunas reglas se aceptan pero nunca se comprueban, y estas producen una advertencia. Esto ocurre en dos casos. El primer caso es una regla que no corresponde, ubicada en el propio campo del cuerpo o dentro de una lista con nombre (`type Items []Item`). El segundo caso es una regla en un campo de una struct no exportada incrustada, cuando el tipo exterior tiene otro campo o método con el mismo nombre en Go. Consulta [VALIDATION.md](VALIDATION.md).
 
@@ -118,6 +121,8 @@ Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese t
 **DOV111 — Tipo de salida inválido.** La salida del handler no se puede codificar como JSON. Esto incluye canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no son cadenas, enteros ni tipos que se codifican como texto.
 
 **DOV112 — Ruta reservada.** Una ruta usa `/healthz`, `/readyz` o un path bajo `/_dovela`. El runtime sirve estos paths por sí mismo, antes que las rutas de la aplicación, por lo que el handler nunca se ejecutaría. Si la documentación se monta en otro prefijo (`DOCS_PREFIX`), `dovela.New` también rechaza las rutas bajo ese prefijo.
+
+**DOV116 — Cabecera Cookie como entrada** (advertencia). Un campo de entrada lee toda la cabecera `Cookie` (`header:"Cookie"`). El handler interpreta entonces la cabecera por su cuenta, y suele tomar la primera cookie con el nombre buscado. Una cookie con el mismo nombre que fijó un subdominio hermano puede llegar primero. La cabecera también contiene todas las demás cookies del host. Cuando la documentación está activa y se sirve por HTTPS, eso incluye su cookie de sesión `__Host-dovela_docs`, que es una credencial de administrador. Enlaza cada cookie con `cookie:"name"`. La etiqueta lee una sola cookie, rechaza una cookie enviada dos veces con valores distintos y la documenta como parámetro de cookie en OpenAPI y en la UI de documentación.
 
 ## Puertos y cableado
 
@@ -238,7 +243,7 @@ La línea anterior a un `if`, un `switch` o un `for` cubre cada llamada de su en
 
 **DOV702 — Secreto en una respuesta** (advertencia). Un campo de un tipo que devuelve un handler tiene un nombre que parece de un secreto, por lo que cada respuesta envía ese campo al cliente. La búsqueda sigue structs anidadas, punteros, slices, maps y structs incrustadas. Comprueba tanto el nombre en Go como el nombre en JSON. La regla omite los campos con la etiqueta `json:"-"`, los campos que no contienen texto, bytes ni un entero, como los campos booleanos (`HasPassword`), los campos cuyo tipo se codifica a sí mismo (`MarshalJSON`, `MarshalText`) y los campos de tipos declarados fuera de las capas. Quita el campo del tipo de la respuesta, o agrégale la etiqueta `json:"-"`. A veces el cliente debe recibir el campo, como el token que emite un endpoint de inicio de sesión. En ese caso, marca el campo con `//dovela:public`, en su comentario de documentación o al final de su línea.
 
-**DOV703 — Secreto en un log** (advertencia). Una llamada de registro escribe un valor cuyo nombre parece de un secreto. La regla comprueba las llamadas a `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... y `With`, `Group`), y las llamadas a las funciones `Print`, `Fatal` y `Panic` de `log`. El valor puede ser una variable o un campo (`password`, `req.Token`). También puede ser un valor registrado bajo una clave con ese tipo de nombre (`slog.Info("login", "api_key", k)`). La regla no informa las constantes (un marcador `"***"`), los booleanos ni los valores que implementan `slog.LogValuer`, porque esos valores eligen cómo se registran. Registra una forma ocultada del valor, o deja el valor fuera. Si el valor no es un secreto, marca la sentencia o la función con `//dovela:logsafe`. Igual que en DOV701, la línea anterior a un `if`, un `switch` o un `for` cubre las llamadas de su encabezado.
+**DOV703 — Secreto en un log** (advertencia). Una llamada de registro escribe un valor cuyo nombre parece de un secreto. La regla comprueba las llamadas a `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... y `With`, `Group`), y las llamadas a las funciones `Print`, `Fatal` y `Panic` de `log`. El valor puede ser una variable o un campo (`password`, `req.Token`). También puede ser un valor registrado bajo una clave con ese tipo de nombre (`slog.Info("login", "api_key", k)`). La regla no informa las constantes (un marcador `"***"`), los booleanos ni los valores que implementan `slog.LogValuer`, porque esos valores eligen cómo se registran. Registra una forma ocultada del valor, o deja el valor fuera. Si el valor no es un secreto, marca la sentencia o la función con `//dovela:logsafe`. Igual que en DOV701, la línea anterior a un `if`, un `switch` o un `for` cubre las llamadas de su encabezado. La regla también informa un campo de entrada enlazado con `cookie:"name"` que se registra, sea cual sea su nombre, porque las cookies suelen llevar credenciales.
 
 ### Nombres que parecen secretos
 

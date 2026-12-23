@@ -134,6 +134,10 @@ var ruleCases = []struct {
 		f[rest] += "\n// Health shadows the runtime.\n//\n//dovela:route GET /healthz\nfunc (h *NoteHandler) Health(ctx context.Context) error { return nil }\n"
 		return nil
 	}},
+	{"DOV116", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, rest, "\tID int64 `path:", "\tRaw string `header:\"Cookie\"`\n\tID int64 `path:")
+		return nil
+	}},
 	{"DOV104", func(t *testing.T, f testmod.Files) []string {
 		f[rest] += "\n// Other returns one note.\n//\n//dovela:route GET /other/{id}\n//dovela:id notes.get\nfunc (h *NoteHandler) Other(ctx context.Context, in GetNoteInput) (Note, error) { return Note{}, nil }\n"
 		return nil

@@ -11,7 +11,7 @@ HTTP_IDEMPOTENCY=true      # turns it on
 HTTP_IDEMPOTENCY_TTL=24h   # how long a response is replayed (at least 1s)
 ```
 
-Settings built in code turn it on in the same way, with the fields `HTTP.Idempotency` and `HTTP.IdempotencyTTL`. To use a different store, pass it in code with `dovela.WithIdempotency(store, ttl)`, as `contrib/redisdovela` does. A nil store keeps the keys in memory. A ttl of `0` means 24 hours, and a negative ttl is an error. `GET`, `HEAD`, `PUT` and `DELETE` are idempotent by definition, so they ignore the header. `POST` endpoints that return an event stream also ignore it.
+Settings built in code turn it on in the same way, with the fields `HTTP.Idempotency` and `HTTP.IdempotencyTTL`. To use a different store, pass it in code with `dovela.WithIdempotency(store, ttl)`, as `contrib/redisdovela` does. A nil store keeps the keys in memory. A ttl of `0` means 24 hours, and a negative ttl is an error. `GET`, `HEAD`, `PUT` and `DELETE` are idempotent by definition, so they ignore the header. `POST` endpoints that return an event stream also ignore it, and so do the endpoints marked with [`//dovela:noidempotency`](#endpoints-without-idempotency-keys).
 
 ## The client contract
 
@@ -39,13 +39,19 @@ The following rules decide which responses are stored:
 
 A replayed response includes `Content-Type`, `Content-Language`, `Content-Encoding`, `Content-Location`, `Location`, `ETag`, `Last-Modified`, `Link`, `Preference-Applied` and the headers that the endpoint documents with `//dovela:header`. It never includes `Set-Cookie`. Its `X-Request-ID` belongs to the retry. Inside a replayed problem document, the `request_id` is the one from the original request.
 
+Keep these points in mind:
+
+- **The response is stored as it is.** For `HTTP_IDEMPOTENCY_TTL`, the store keeps the whole body, including any token or personal data that it holds. A shared store (Redis) must be protected like the database. Use `//dovela:noidempotency` on endpoints whose response carries a credential.
+- **A constant key freezes the endpoint.** A client that always sends the same key, such as `Idempotency-Key: refresh`, receives the first stored response for the whole TTL. Anonymous callers behind the same address share it.
+- **Cookies.** On endpoints that read cookies with `cookie:"name"`, the values of those cookies are part of the key, so two callers with different cookies never share a stored response. A replay never carries `Set-Cookie`. An endpoint that sets a cookie therefore needs `//dovela:noidempotency`, or the client keeps an old cookie after a replay.
+
 With CORS (`HTTP_CORS_ORIGINS`), browsers can send `Idempotency-Key` and read `Idempotent-Replayed`.
 
 ## Where it runs
 
 The check runs right before the handler. It runs after authentication, because the key depends on the caller. It also runs after the rate limits and the body size limit. When a request carries a key, its whole body is read first, up to `HTTP_MAX_BODY_BYTES`, to compute its fingerprint. Requests made with `Server.Invoke` (gRPC, consumers…) also go through this check. For these requests, pass the key in `Call.Header`. A gRPC client sends the key as the `idempotency-key` metadata and receives `idempotent-replayed` in the response. Simulations from the docs never use idempotency keys.
 
-The fingerprint of a request is the SHA-256 hash of its path, query and body. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. The store holds neither credentials nor the keys themselves.
+The fingerprint of a request is the SHA-256 hash of its path, query and body. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. On endpoints that read cookies, the digest also covers the values of those cookies. The scope never does, because a client chooses its cookies freely. The store holds neither credentials nor the keys themselves.
 
 A key is claimed for the duration of the write timeout (`HTTP_WRITE_TIMEOUT`, 35 seconds by default), or for `HTTP_IDEMPOTENCY_TTL` if that is shorter. When the request completes, the stored response replaces the claim and is kept for `HTTP_IDEMPOTENCY_TTL`.
 
@@ -67,8 +73,21 @@ type IdempotencyStore interface {
 
 `Begin` must claim the key atomically, setting it only if it does not exist. If the key is already taken, `Begin` returns what the key holds. This is either a request still in progress (`Response` nil) or a completed request. `Complete` and `Release` act only while the claim of `entry.Owner` (or `owner`) still holds the key. A claim expires after `lockTTL`, so a replica that fails in the middle of a request does not block the key for long. The store must be safe for concurrent use. If `Begin` returns an error, the server answers `503 dependency_unavailable` with `Retry-After: 1`. If `Complete` or `Release` returns an error, the error is logged and the response is still sent.
 
+## Endpoints without idempotency keys
+
+Mark a `POST` or `PATCH` handler with `//dovela:noidempotency` when a replay would be wrong, for example a renewal that rotates a cookie. On such an endpoint, the `Idempotency-Key` header is ignored, as on `GET` and `PUT`, and every request runs. An invalid key is not rejected either. The directive accepts an optional reason after its name. On other methods, it has no effect, and `dovela check` reports a warning (DOV100). The docs UI shows the endpoint as *Ignores Idempotency-Key*.
+
+```go
+// Refresh renews the session.
+//
+//dovela:route POST /api/v1/auth/refresh
+//dovela:noidempotency a replay would not carry the new cookie
+func (h *AuthHandler) Refresh(ctx context.Context, in RefreshInput) (dovela.Response[Tokens], error)
+```
+
 ## Limits
 
 - An operation that takes longer than the claim (the write timeout, 35 seconds by default) could run again if a retry arrives after the claim has expired. Handlers are limited by the request timeout, which is shorter.
 - The guarantee covers what the handler does within one request. Some side effects start in the handler and continue after it ends, such as a message published after the response. You must make those side effects idempotent yourself, for example with the outbox of `messaging`.
 - The OpenAPI document is generated at build time and does not list the header. Clients learn about this contract from this page.
+- Behind a proxy, list it in `HTTP_TRUSTED_PROXIES`. Otherwise, every anonymous caller has the proxy's address and shares one scope of keys (see [Behind a reverse proxy](CONFIGURATION.md#behind-a-reverse-proxy)).

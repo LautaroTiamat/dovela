@@ -71,6 +71,9 @@ const (
 	// Strict JSON (rt.DecodeJSON).
 	JSONDuplicate = "json.duplicate"
 	JSONUTF8      = "json.utf8"
+
+	// Cookies (rt.Cookie).
+	CookieDuplicate = "cookie.duplicate"
 )
 
 // messages are fmt templates. Every key must exist in every language; the
@@ -101,6 +104,8 @@ var messages = map[string]map[string]string{
 		JSONTrailing:  "unexpected data after the JSON value",
 		JSONDuplicate: "duplicate name in an object at byte %d",
 		JSONUTF8:      "invalid UTF-8 or unpaired surrogate in a string at byte %d",
+
+		CookieDuplicate: "is sent more than once with different values",
 	},
 	Spanish: {
 		Required:      "es obligatorio",
@@ -127,6 +132,8 @@ var messages = map[string]map[string]string{
 		JSONTrailing:  "hay datos después del valor JSON",
 		JSONDuplicate: "nombre duplicado en un objeto en el byte %d",
 		JSONUTF8:      "UTF-8 inválido o surrogate sin par en una cadena en el byte %d",
+
+		CookieDuplicate: "se envía más de una vez con valores distintos",
 	},
 }
 

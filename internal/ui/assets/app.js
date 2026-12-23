@@ -1967,11 +1967,11 @@
 
       function showStart(body) {
         body.appendChild(dhead(t("request"), "req", ep.method + " " + ep.path, null, "arrow-right"));
-        var groups = { path: [], query: [], header: [] };
+        var groups = { path: [], query: [], header: [], cookie: [] };
         (Array.isArray(ep.params) ? ep.params : []).forEach(function (p) {
           if (p && groups[p.in]) groups[p.in].push([p.name, ((p.schema && p.schema.type) || "") + (p.required ? " · " + t("required") : "")]);
         });
-        [["pathParams", groups.path], ["queryParams", groups.query], ["headers", groups.header]].forEach(function (g) {
+        [["pathParams", groups.path], ["queryParams", groups.query], ["headers", groups.header], ["cookies", groups.cookie]].forEach(function (g) {
           if (g[1].length) body.appendChild(block(t(g[0]), facts(g[1])));
         });
         if (ep.hasBody) body.appendChild(block(t("body"), el("p", "xf-note", "JSON")));
@@ -2530,14 +2530,17 @@
     // sentToken reports whether the console sends an access token.
     function sentToken() { return !!(usesBearer && tokenEl && tokenEl.value.trim()); }
 
-    // POSIX shell quoting. Credentials never reach the clipboard: the command
-    // reads them from $API_KEY or $TOKEN instead.
+    // POSIX shell quoting. Credentials and cookies never reach the clipboard:
+    // the command reads them from $API_KEY, $TOKEN or $COOKIE_<NAME> instead.
     function curl() {
       var c = collect();
       if (c.error) return showError(c.error);
       var q = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
       var parts = ["curl"].concat(ep.stream ? "-N" : [], "-X", ep.method, q(location.origin + buildURL(c.req)));
       Object.keys(c.req.headers).forEach(function (k) { parts.push("-H", q(k + ": " + c.req.headers[k])); });
+      // Cookies, like credentials, come from $COOKIE_<NAME>; the server quotes
+      // their names (curlCookies).
+      (Array.isArray(ep.cookies) ? ep.cookies : []).forEach(function (a) { parts.push("-b", a); });
       // A token wins over a key on endpoints that accept either.
       if (usesBearer && (sentToken() || !usesKey)) parts.push("-H", '"Authorization: Bearer $TOKEN"');
       else if (usesKey) parts.push("-H", '"' + ep.header + ': $API_KEY"');

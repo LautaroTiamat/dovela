@@ -96,7 +96,7 @@ Todas estas variables son opcionales. Los valores predeterminados los define el 
 | `HTTP_REQUEST_TIMEOUT` | `30s` | El tiempo límite de cada solicitud, incluidas sus consultas a la base de datos. Debe ser menor que `HTTP_WRITE_TIMEOUT`, para que la respuesta de tiempo agotado todavía pueda escribirse. |
 | `HTTP_SHUTDOWN_TIMEOUT` | `20s` | Cuánto tiempo tienen las solicitudes en curso para terminar después de una señal de parada. Al menos `1ms`. Las conexiones que siguen ocupadas después de ese tiempo se cierran. Una segunda señal detiene el servicio de inmediato. |
 | `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | El cuerpo de solicitud más grande permitido. Al menos `1`. Un cuerpo mayor recibe `413 body_too_large`. |
-| `HTTP_TRUSTED_PROXIES` | | Direcciones o rangos CIDR de los proxies de confianza, separados por comas. Los encabezados `X-Forwarded-For` y `X-Forwarded-Proto` solo se usan cuando vienen de estos proxies. El valor `unix` confía en los pares de un socket unix. |
+| `HTTP_TRUSTED_PROXIES` | | Direcciones o rangos CIDR de los proxies de confianza, separados por comas. Los encabezados `X-Forwarded-For` y `X-Forwarded-Proto` solo se usan cuando vienen de estos proxies. El valor `unix` confía en los pares de un socket unix. Consulta [Detrás de un proxy inverso](#detrás-de-un-proxy-inverso). |
 | `HTTP_CORS_ORIGINS` | | Orígenes de navegador separados por comas (`https://app.example.com`). El valor `*` solo se permite fuera de producción. |
 | `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | El límite para cada IP de cliente. Un RPS de `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
 | `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | El límite para cada llamador autenticado (clave de API o sujeto del token), sin importar su IP. `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
@@ -179,6 +179,38 @@ Algunos ajustes funcionan, pero requieren atención. El servicio los registra co
 **Límites del protocolo** (siempre activos). Los encabezados de la solicitud se limitan a 32 KiB. Una conexión HTTP/2 lleva como máximo 100 solicitudes al mismo tiempo. `OPTIONS *` pasa por el middleware (encabezados de seguridad, logs, límites de solicitudes), y el servidor lo responde con `204` y un encabezado `Allow`. Un cuerpo de solicitud con un `Content-Encoding` distinto de `identity` se rechaza con `415 unsupported_content_encoding`. Go nunca descomprime los cuerpos de solicitud, así que sin esta regla un cuerpo comprimido llegaría al decodificador JSON. `Server.Invoke` rechaza esos cuerpos de la misma manera.
 
 **Tu propio listener.** `srv.Serve(ctx, listener)` funciona como `ListenAndServe`, pero usa un listener que abriste tú. Algunos ejemplos son la activación por socket de systemd, un socket unix o el puerto `0` en pruebas. Aplica el mismo TLS, los mismos límites y la misma parada ordenada. Las conexiones de un socket unix no llevan dirección de cliente. Si un proxy se conecta por un socket unix, agrega `unix` a `HTTP_TRUSTED_PROXIES` para que se usen sus encabezados `X-Forwarded-For` y `X-Forwarded-Proto`. Si no lo haces, todos los clientes comparten un mismo límite de solicitudes y se registran como `@`, y el servidor registra una advertencia al iniciar.
+
+## Detrás de un proxy inverso
+
+Sin `HTTP_TRUSTED_PROXIES`, el servicio ve la dirección del proxy como el cliente de cada solicitud. Entonces todos los clientes comparten un mismo límite de solicitudes, los logs y los registros de auditoría muestran solo el proxy, y los llamadores anónimos comparten un único scope de [claves de idempotencia](IDEMPOTENCY.md). Lista la dirección o la subred del proxy en `HTTP_TRUSTED_PROXIES`, pero solo si ese proxy sobrescribe o agrega `X-Forwarded-For`. El servidor usa `X-Forwarded-For` y `X-Forwarded-Proto` solo cuando vienen de esas direcciones. Cuando un par con una dirección privada, de loopback, link-local o compartida (`100.64.0.0/10`) envía `X-Forwarded-For` y no está listado, el servidor registra una advertencia, como mucho una vez por hora. La advertencia nombra al par y nunca al encabezado.
+
+El servidor lee `X-Forwarded-For` desde la derecha y se detiene en la primera dirección que no es de confianza. Por eso, un valor que el propio cliente envió delante de la entrada del proxy no puede cambiar el resultado. `X-Real-IP` y `Forwarded` no se leen.
+
+En Docker Compose, asigna a la red una subred fija y lístala. Deja en esa red solo el proxy y el servicio, porque cada miembro de la subred es de confianza.
+
+```nginx
+location /api/ {
+    proxy_pass         http://api:8080;
+    proxy_set_header   Host              $host;
+    proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header   X-Forwarded-Proto $scheme;
+}
+```
+
+```yaml
+services:
+  api:
+    environment:
+      HTTP_TRUSTED_PROXIES: 172.30.0.0/24
+    networks: [edge]
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+Cuando el proxy sirve las páginas y la API en el mismo origen, los navegadores no hacen llamadas entre orígenes. Deja `HTTP_CORS_ORIGINS` vacía.
 
 ## Bases de datos: gormdovela
 

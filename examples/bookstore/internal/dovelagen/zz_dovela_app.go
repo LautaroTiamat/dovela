@@ -31,8 +31,8 @@ var dovelaOpenAPI []byte
 // compile, regenerate the code with `go tool dovela generate`, or upgrade
 // github.com/LautaroTiamat/dovela to the release that generated it.
 const (
-	_ = rt.EnforceGeneration(1 - rt.MinGeneration) // too old for this runtime: regenerate it
-	_ = rt.EnforceGeneration(rt.Generation - 1)    // newer than this runtime: upgrade Dovela
+	_ = rt.EnforceGeneration(2 - rt.MinGeneration) // too old for this runtime: regenerate it
+	_ = rt.EnforceGeneration(rt.Generation - 2)    // newer than this runtime: upgrade Dovela
 )
 
 // Deps are the dependencies that no constructor of the application provides.

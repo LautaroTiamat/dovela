@@ -580,3 +580,28 @@ func Pattern(v *Violations, field, s string, re *regexp.Regexp) {
 		v.Add(field, "pattern", v.msg(lang.Pattern, re.String()))
 	}
 }
+
+// Cookie returns the value of the cookie name of r, and whether the request
+// carries it with a non-empty value. A browser sends every cookie whose
+// domain and path match the request, so a cookie of the same name set by a
+// sibling subdomain, or by a page served over plain HTTP, may arrive next to
+// the one the application set, and in either order. When r carries name
+// more than once with different values, Cookie records a violation of field
+// name (rule "duplicate") and returns false: the handler never runs with a
+// value that someone else may have chosen. Identical copies are accepted.
+// Values are read as net/http reads them (http.Request.CookiesNamed):
+// surrounding quotes are removed and invalid values are skipped.
+func Cookie(v *Violations, r *http.Request, name string) (string, bool) {
+	cs := r.CookiesNamed(name)
+	if len(cs) == 0 {
+		return "", false
+	}
+	value := cs[0].Value
+	for _, c := range cs[1:] {
+		if c.Value != value {
+			v.Add(name, "duplicate", v.msg(lang.CookieDuplicate))
+			return "", false
+		}
+	}
+	return value, value != ""
+}

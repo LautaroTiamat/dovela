@@ -125,6 +125,9 @@ type analysis struct {
 	spotIdx    map[*ast.File]*spotIndex
 	fieldIdx   map[token.Pos]*ast.Field
 	modImports map[string][]string
+	// cookieFields are the input fields bound with cookie:"name", and the
+	// name of each: DOV703 reports them when they are logged.
+	cookieFields map[*types.Var]string
 
 	// Function values, generic instances and error helpers (dynamic.go).
 	dynIdx       *dynIndex
@@ -155,6 +158,7 @@ func Run(opts Options) (*Result, error) {
 		types_:       map[*types.TypeName]*typeDecl{},
 		cmaps:        map[*ast.File]ast.CommentMap{},
 		errVars:      map[*types.Var]*model.ErrorDef{},
+		cookieFields: map[*types.Var]string{},
 		ports:        map[*types.Named]*portInfo{},
 		models:       map[*types.Named]*model.Table{},
 		reachMemo:    map[*types.Func]map[string]bool{},

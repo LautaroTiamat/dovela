@@ -279,6 +279,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:tag Name` | Reemplaza el grupo de la documentación. El nombre empieza con una letra, seguida de hasta 40 letras, dígitos, espacios, `_` o `-`. |
 | `//dovela:deprecated` | Marca el endpoint como obsoleto en la documentación y en OpenAPI. |
 | `//dovela:nosimulate` | Impide cualquier simulación de este endpoint. Úsala cuando el endpoint tiene efectos fuera de la base de datos, como correos, pagos o webhooks. |
+| `//dovela:noidempotency [reason]` | Se usa en un handler `POST` o `PATCH`. El encabezado `Idempotency-Key` se ignora, y cada solicitud se ejecuta. Úsala cuando una repetición sería incorrecta, como una respuesta que establece una cookie. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-sin-claves-de-idempotencia). |
 | `//dovela:ignore` | Indica que el método no es un endpoint. |
 | `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
 | `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
@@ -289,7 +290,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:returns` y `//dovela:unreached`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:returns`, `//dovela:unreached` y `//dovela:noidempotency`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 
@@ -320,13 +321,14 @@ type SellBookInput struct {
 | `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time` |
 | `query:"name"` | parámetro de consulta | los mismos tipos, más punteros (valores opcionales) y slices (`?tag=a&tag=b`) |
 | `header:"Name"` | cabecera de la solicitud | los mismos tipos que query, salvo slices |
+| `cookie:"name"` | una cookie de la solicitud | los mismos tipos que header |
 | `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON |
 
-Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran.
+Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación no envía cookies, y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
 
 También hay otras etiquetas:
 
-- `default:"v"` fija un valor para un parámetro de query o una cabecera que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
+- `default:"v"` fija un valor para un parámetro de query, una cabecera o una cookie que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
 - `example:"v"` aporta un ejemplo para la documentación y la consola de prueba.
 - `doc:"…"` fija la documentación del campo. Un comentario en el campo también sirve.
 - `validate:"…"` agrega reglas de validación. Consulta [VALIDATION.md](VALIDATION.md).

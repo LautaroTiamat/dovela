@@ -70,7 +70,7 @@ func TestCatalogCoversEveryKey(t *testing.T) {
 		used[m[1]] = true
 	}
 	// Keys built with printf in the templates.
-	for _, in := range []string{"path", "query", "header"} {
+	for _, in := range []string{"path", "query", "header", "cookie"} {
 		used["ep.in."+in] = true
 		used["ep.loc."+in] = true
 	}

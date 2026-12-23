@@ -142,9 +142,12 @@ type Endpoint struct {
 	Flow       []Step   `json:"flow"`
 	Deprecated bool     `json:"deprecated,omitempty"`
 	Simulable  bool     `json:"simulable"`
+	// NoIdempotency reports //dovela:noidempotency on a POST or PATCH
+	// endpoint: the Idempotency-Key header is ignored, so every request runs.
+	NoIdempotency bool `json:"no_idempotency,omitempty"`
 }
 
-// Param is a path, query or header parameter.
+// Param is a path, query, header or cookie parameter.
 type Param struct {
 	Name        string `json:"name"`
 	In          string `json:"in"`

@@ -190,6 +190,17 @@ type OrderHandler struct{ orders ports.Orders }
 type OrderStore struct{ db *sql.DB }
 
 func toOrder(*domain.Order) Order { return Order{} }
+-- docs/AUTHENTICATION.md: h.sessions.Refresh(ctx, in.Session) --
+type AuthHandler struct{ sessions Sessions }
+
+type Sessions interface {
+	Refresh(ctx context.Context, token string) (Renewed, error)
+}
+
+type Renewed struct {
+	Access, Refresh       string
+	AccessTTL, RefreshTTL time.Duration
+}
 -- docs/CONFIGURATION.md: func (c Config) Validate() error --
 type Config struct {
 	dovela.Settings
@@ -291,6 +302,10 @@ type IdempotencyEntry = dovela.IdempotencyEntry
 // The interface shown is the one Dovela has.
 var _ dovela.IdempotencyStore = IdempotencyStore(nil)
 var _ IdempotencyStore = dovela.IdempotencyStore(nil)
+-- docs/IDEMPOTENCY.md: func (h *AuthHandler) Refresh( --
+type AuthHandler struct{}
+type RefreshInput struct{}
+type Tokens struct{}
 -- docs/JOBS.md: app.NewInvoiceService( --
 var mail app.Mail
 -- docs/JOBS.md: type Jobs interface --

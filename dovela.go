@@ -129,6 +129,10 @@ type Server struct {
 	idemUnlogged atomic.Int64
 	idemFailing  atomic.Bool
 
+	// fwdWarned is when a peer that looks like a proxy but is not trusted
+	// was last logged, in Unix nanoseconds (noteUntrustedForwarding).
+	fwdWarned atomic.Int64
+
 	// Hardening: the accepted API keys of both lists (apikeys.go), their
 	// files and revocations (apikeys_rotation.go; nil when off), and the TLS
 	// certificate (nil without withTLS).
@@ -519,6 +523,9 @@ func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.
 func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	conditional := s.conditionalGET(r)
 	streaming, socket := s.streaming(r)
+	// A WebSocket whose handshake reads cookies is opened with the user's
+	// cookies, so HTTP_CORS_ORIGINS=* does not open it to every site.
+	cookieSocket := socket && s.readsCookies(r.ID)
 	if h := s.idempotentHandle(r); h != nil && !streaming {
 		r.Handle = h
 	}
@@ -542,7 +549,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			return
 		}
 		if socket {
-			opened, err := s.handshake(w, req, auth)
+			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {
 				s.writeError(w, req, err)
 				return

@@ -119,7 +119,9 @@ var (
 // gets 409 idempotency_in_progress. Responses with status 5xx or 429, error
 // responses with a body over 64 KiB, and requests that panic or whose client
 // went away, are not stored: the client may retry them. Simulations from the
-// docs never use the store.
+// docs never use the store. An endpoint with //dovela:noidempotency ignores
+// the header, so every request runs. On an endpoint that reads cookies
+// (cookie:"name"), the values of those cookies are part of the key.
 func WithIdempotency(store IdempotencyStore, ttl time.Duration) Option {
 	return func(s *settings) {
 		if ttl < 0 {
@@ -153,7 +155,16 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		return nil
 	}
 	keep := slices.Clone(replayedHeaders)
+	var cookies []string // the cookies the endpoint reads: part of the key
 	if ep, ok := s.manifest.Endpoint(r.ID); ok {
+		if ep.NoIdempotency {
+			return nil // //dovela:noidempotency: the header is ignored
+		}
+		for _, p := range ep.Params {
+			if p.In == "cookie" {
+				cookies = append(cookies, p.Name)
+			}
+		}
 		for _, rep := range ep.Responses {
 			for _, h := range rep.Headers {
 				if c := http.CanonicalHeaderKey(h.Name); c != "Set-Cookie" && c != "X-Request-Id" && !slices.Contains(keep, c) {
@@ -182,7 +193,7 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		req.Body = membody.New(body)
 
 		ctx := req.Context()
-		key := idempotencyKey(ctx, r, vals[0])
+		key := idempotencyKey(ctx, r, vals[0], cookieValues(req, cookies))
 		claim := IdempotencyEntry{Fingerprint: requestFingerprint(req, body), Owner: rand.Text()}
 		existing, claimed, err := cfg.store.Begin(ctx, key, claim, lock)
 		if err != nil {
@@ -316,7 +327,13 @@ func readBody(req *http.Request) ([]byte, error) {
 // rate limit groups them. The key is "<scope>:<digest>", 64 characters: the
 // scope (16 hex digits) digests the caller alone, so the memory store can
 // share its room fairly among callers.
-func idempotencyKey(ctx context.Context, r Route, clientKey string) string {
+//
+// cookies holds the values of the cookies the endpoint reads (cookie:"name"),
+// which may be the credential of a caller that Dovela cannot tell apart from
+// others behind the same address. They go into the digest, never into the
+// scope, which a client could then choose freely. Without cookies the key is
+// the one earlier releases derived, so replicas of both share their keys.
+func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies []string) string {
 	caller := "anonymous:" + clientkey.Of(ClientIP(ctx))
 	if p, ok := PrincipalFrom(ctx); ok {
 		caller = p.Scheme + ":" + p.Subject
@@ -326,8 +343,38 @@ func idempotencyKey(ctx context.Context, r Route, clientKey string) string {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
+	if len(cookies) > 0 {
+		h.Write([]byte("cookies\x00"))
+		for _, v := range cookies {
+			h.Write([]byte(v))
+			h.Write([]byte{0})
+		}
+	}
 	scope := sha256.Sum256([]byte(caller))
 	return hex.EncodeToString(scope[:8]) + ":" + hex.EncodeToString(h.Sum(nil))[:47]
+}
+
+// cookieValues returns, for each name, the name and every value of that
+// cookie in req, as "name=v1;v2" (no cookie value holds ";"), or nil without
+// names.
+func cookieValues(req *http.Request, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		var b strings.Builder
+		b.WriteString(n)
+		b.WriteByte('=')
+		for j, c := range req.CookiesNamed(n) {
+			if j > 0 {
+				b.WriteByte(';')
+			}
+			b.WriteString(c.Value)
+		}
+		out[i] = b.String()
+	}
+	return out
 }
 
 // requestFingerprint digests what makes two requests the same: the path,

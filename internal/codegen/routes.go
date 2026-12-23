@@ -189,6 +189,8 @@ func (vg *validation) bind(b *strings.Builder, f *analyzer.InputField) {
 		fmt.Fprintf(b, "if raw, ok := %s.Lookup(q, %s); ok {\n", vg.rt, name)
 	case analyzer.InHeader:
 		fmt.Fprintf(b, "if raw := r.Header.Get(%s); raw != \"\" {\n", name)
+	case analyzer.InCookie:
+		fmt.Fprintf(b, "if raw, ok := %s.Cookie(v, r, %s); ok {\n", vg.rt, name)
 	}
 	if p, ok := t.(*types.Pointer); ok {
 		fmt.Fprintf(b, "var x %s\nif %s(v, %s, raw, &x) {\n%s = &x\n}\n", vg.im.typ(p.Elem()), vg.parseFunc(p.Elem()), name, target)

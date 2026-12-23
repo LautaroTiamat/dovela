@@ -27,12 +27,13 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV103 | Duplicate route | error, or warning in some cases | |
 | DOV104 | Duplicate endpoint ID | error | |
 | DOV105 | Path parameter mismatch | error, or warning in some cases | |
-| DOV106 | Invalid input field | error | |
+| DOV106 | Invalid input field | error, or warning in some cases | |
 | DOV107 | Invalid validation rule | error, or warning in some cases | |
 | DOV108 | Missing documentation | error | `rules.allowUndocumented` (turns it into a warning) |
 | DOV109 | Body not allowed | error | |
 | DOV111 | Invalid output type | error | |
 | DOV112 | Reserved path | error | |
+| DOV116 | Cookie header as input | warning | |
 | DOV200 | Port without implementation | error | |
 | DOV201 | Ambiguous implementation | error | |
 | DOV202 | Unsupported port | error | |
@@ -85,7 +86,7 @@ When there are errors, the command prints the number of errors and warnings and 
 - An ID is not made of lower-case words separated by dots, such as `books.create`.
 - A tag is not a short name. A short name is a letter followed by up to 40 letters, digits, spaces, `_` or `-`.
 
-An unknown name on a statement, a field or a type produces a warning. A `//dovela:returns` that names a code that no error of the application has also produces a warning. A second `//dovela:route` on the same method also produces a warning. In that case, only the last route counts.
+An unknown name on a statement, a field or a type produces a warning. A `//dovela:returns` that names a code that no error of the application has also produces a warning. A second `//dovela:route` on the same method also produces a warning. In that case, only the last route counts. `//dovela:noidempotency` on an endpoint other than `POST` or `PATCH` also produces a warning, because it has no effect there.
 
 **DOV101 — Invalid handler signature.** The handler does not have the form `func(ctx context.Context[, in In]) ([Out, ]error)`, or its input is not a named struct type passed by value. A handler that returns `live.Events[T]` has two more requirements. It must have a `GET` or `POST` route, and it must not have a `//dovela:status` other than 200, because an [event stream](REALTIME.md) always answers `200`. A handler that returns `live.Socket[In, Out]` is a [WebSocket](REALTIME.md#websockets). It needs a `GET` route, no `//dovela:status`, and an exported struct type as `In`.
 
@@ -101,13 +102,15 @@ An unknown name on a statement, a field or a type produces a warning. A `//dovel
 
 - It has a binding tag but is unexported, or it is shadowed or promoted from more than one embedded struct.
 - It has no binding tag, or it has more than one.
-- Its parameter name is empty or invalid.
+- Its parameter name is empty or invalid. A cookie name must be a token: letters, digits and ``!#$%&'*+-.^_`|~``.
 - Its source does not support its type (see [Input](CONVENTIONS.md#input)), or its element type is unexported.
 - It binds a parameter that another field already binds.
 - It sets a default value on a pointer or on a path field, or it sets a default value that cannot be parsed as the field type.
 - It is a body that cannot be decoded from JSON, or it is a second body field.
 
 This rule also reports the message type of a WebSocket when that type cannot be decoded from JSON.
+
+A `cookie` tag on a field that also has another binding tag, on an unexported field, on an embedded struct, or on a field that is shadowed produces a warning, and the tag is ignored. Before v1.1.0, the tag bound nothing, so such code keeps its meaning.
 
 **DOV107 — Invalid validation rule.** A `validate` tag uses an unknown rule, or a rule that does not fit the field type, such as `email` on an `int`. Some rules are accepted but never checked, and these produce a warning. This happens in two cases. The first case is a rule that does not fit, placed on the body field itself or inside a named list (`type Items []Item`). The second case is a rule on a field of an embedded unexported struct, when the outer type has another field or method with the same Go name. See [VALIDATION.md](VALIDATION.md).
 
@@ -118,6 +121,8 @@ This rule also reports the message type of a WebSocket when that type cannot be 
 **DOV111 — Invalid output type.** The handler output cannot be encoded as JSON. This includes channels, functions, complex numbers, `uintptr`, unsafe pointers, and maps whose keys are not strings, integers or types that can be marshaled as text.
 
 **DOV112 — Reserved path.** A route uses `/healthz`, `/readyz` or a path under `/_dovela`. The runtime serves these paths itself, before the application's routes, so the handler would never run. If the documentation is mounted at another prefix (`DOCS_PREFIX`), `dovela.New` also rejects routes under that prefix.
+
+**DOV116 — Cookie header as input** (warning). An input field reads the whole `Cookie` header (`header:"Cookie"`). The handler then parses the header itself, and usually takes the first cookie with the right name. A cookie with the same name that a sibling subdomain set can come first. The header also holds every other cookie of the host. When the docs are on and served over HTTPS, this includes their session cookie `__Host-dovela_docs`, which is an administrator credential. Bind each cookie with `cookie:"name"` instead. The tag reads one cookie, rejects a cookie sent twice with different values, and documents it as a cookie parameter in OpenAPI and in the docs UI.
 
 ## Ports and wiring
 
@@ -238,7 +243,7 @@ The line above an `if`, `switch` or `for` covers every call in its header, even 
 
 **DOV702 — Secret in a response** (warning). A field of a type that a handler returns has a name that looks like a secret, so every response sends that field to the client. The search follows nested structs, pointers, slices, maps and embedded structs. It checks both the Go name and the JSON name. The rule skips fields tagged `json:"-"`, fields that do not hold text, bytes or an integer, such as boolean fields (`HasPassword`), fields whose type encodes itself (`MarshalJSON`, `MarshalText`), and fields of types declared outside the layers. Remove the field from the response type, or tag it with `json:"-"`. Sometimes the client must receive the field, such as the token that a login endpoint issues. In that case, mark the field with `//dovela:public`, either in its doc comment or at the end of its line.
 
-**DOV703 — Secret in a log** (warning). A logging call writes a value whose name looks like a secret. The rule checks calls to `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... and `With`, `Group`), and calls to the `Print`, `Fatal` and `Panic` functions of `log`. The value can be a variable or a field (`password`, `req.Token`). It can also be a value logged under a key with such a name (`slog.Info("login", "api_key", k)`). The rule does not report constants (a `"***"` placeholder), booleans, or values that implement `slog.LogValuer`, because those values choose how they are logged. Log a redacted form of the value, or leave the value out. If the value is not a secret, mark the statement or the function with `//dovela:logsafe`. As with DOV701, the line above an `if`, `switch` or `for` covers the calls in its header.
+**DOV703 — Secret in a log** (warning). A logging call writes a value whose name looks like a secret. The rule checks calls to `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... and `With`, `Group`), and calls to the `Print`, `Fatal` and `Panic` functions of `log`. The value can be a variable or a field (`password`, `req.Token`). It can also be a value logged under a key with such a name (`slog.Info("login", "api_key", k)`). The rule does not report constants (a `"***"` placeholder), booleans, or values that implement `slog.LogValuer`, because those values choose how they are logged. Log a redacted form of the value, or leave the value out. If the value is not a secret, mark the statement or the function with `//dovela:logsafe`. As with DOV701, the line above an `if`, `switch` or `for` covers the calls in its header. The rule also reports a logged input field bound with `cookie:"name"`, whatever its name, because cookies usually carry credentials.
 
 ### Names that look like secrets
 

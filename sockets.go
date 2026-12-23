@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/lang"
+	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/internal/tracehook"
 	"github.com/LautaroTiamat/dovela/live"
@@ -106,7 +108,7 @@ var errUpgradeRequired = &statusError{status: http.StatusUpgradeRequired, code: 
 
 // handshake checks that req opens a WebSocket from an origin that may, and
 // returns it with the credentials of the subprotocols in their headers.
-func (s *Server) handshake(w http.ResponseWriter, req *http.Request, auth *routeAuth) (*http.Request, error) {
+func (s *Server) handshake(w http.ResponseWriter, req *http.Request, auth *routeAuth, cookies bool) (*http.Request, error) {
 	if sim.SocketOf(req.Context()) != nil { // the docs
 		return req, nil
 	}
@@ -119,7 +121,7 @@ func (s *Server) handshake(w http.ResponseWriter, req *http.Request, auth *route
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		return nil, errUpgradeRequired
 	}
-	if !s.socketOrigin(req) {
+	if !s.socketOrigin(req, cookies) {
 		return nil, errCORS
 	}
 	var protocols []string
@@ -180,8 +182,12 @@ func hasToken(h http.Header, name, token string) bool {
 
 // socketOrigin reports whether the page that opens a WebSocket may: browsers
 // do not apply CORS to them. It is one of the same host, or of an origin of
-// HTTP_CORS_ORIGINS.
-func (s *Server) socketOrigin(req *http.Request) bool {
+// HTTP_CORS_ORIGINS. When the handshake reads cookies (cookies true), the
+// browser opens the socket with the user's cookies, and nothing like the
+// missing Access-Control-Allow-Credentials of fetch keeps the page from
+// reading the answers: "*" then counts for nothing, and only the same host
+// or an origin listed by name may open it.
+func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 	origin := req.Header.Get("Origin")
 	if origin == "" {
 		return true // not a browser
@@ -190,11 +196,18 @@ func (s *Server) socketOrigin(req *http.Request) bool {
 		return true
 	}
 	for _, o := range s.settings.corsOrigins {
-		if o == "*" || strings.EqualFold(o, origin) {
+		if (o == "*" && !cookies) || strings.EqualFold(o, origin) {
 			return true
 		}
 	}
 	return false
+}
+
+// readsCookies reports whether the endpoint of route id binds a cookie
+// (cookie:"name").
+func (s *Server) readsCookies(id string) bool {
+	ep, ok := s.manifest.Endpoint(id)
+	return ok && slices.ContainsFunc(ep.Params, func(p model.Param) bool { return p.In == "cookie" })
 }
 
 // socket is what a stream has when it is a WebSocket.

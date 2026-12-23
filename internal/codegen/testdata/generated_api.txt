@@ -72,3 +72,4 @@
 1 trace.LayerInbound
 1 trace.LayerOutbound
 1 trace.Start
+2 rt.Cookie

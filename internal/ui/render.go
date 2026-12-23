@@ -320,7 +320,8 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 		"id": ep.ID, "method": ep.Method, "path": ep.Path, "security": ep.Security, "scopes": ep.Scopes,
 		"params": ep.Params, "hasBody": ep.Body != nil || ep.Message != nil, "simulable": ep.Simulable && p.Simulable, "stream": ep.Stream,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
-		"flow": d.consoleFlow(ep, p.Lang),
+		"cookies": curlCookies(ep),
+		"flow":    d.consoleFlow(ep, p.Lang),
 	}
 	raw, _ := json.Marshal(console)
 	p.Console = template.JS(raw)
@@ -976,4 +977,40 @@ func (d *docs) writeExample(b *bytes.Buffer, s model.Schema, indent string, seen
 	default:
 		b.WriteString("null")
 	}
+}
+
+// curlCookies returns, for each cookie parameter of ep, the argument of
+// "curl -b" that the console's "Copy as cURL" adds. The value is read from
+// an environment variable, so that cookie values never reach the clipboard,
+// as with keys and tokens. A cookie name is a token, which may hold ` $ ! and
+// ', so the name is single-quoted for a POSIX shell; the variable keeps only
+// A to Z, 0 to 9 and _ of it.
+func curlCookies(ep *model.Endpoint) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range ep.Params {
+		if p.In != "cookie" {
+			continue
+		}
+		env := "COOKIE_" + strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+				return r
+			case r >= 'a' && r <= 'z':
+				return r - 'a' + 'A'
+			}
+			return '_'
+		}, p.Name)
+		for base, i := env, 2; seen[env]; i++ {
+			env = base + "_" + strconv.Itoa(i)
+		}
+		seen[env] = true
+		out = append(out, shellQuote(p.Name+"=")+`"$`+env+`"`)
+	}
+	return out
+}
+
+// shellQuote quotes s for a POSIX shell, as the q of app.js does.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

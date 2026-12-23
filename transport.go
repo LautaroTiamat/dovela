@@ -49,7 +49,8 @@ type Operation struct {
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them.
 	Scopes []string
-	// Params are the path, query and header parameters.
+	// Params are the path, query and header parameters. Cookie parameters
+	// (cookie:"name") are left out: Invoke never carries cookies.
 	Params []Parameter
 	// Body is the schema of the request body; nil when there is none.
 	Body *Schema
@@ -282,6 +283,9 @@ func (s *Server) buildOperations() {
 			op.Idempotent = true
 		}
 		for _, p := range ep.Params {
+			if p.In == "cookie" {
+				continue // Invoke never carries cookies
+			}
 			op.Params = append(op.Params, Parameter{Name: p.Name, In: p.In, Description: p.Description, Required: p.Required, Schema: conv(&p.Schema)})
 		}
 		s.opIndex[op.ID] = len(s.ops)

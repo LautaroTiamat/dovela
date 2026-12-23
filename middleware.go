@@ -524,7 +524,8 @@ func corsPreflight(r *http.Request) bool {
 // corsAllowHeaders lists the request headers browsers may send from another
 // origin: Content-Type, X-Request-ID, the API key header, Authorization when
 // some endpoint accepts bearer tokens, and the header parameters of the
-// endpoints (If-Match, X-Caller…), each once.
+// endpoints (If-Match, X-Caller…), each once. Headers that a page can never
+// set (forbiddenRequestHeader) are left out.
 func corsAllowHeaders(m *model.Manifest) string {
 	key := "X-API-Key"
 	if m != nil && m.Security.APIKeyHeader != "" {
@@ -550,11 +551,38 @@ func corsAllowHeaders(m *model.Manifest) string {
 		}
 	}
 	slices.Sort(params)
-	return strings.Join(append(list, params...), ", ")
+	return strings.Join(slices.DeleteFunc(append(list, params...), forbiddenRequestHeader), ", ")
+}
+
+// forbiddenRequestHeader reports whether k is a forbidden request-header name
+// of the Fetch standard. A page can never set such a header, so listing it in
+// Access-Control-Allow-Headers grants nothing and only misleads.
+func forbiddenRequestHeader(k string) bool {
+	k = http.CanonicalHeaderKey(k)
+	if strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Sec-") {
+		return true
+	}
+	switch k {
+	case "Accept-Charset", "Accept-Encoding", "Access-Control-Request-Headers", "Access-Control-Request-Method",
+		"Access-Control-Request-Private-Network", "Connection", "Content-Length", "Cookie", "Cookie2", "Date", "Dnt",
+		"Expect", "Host", "Keep-Alive", "Origin", "Referer", "Set-Cookie", "Te", "Trailer", "Transfer-Encoding",
+		"Upgrade", "Via":
+		return true
+	}
+	return false
+}
+
+// forbiddenResponseHeader reports whether k is a forbidden response-header
+// name of the Fetch standard. A page can never read Set-Cookie or
+// Set-Cookie2, so they are never listed in Access-Control-Expose-Headers.
+func forbiddenResponseHeader(k string) bool {
+	k = http.CanonicalHeaderKey(k)
+	return k == "Set-Cookie" || k == "Set-Cookie2"
 }
 
 // corsExposeHeaders lists the response headers that cross-origin browsers may
-// read: the ones Dovela sets and every header declared with //dovela:header.
+// read: the ones Dovela sets and every header declared with //dovela:header,
+// except those that a page can never read (forbiddenResponseHeader).
 func corsExposeHeaders(m *model.Manifest) string {
 	list := []string{"X-Request-ID", "Location", "Retry-After", "ETag"}
 	seen := map[string]bool{}
@@ -575,7 +603,7 @@ func corsExposeHeaders(m *model.Manifest) string {
 		}
 	}
 	slices.Sort(declared)
-	return strings.Join(append(list, declared...), ", ")
+	return strings.Join(slices.DeleteFunc(append(list, declared...), forbiddenResponseHeader), ", ")
 }
 
 func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d time.Duration) {
@@ -705,6 +733,9 @@ func (s *Server) clientIP(r *http.Request) string {
 		return host
 	}
 	if !s.trusted(remote) {
+		if _, fwd := r.Header["X-Forwarded-For"]; fwd {
+			s.noteUntrustedForwarding(r.Context(), remote)
+		}
 		if remote.Is4() {
 			return host // ParseAddr accepted it, so it is already canonical
 		}
@@ -714,6 +745,39 @@ func (s *Server) clientIP(r *http.Request) string {
 		return a.Unmap().String()
 	}
 	return remote.Unmap().String()
+}
+
+// sharedSpace is the shared address space of carrier-grade NAT (RFC 6598),
+// which some clusters give to their nodes and load balancers.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// fwdWarnEvery is how often noteUntrustedForwarding logs at most.
+const fwdWarnEvery = time.Hour
+
+// noteUntrustedForwarding logs that a peer with a private, loopback,
+// link-local or shared address sent X-Forwarded-For without being in
+// HTTP_TRUSTED_PROXIES. Such a peer is most likely a proxy in front of the
+// service, which then counts every client as the proxy: one rate-limit
+// bucket for all, one address in the logs and the audit log, and one scope
+// for the idempotency keys of anonymous callers. Public peers are left out:
+// clients behind a forward proxy send the header too, and anyone may forge
+// it. The first case is logged, then at most one an hour. The header itself
+// is never logged: it holds client addresses and text that a client chose.
+// Only the time of the last line is shared, and it is read, not written,
+// until the hour is over.
+func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
+	peer = peer.Unmap()
+	if !peer.IsPrivate() && !peer.IsLoopback() && !peer.IsLinkLocalUnicast() && !sharedSpace.Contains(peer) {
+		return
+	}
+	now, last := time.Now().UnixNano(), s.fwdWarned.Load()
+	if (last != 0 && now-last < int64(fwdWarnEvery)) || !s.fwdWarned.CompareAndSwap(last, now) {
+		return
+	}
+	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent X-Forwarded-For but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
+		"If the peer is your proxy, every client counts as the proxy: one rate limit, one address in the logs and one scope for the idempotency keys of anonymous callers. "+
+		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy overwrites or appends X-Forwarded-For",
+		"peer", peer.WithZone("").String())
 }
 
 // forwardedClient walks X-Forwarded-For from the right, as far as its

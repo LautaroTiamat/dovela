@@ -613,12 +613,12 @@ func TestIdempotencyAnonymousScope(t *testing.T) {
 func TestIdempotencyKeyFormat(t *testing.T) {
 	r := Route{ID: "orders.create", Method: "POST"}
 	ctx := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:billing"})
-	k1, k2 := idempotencyKey(ctx, r, "a"), idempotencyKey(ctx, r, "b")
+	k1, k2 := idempotencyKey(ctx, r, "a", nil), idempotencyKey(ctx, r, "b", nil)
 	if len(k1) != 64 || scopeOf(k1) == "" || scopeOf(k1) != scopeOf(k2) || k1 == k2 {
 		t.Errorf("keys %q %q", k1, k2)
 	}
 	other := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:shop"})
-	if scopeOf(idempotencyKey(other, r, "a")) == scopeOf(k1) {
+	if scopeOf(idempotencyKey(other, r, "a", nil)) == scopeOf(k1) {
 		t.Error("two callers share a scope")
 	}
 }

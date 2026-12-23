@@ -130,13 +130,14 @@
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
       {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
+      {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
     </ul>
   </header>
 
   <section id="request" class="section">
     <h2 class="h-section"><a class="anchor" href="#request">{{$.T "ep.request"}}</a></h2>
     {{$any := false}}
-    {{range $in := (list "path" "query" "header")}}{{$ps := params $.Endpoint $in}}{{if $ps}}{{$any = true}}
+    {{range $in := (list "path" "query" "header" "cookie")}}{{$ps := params $.Endpoint $in}}{{if $ps}}{{$any = true}}
     <h3 class="h-sub">{{$.T (printf "ep.in.%s" $in)}}</h3>
     <div class="table-wrap">
     <table class="tbl">
@@ -235,12 +236,13 @@
           <span class="method {{methodClass .Method}}">{{.Method}}</span>
           <output id="console-url" class="console-url-text">{{.Path}}</output>
         </div>
-        {{range .Params}}
+        {{range .Params}}{{if ne .In "cookie"}}
         <div class="field">
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
-        {{end}}
+        {{end}}{{end}}
+        {{if params . "cookie"}}<p class="hint" id="cookies-hint">{{$.T "try.cookies"}}</p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>

@@ -127,6 +127,7 @@ github.com/LautaroTiamat/dovela/rt: embedded (Integer) ~int | ~int8 | ~int16 | ~
 github.com/LautaroTiamat/dovela/rt: embedded (Number) Integer | Unsigned | Float
 github.com/LautaroTiamat/dovela/rt: embedded (Unsigned) ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
 github.com/LautaroTiamat/dovela/rt: func CircuitStart(context.Context, string) (Circuit, error)
+github.com/LautaroTiamat/dovela/rt: func Cookie(*Violations, *net/http.Request, string) (string, bool)
 github.com/LautaroTiamat/dovela/rt: func DecodeJSON(*net/http.Request, any) error
 github.com/LautaroTiamat/dovela/rt: func DecodeMessage(*net/http.Request, []byte, any) error
 github.com/LautaroTiamat/dovela/rt: func Email(*Violations, string, string)

@@ -279,6 +279,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:tag Name` | Overrides the group in the documentation. The name starts with a letter, followed by up to 40 letters, digits, spaces, `_` or `-`. |
 | `//dovela:deprecated` | Marks the endpoint as deprecated in the documentation and in OpenAPI. |
 | `//dovela:nosimulate` | Prevents any simulation of this endpoint. Use it when the endpoint has side effects outside the database, such as e-mails, payments or webhooks. |
+| `//dovela:noidempotency [reason]` | Used on a `POST` or `PATCH` handler. The `Idempotency-Key` header is ignored, and every request runs. Use it when a replay would be wrong, such as a response that sets a cookie. See [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-without-idempotency-keys). |
 | `//dovela:ignore` | Indicates that the method is not an endpoint. |
 | `//dovela:primary` | Used on a constructor. Selects this constructor when several constructors fit. |
 | `//dovela:step Text` | Used on a statement in a use case. Adds a labeled step to the flow diagram. Without this directive, the label is the first sentence of a plain comment directly above the statement. |
@@ -289,7 +290,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
 | `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 
-Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:returns` and `//dovela:unreached`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
+Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:returns`, `//dovela:unreached` and `//dovela:noidempotency`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
 
 ### Input
 
@@ -320,13 +321,14 @@ type SellBookInput struct {
 | `path:"name"` | path segment `{name}` | strings, booleans, numbers, `time.Time` |
 | `query:"name"` | query parameter | the same types, plus pointers (optional values) and slices (`?tag=a&tag=b`) |
 | `header:"Name"` | request header | the same types as query, except slices |
+| `cookie:"name"` | one cookie of the request | the same types as header |
 | `body:""` | JSON body (one per input) | any type that can be decoded from JSON |
 
-Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored.
+Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored. Cookie names are tokens (letters, digits and ``!#$%&'*+-.^_`|~``) and are case-sensitive. A cookie sent more than once with different values is rejected with the rule `duplicate`. A cookie with an empty value counts as missing. The docs console does not send cookies, and transports never carry them ([TRANSPORTS.md](TRANSPORTS.md)). Read cookies with this tag, not with `header:"Cookie"` (DOV116).
 
 Other tags are available:
 
-- `default:"v"` sets a value for a missing query parameter or header. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
+- `default:"v"` sets a value for a missing query parameter, header or cookie. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
 - `example:"v"` provides an example for the documentation and the try-it console.
 - `doc:"…"` sets the documentation of the field. A comment on the field also works.
 - `validate:"…"` adds validation rules. See [VALIDATION.md](VALIDATION.md).

@@ -96,7 +96,7 @@ All of these variables are optional. The framework sets the default values.
 | `HTTP_REQUEST_TIMEOUT` | `30s` | The time limit for each request, including its database queries. It must be shorter than `HTTP_WRITE_TIMEOUT`, so that the timeout response can still be written. |
 | `HTTP_SHUTDOWN_TIMEOUT` | `20s` | How long requests in progress have to finish after a stop signal. At least `1ms`. Connections that are still busy after that time are closed. A second signal stops the service immediately. |
 | `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest request body allowed. At least `1`. A larger body gets `413 body_too_large`. |
-| `HTTP_TRUSTED_PROXIES` | | Addresses or CIDR ranges of trusted proxies, separated by commas. The `X-Forwarded-For` and `X-Forwarded-Proto` headers are used only when they come from these proxies. The value `unix` trusts the peers of a unix socket. |
+| `HTTP_TRUSTED_PROXIES` | | Addresses or CIDR ranges of trusted proxies, separated by commas. The `X-Forwarded-For` and `X-Forwarded-Proto` headers are used only when they come from these proxies. The value `unix` trusts the peers of a unix socket. See [Behind a reverse proxy](#behind-a-reverse-proxy). |
 | `HTTP_CORS_ORIGINS` | | Browser origins separated by commas (`https://app.example.com`). The value `*` is allowed only outside production. |
 | `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | The limit for each client IP. An RPS of `0` turns the limit off. When the limit is on, the burst must be at least 1. |
 | `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | The limit for each authenticated caller (API key or token subject), regardless of its IP. `0` turns the limit off. When the limit is on, the burst must be at least 1. |
@@ -179,6 +179,38 @@ Some settings work but need attention. The service logs them as warnings at star
 **Protocol limits** (always on). Request headers are limited to 32 KiB. An HTTP/2 connection carries at most 100 requests at the same time. `OPTIONS *` goes through the middleware (security headers, logs, rate limits), and the server answers it with `204` and an `Allow` header. A request body with a `Content-Encoding` other than `identity` is rejected with `415 unsupported_content_encoding`. Go never decompresses request bodies, so without this rule a compressed body would reach the JSON decoder. `Server.Invoke` rejects such bodies in the same way.
 
 **Your own listener.** `srv.Serve(ctx, listener)` works like `ListenAndServe`, but it uses a listener that you opened. Examples are systemd socket activation, a unix socket or port `0` in tests. It applies the same TLS, limits and graceful shutdown. Connections on a unix socket carry no client address. If a proxy connects through a unix socket, add `unix` to `HTTP_TRUSTED_PROXIES` so that its `X-Forwarded-For` and `X-Forwarded-Proto` headers are used. Otherwise, all clients share one rate limit and are logged as `@`, and the server logs a warning at startup.
+
+## Behind a reverse proxy
+
+Without `HTTP_TRUSTED_PROXIES`, the service sees the proxy's address as the client of every request. All clients then share one rate limit, logs and audit records show only the proxy, and anonymous callers share one scope of [idempotency keys](IDEMPOTENCY.md). List the proxy's address or subnet in `HTTP_TRUSTED_PROXIES`, but only if that proxy overwrites or appends `X-Forwarded-For`. The server uses `X-Forwarded-For` and `X-Forwarded-Proto` only from those addresses. When a peer with a private, loopback, link-local or shared (`100.64.0.0/10`) address sends `X-Forwarded-For` and is not listed, the server logs a warning, at most once an hour. The warning names the peer and never the header.
+
+The server reads `X-Forwarded-For` from the right and stops at the first address that is not trusted. A value that the client itself sent in front of the proxy's entry therefore cannot change the result. `X-Real-IP` and `Forwarded` are not read.
+
+In Docker Compose, give the network a fixed subnet and list it. Keep only the proxy and the service on that network, because every member of the subnet is trusted.
+
+```nginx
+location /api/ {
+    proxy_pass         http://api:8080;
+    proxy_set_header   Host              $host;
+    proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header   X-Forwarded-Proto $scheme;
+}
+```
+
+```yaml
+services:
+  api:
+    environment:
+      HTTP_TRUSTED_PROXIES: 172.30.0.0/24
+    networks: [edge]
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+When the proxy serves the pages and the API on the same origin, browsers make no cross-origin calls. Leave `HTTP_CORS_ORIGINS` empty.
 
 ## Databases: gormdovela
 
