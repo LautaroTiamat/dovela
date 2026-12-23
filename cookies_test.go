@@ -349,10 +349,40 @@ func TestCookieValueNeverLogged(t *testing.T) {
 // cookie, so HTTP_CORS_ORIGINS=* does not let every site open it: only the
 // same host and the origins listed by name may.
 func TestSocketCookieInputIgnoresWildcardOrigin(t *testing.T) {
+	testSocketWildcardOrigin(t, `{"name": "sid", "in": "cookie", "field": "S", "schema": {"type": "string"}}`, true)
+}
+
+// A handshake input that reads the whole Cookie header (header:"Cookie", in
+// any case, as header names are) gets the user's cookies just the same, so
+// "*" does not open its socket to every site either.
+func TestSocketCookieHeaderInputIgnoresWildcardOrigin(t *testing.T) {
+	for _, name := range []string{"Cookie", "cookie", "COOKIE", "cOoKiE"} {
+		t.Run(name, func(t *testing.T) {
+			testSocketWildcardOrigin(t, `{"name": "`+name+`", "in": "header", "field": "S", "schema": {"type": "string"}}`, true)
+		})
+	}
+}
+
+// Another header, even one whose name holds "Cookie", is not sent by the
+// browser on its own: "*" still lets every site open the socket.
+func TestSocketOtherHeaderInputKeepsWildcardOrigin(t *testing.T) {
+	testSocketWildcardOrigin(t, `{"name": "X-Cookie", "in": "header", "field": "S", "schema": {"type": "string"}}`, false)
+}
+
+// testSocketWildcardOrigin opens the socket /items/desk, whose handshake
+// reads param, and /items/secret, which reads nothing, from several origins
+// with HTTP_CORS_ORIGINS=*,https://shop.example. cookies tells whether param
+// carries the user's cookies, so that "*" must not open /items/desk.
+func testSocketWildcardOrigin(t *testing.T, param string, cookies bool) {
+	t.Helper()
 	manifest := strings.Replace(socketManifest, `"status": 101, "stream": true, "message": {"name": "Item"}, "simulable": true}`,
-		`"status": 101, "stream": true, "message": {"name": "Item"}, "simulable": true, "params": [{"name": "sid", "in": "cookie", "field": "S", "schema": {"type": "string"}}]}`, 1)
+		`"status": 101, "stream": true, "message": {"name": "Item"}, "simulable": true, "params": [`+param+`]}`, 1)
 	if manifest == socketManifest {
 		t.Fatal("the manifest did not change")
+	}
+	refused := 403
+	if !cookies {
+		refused = 101
 	}
 	u := &wires{opened: make(chan *wire, 100)}
 	srv, err := New(App{Manifest: []byte(manifest), Routes: deskRoutes(receiving(func(context.Context, item) error { return nil }))},
@@ -365,14 +395,14 @@ func TestSocketCookieInputIgnoresWildcardOrigin(t *testing.T) {
 		path, origin string
 		status       int
 	}{
-		"cookie, no browser":     {"/items/desk", "", 101},
-		"cookie, same host":      {"/items/desk", "http://example.com", 101},
-		"cookie, listed origin":  {"/items/desk", "https://shop.example", 101},
-		"cookie, other origin":   {"/items/desk", "https://evil.example", 403},
-		"cookie, sibling":        {"/items/desk", "https://evil.example.com", 403},
-		"no cookie, any origin":  {"/items/secret", "https://evil.example", 101},
-		"no cookie, same host":   {"/items/secret", "http://example.com", 101},
-		"no cookie, listed name": {"/items/secret", "https://shop.example", 101},
+		"reads param, no browser": {"/items/desk", "", 101},
+		"reads param, same host":  {"/items/desk", "http://example.com", 101},
+		"reads param, listed":     {"/items/desk", "https://shop.example", 101},
+		"reads param, other":      {"/items/desk", "https://evil.example", refused},
+		"reads param, sibling":    {"/items/desk", "https://evil.example.com", refused},
+		"reads nothing, other":    {"/items/secret", "https://evil.example", 101},
+		"reads nothing, same":     {"/items/secret", "http://example.com", 101},
+		"reads nothing, listed":   {"/items/secret", "https://shop.example", 101},
 	} {
 		t.Run(name, func(t *testing.T) {
 			header := []string{"X-API-Key", socketKey1}

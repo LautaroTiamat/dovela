@@ -42,7 +42,7 @@ import (
 
 // Version is the version of this Dovela module. Generated code records the
 // generator version separately in the manifest.
-const Version = "1.1.0"
+const Version = "1.1.1"
 
 // App is what generated code hands to New.
 type App struct {
@@ -524,8 +524,9 @@ func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.
 func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	conditional := s.conditionalGET(r)
 	streaming, socket := s.streaming(r)
-	// A WebSocket whose handshake reads cookies is opened with the user's
-	// cookies, so HTTP_CORS_ORIGINS=* does not open it to every site.
+	// A WebSocket whose handshake reads cookies (cookie:"name" or the whole
+	// Cookie header) is opened with the user's cookies, so
+	// HTTP_CORS_ORIGINS=* does not open it to every site.
 	cookieSocket := socket && s.readsCookies(r.ID)
 	// A route that answers with files: ServeFile needs the limit and the
 	// memory budget.

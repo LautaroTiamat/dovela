@@ -730,7 +730,7 @@ func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc
 				args := paramArgs(info, x)
 				for _, h := range a.helpers[fn.Origin()] {
 					if h.code < len(args) {
-						if code, ok := constString(info, args[h.code]); ok {
+						if code, ok := constString(info, args[h.code]); ok && (code != "" || !h.derived) {
 							acc.codes[code] = true
 						}
 					}

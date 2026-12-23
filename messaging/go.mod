@@ -2,7 +2,7 @@ module github.com/LautaroTiamat/dovela/messaging
 
 go 1.26.0
 
-require github.com/LautaroTiamat/dovela v1.1.0
+require github.com/LautaroTiamat/dovela v1.1.1
 
 require (
 	golang.org/x/mod v0.44.0 // indirect

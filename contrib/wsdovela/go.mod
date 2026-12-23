@@ -3,7 +3,7 @@ module github.com/LautaroTiamat/dovela/contrib/wsdovela
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.1.0
+	github.com/LautaroTiamat/dovela v1.1.1
 	github.com/coder/websocket v1.8.17
 )
 
