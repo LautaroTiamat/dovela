@@ -39,3 +39,15 @@ func TestErrorTextIsRegistered(t *testing.T) {
 		t.Errorf("text %q", got)
 	}
 }
+
+// A login the server turned away while it was not available never sent the
+// statement; the same error outside a connection attempt may have.
+func TestConnectErrorIsRegistered(t *testing.T) {
+	notNow := &pgconn.PgError{Code: "57P03"}
+	if !outage.NotSent(t.Context(), "postgres", fmt.Errorf("%w: %w", &pgconn.ConnectError{}, notNow)) {
+		t.Error("a refused login must count as not sent")
+	}
+	if outage.NotSent(t.Context(), "postgres", notNow) {
+		t.Error("an error of a running statement must not count as not sent")
+	}
+}

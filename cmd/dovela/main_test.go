@@ -177,3 +177,113 @@ func TestErrorPrefixOnce(t *testing.T) {
 		t.Errorf("errorText = %q", got)
 	}
 }
+
+func TestUsage(t *testing.T) {
+	if code, _, errs := cli(); code != 2 || !strings.Contains(errs, "Usage:") {
+		t.Errorf("no command: %d %s", code, errs)
+	}
+	if code, out, _ := cli("help"); code != 0 || !strings.Contains(out, "Usage:") {
+		t.Errorf("help: %d %s", code, out)
+	}
+}
+
+// Every kind and format of diagram, files written with -o, the summary of
+// generate, and build.
+func TestOutputs(t *testing.T) {
+	dir := testmod.Write(t, testmod.Base())
+	if code, out, errs := cli("generate", "-C", dir); code != 0 || !strings.Contains(out, "dovela: generated") {
+		t.Fatalf("generate: %d %s %s", code, out, errs)
+	}
+	for _, args := range [][]string{
+		{"flow", "notes.get"},
+		{"sequence", "notes.get"},
+		{"er"},
+		{"arch"},
+	} {
+		svg := append([]string{"diagram", "-C", dir}, args...)
+		if code, out, errs := cli(svg...); code != 0 || !strings.Contains(out, "<svg") {
+			t.Errorf("%v: %d %s", args, code, errs)
+		}
+		mermaid := append([]string{"diagram", "-C", dir, "-format", "mermaid"}, args...)
+		if code, out, errs := cli(mermaid...); code != 0 || strings.Contains(out, "<svg") || out == "" {
+			t.Errorf("%v as mermaid: %d %s", args, code, errs)
+		}
+	}
+
+	spec, svg := filepath.Join(t.TempDir(), "openapi.json"), filepath.Join(t.TempDir(), "er.svg")
+	if code, out, errs := cli("openapi", "-C", dir, "-o", spec); code != 0 || out != "" {
+		t.Errorf("openapi -o: %d %q %s", code, out, errs)
+	}
+	if code, _, errs := cli("diagram", "-C", dir, "-o", svg, "er"); code != 0 {
+		t.Errorf("diagram -o: %d %s", code, errs)
+	}
+	for _, f := range []string{spec, svg} {
+		if info, err := os.Stat(f); err != nil || info.Size() == 0 {
+			t.Errorf("%s was not written: %v", f, err)
+		}
+	}
+
+	if code, _, errs := cli("build", "-C", dir); code != 0 {
+		t.Errorf("build: %d %s", code, errs)
+	}
+}
+
+func TestDiagramErrors(t *testing.T) {
+	dir := testmod.Write(t, testmod.Base())
+	for args, want := range map[string]string{
+		"":                          "",
+		"-format png er":            "unknown format",
+		"flow":                      "needs an endpoint ID",
+		"sequence nope.nope":        "no endpoint",
+		"pie":                       "unknown diagram",
+		"-C " + t.TempDir() + " er": "",
+	} {
+		argv := append([]string{"diagram"}, strings.Fields(args)...)
+		if !strings.HasPrefix(args, "-C") {
+			argv = append([]string{"diagram", "-C", dir}, strings.Fields(args)...)
+		}
+		if code, _, errs := cli(argv...); code == 0 || !strings.Contains(errs, want) {
+			t.Errorf("diagram %s: %d %s", args, code, errs)
+		}
+	}
+}
+
+// Errors of flags, of modules and of directories end with a non-zero status.
+func TestCommandErrors(t *testing.T) {
+	empty := t.TempDir()
+	noModule := t.TempDir()
+	_ = os.WriteFile(filepath.Join(noModule, "go.mod"), []byte("go 1.26.0\n"), 0o644)
+	for _, args := range [][]string{
+		{"new", "-bogus"},
+		{"new", "-module", "not a module", filepath.Join(t.TempDir(), "x")},
+		{"init", "-bogus"},
+		{"init", "-C", empty},
+		{"init", "-C", noModule},
+		{"generate", "-bogus"},
+		{"check", "-bogus"},
+		{"openapi", "-bogus"},
+		{"openapi", "-C", empty},
+		{"diagram", "-bogus"},
+		{"build", "-C", empty},
+	} {
+		if code, _, _ := cli(args...); code == 0 {
+			t.Errorf("%v succeeded", args)
+		}
+	}
+}
+
+// init finds the module from one of its subdirectories.
+func TestInitInSubdirectory(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/deep\n\ngo 1.26.0\n"), 0o644)
+	sub := filepath.Join(dir, "internal", "app")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := cli("init", "-C", sub); code != 0 {
+		t.Fatalf("init: %d %s", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dovela.json")); err != nil {
+		t.Error("init did not write dovela.json at the root of the module")
+	}
+}
