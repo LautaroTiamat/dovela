@@ -150,6 +150,22 @@ func TestExtensions(t *testing.T) {
 	if got := errRule.WithExtension("empty", "").Extensions(); len(got) != 1 || got["empty"] != "" {
 		t.Errorf("an empty value was left out: %v", got)
 	}
+
+	// A name left out and then set with a valid value is sent, and no
+	// longer listed as left out; other names left out stay listed.
+	fixed := errRule.WithExtension("legacy_code", strings.Repeat("x", 257)).
+		WithExtension("Bad", "v").
+		WithExtension("legacy_code", "204")
+	if got := fixed.Extensions(); len(got) != 1 || got["legacy_code"] != "204" {
+		t.Errorf("Extensions() = %v", got)
+	}
+	if dropped := faultinfo.DroppedExtensions(fixed); !slices.Equal(dropped, []string{"Bad"}) {
+		t.Errorf("dropped %q, want [Bad]", dropped)
+	}
+	replaced := e.WithExtension("legacy_code", "\xff").WithExtension("legacy_code", "205")
+	if dropped := faultinfo.DroppedExtensions(replaced); dropped != nil {
+		t.Errorf("dropped %q after a valid replacement", dropped)
+	}
 }
 
 func TestExtensionLimit(t *testing.T) {

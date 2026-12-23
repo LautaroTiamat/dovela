@@ -56,8 +56,8 @@ Se escribe un registro por cada solicitud cuando termina su respuesta. El regist
 El nivel del registro indica cómo terminó la solicitud:
 
 - `INFO`: las solicitudes exitosas, las redirecciones y `499`. Un `499` significa que el cliente se desconectó, lo cual no es un problema de la solicitud.
-- `WARN`: las respuestas `4xx`, y las respuestas `501` (una operación que el despliegue no ofrece). También incluye tres tipos de respuesta `503`. Son las solicitudes descartadas por carga (`overloaded`), las solicitudes rechazadas por un circuit breaker abierto (`dependency_unavailable`) y los tokens que no se pueden verificar mientras el proveedor de identidad no está disponible (`auth_unavailable`). Estas respuestas son esperables mientras dura la situación.
-- `ERROR`: cualquier otro `5xx`.
+- `WARN`: las respuestas `4xx`, y las respuestas `501` de un error `fault.NotImplemented` (una operación que el despliegue no ofrece). También incluye tres tipos de respuesta `503`. Son las solicitudes descartadas por carga (`overloaded`), las solicitudes rechazadas por un circuit breaker abierto (`dependency_unavailable`) y los tokens que no se pueden verificar mientras el proveedor de identidad no está disponible (`auth_unavailable`). Estas respuestas son esperables mientras dura la situación.
+- `ERROR`: cualquier otro `5xx`, incluido un `501` que un handler escribe por su cuenta.
 
 Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de salud (`/healthz`, `/readyz`) y las simulaciones de la documentación nunca se registran.
 
@@ -66,7 +66,7 @@ Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de sa
 | Mensaje | Nivel | |
 |---|---|---|
 | `dovela: request failed` | `ERROR` | Una respuesta `5xx`, con `route`, `status`, `error` y `request_id`. El campo `error` contiene la causa interna, que el cliente nunca ve. Los errores `overloaded`, `dependency_unavailable` y `auth_unavailable` se registran en su lugar como `dovela: request refused`, en nivel `DEBUG`. |
-| `dovela: operation not offered` | `DEBUG` | Una respuesta `501`, con `route`, `code`, `error` (la causa, si el fault envuelve una) y `request_id`. |
+| `dovela: operation not offered` | `DEBUG` | Un error `fault.NotImplemented` (`501`), con `route`, `code`, `error` (la causa, si el fault envuelve una) y `request_id`. |
 | `dovela: error extensions left out` | `DEBUG` | Un error cuyas [extensiones](CONVENTIONS.md#extensiones-de-error) no cumplían las reglas, con `code`, `names` y `request_id`. |
 | `dovela: panic` | `ERROR` | Un handler entró en pánico. El registro incluye `panic`, `request_id`, `route` y `stack`. El cliente recibe `500 internal_error`. |
 | `dovela: client canceled the request` | `DEBUG` | El cliente se desconectó antes de que se pudiera enviar una respuesta de error. |
@@ -372,7 +372,7 @@ func (s *AuditStore) Record(ctx context.Context, action string) error {
 - Solo cuenta el primer encabezado `User-Agent`. Se quitan los caracteres de control, los caracteres de formato (como los bidireccionales y los de ancho cero), los separadores de línea y de párrafo y el UTF-8 inválido. Se quitan los espacios de ambos extremos. El valor se corta a 512 bytes como máximo, nunca en medio de un carácter. Una columna `VARCHAR(512)` en UTF-8, o `NVARCHAR(512)` en SQL Server, siempre lo contiene.
 - Los mensajes de un [WebSocket](REALTIME.md#websockets) tienen el `User-Agent` de la solicitud que lo abrió.
 - Una solicitud enviada o simulada desde la documentación tiene el `User-Agent` del navegador del lector, nunca uno que el lector escribió. Una entrada declarada con `header:"User-Agent"` igual recibe el valor escrito.
-- Una llamada hecha con `Server.Invoke` tiene el `User-Agent` de `Call.Header`. `grpcdovela` y `messaging` nunca lo definen, así que sus llamadas no tienen uno. Las tareas programadas y los trabajos de la cola tampoco.
+- Una llamada hecha con `Server.Invoke` tiene el `User-Agent` de `Call.Header`, también cuando se hace con el contexto de una solicitud enviada desde la documentación. `grpcdovela` nunca lo define, así que las llamadas gRPC no tienen uno. Una llamada de `messaging` tiene uno solo cuando la ruta lo define en `Route.Header` o `Route.Credentials`, o cuando la operación declara un parámetro `header:"User-Agent"`. En el último caso, el valor es el encabezado `User-Agent` del mensaje, que eligió quien lo publicó. Las tareas programadas y los trabajos de la cola no tienen uno.
 
 Un sink de `WithAuditSink` recibe el contexto de la solicitud, así que también puede llamar a estas funciones, sea cual sea el valor de `AUDIT_USER_AGENT`.
 

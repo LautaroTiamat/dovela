@@ -16,6 +16,7 @@ package fault
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -293,6 +294,7 @@ func (e *Error) WithExtension(name, value string) *Error {
 	for i := range c.ext {
 		if c.ext[i].name == name {
 			c.ext[i].value = value
+			c.kept(name)
 			return c
 		}
 	}
@@ -301,7 +303,20 @@ func (e *Error) WithExtension(name, value string) *Error {
 		return c
 	}
 	c.ext = append(c.ext, extension{name, value})
+	c.kept(name)
 	return c
+}
+
+// kept forgets that the extension name was left out before: a later valid
+// value of the same name is sent, so the debug log must not list it.
+func (e *Error) kept(name string) {
+	if len(e.dropped) == 0 {
+		return
+	}
+	e.dropped = slices.DeleteFunc(e.dropped, func(n string) bool { return n == name })
+	if len(e.dropped) == 0 {
+		e.dropped = nil
+	}
 }
 
 // drop records that the extension name was left out, up to maxExtensions

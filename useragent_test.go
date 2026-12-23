@@ -3,6 +3,7 @@ package dovela
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -211,6 +212,39 @@ func TestUserAgentOfSimulation(t *testing.T) {
 	res := docsRun(t, h, "/_dovela/api/simulate/ua.get", `{"headers":{"User-Agent":"forged/1"}}`)
 	if s := bodyAgent(t, res); s.UA != "browser/1" || s.Header != "forged/1" {
 		t.Errorf("simulation: %+v (%v)", s, res)
+	}
+}
+
+// The reader's User-Agent belongs to the request sent from the docs alone: a
+// Server.Invoke made with its context has the User-Agent of its Call.Header,
+// as every Invoke does. (A simulation never runs another operation, so an
+// Invoke from a simulated request is refused as simulation_mismatch.)
+func TestUserAgentOfInvokeFromDocs(t *testing.T) {
+	manifest := strings.Replace(uaManifest, `"endpoints": [`, `"endpoints": [
+    {"id": "ua.nested", "method": "GET", "path": "/ua/nested", "summary": "Invokes ua.get.", "security": "none", "status": 200},`, 1)
+	var srv *Server
+	nested := func(w http.ResponseWriter, r *http.Request) error {
+		res, err := srv.Invoke(r.Context(), Call{Operation: "ua.get", Header: http.Header{"User-Agent": {"cli/1"}}, Transport: "test"})
+		if err != nil {
+			return err
+		}
+		if res.Status != http.StatusOK {
+			return fmt.Errorf("invoke: %d %s", res.Status, res.Body)
+		}
+		inner := seenOf(t, res.Body)
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(seenAgent{UA: UserAgent(r.Context()), Header: inner.UA})
+	}
+	routes := append(uaRoutes(), Route{ID: "ua.nested", Method: "GET", Path: "/ua/nested", Security: "none", Handle: nested})
+	var err error
+	srv, err = New(App{Manifest: []byte(manifest), Routes: routes}, quiet(), withRateLimit(0, 0), withDocs(docsConfig{AccessKey: docsKey}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := docsRun(t, srv.Handler(), "/_dovela/api/send/ua.nested", `{"headers":{"User-Agent":"forged/1"}}`)
+	// UA is what the sent request saw, Header what the Invoke saw.
+	if s := bodyAgent(t, res); s.UA != "browser/1" || s.Header != "cli/1" {
+		t.Errorf("send: %+v (%v)", s, res)
 	}
 }
 

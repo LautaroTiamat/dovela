@@ -40,7 +40,7 @@ if p := res.Problem(); p != nil {  // the operation answered with a problem
 
 - The call goes through the whole handler chain, but it runs only the operation it names. Health checks, the readiness check and the documentation cannot be invoked.
 - Request headers are passed as they are. The exception is headers that only make sense on a network connection, such as `Host`, `Cookie`, `Origin`, `Forwarded` and `X-Forwarded-Proto`. `X-Forwarded-For` is kept. As over HTTP, it counts only when `RemoteAddr` is a trusted proxy (`HTTP_TRUSTED_PROXIES`).
-- The `User-Agent` of `Call.Header` is what [`dovela.UserAgent`](OBSERVABILITY.md#your-own-audit-records) reports to the operation. Leave it out unless the transport knows the one of the end user. `grpcdovela` and `messaging` never pass one.
+- The `User-Agent` of `Call.Header` is what [`dovela.UserAgent`](OBSERVABILITY.md#your-own-audit-records) reports to the operation. Leave it out unless the transport knows the one of the end user. `grpcdovela` never passes one. `messaging` passes one only when the route sets it, or when the operation declares a `User-Agent` header parameter (see [Consuming](#consuming)).
 - A path value that the router would rewrite is refused with an error. Examples are `a//b`, `./a` and a value with a trailing slash. Empty values, `.` and `..` are refused in the same way.
 - An operation that has a body always receives one. If it is called without `Body`, it answers `400 body_required`, as over HTTP.
 - `Result.Header` holds the response headers without `Content-Length`. The whole body is in `Result.Body`.
@@ -281,7 +281,7 @@ This is how a message becomes a call:
 
 - **Group.** Each message reaches one replica of the group. Name the group after the application that consumes the messages.
 - **Body.** The message payload is the operation's body.
-- **Parameters.** Path, query and header parameters take their values from the message headers with the same name.
+- **Parameters.** Path, query and header parameters take their values from the message headers with the same name. A `User-Agent` header parameter therefore takes the header of the message. [`dovela.UserAgent`](OBSERVABILITY.md#your-own-audit-records) then reports it, so audit records hold the value that the publisher chose.
 - **Headers.** `Route.Header` adds request headers to every call, for example the API key of a secured operation. `Route.Credentials` is a function that returns additional headers for each message. These headers replace the `Route.Header` headers that have the same name. This lets credentials that rotate, such as an API key read from a file or a token that expires, take effect without a restart. If the function fails, the message is retried. If the error is `messaging.Permanent`, the message is moved to the dead letters instead. Other message headers reach the operation only when they are used for tracing or localization (`X-Request-Id`, `traceparent`, `tracestate`, `Accept-Language`). A message never brings its own `Authorization` header, API key or cookie.
 
 The operation's answer decides what happens to the message. The table uses the Valkey and Redis variables. With RabbitMQ, the variables start with `RABBITMQ_` instead of `STREAMS_`. With Kafka, they start with `KAFKA_`.

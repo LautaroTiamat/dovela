@@ -26,7 +26,8 @@ const problemsManifest = `{
     {"id": "p.off", "method": "GET", "path": "/off", "summary": "Not offered.", "security": "none", "status": 200},
     {"id": "p.legacy", "method": "GET", "path": "/legacy", "summary": "Fails with an extension.", "security": "none", "status": 200},
     {"id": "p.plain", "method": "GET", "path": "/plain", "summary": "Fails without one.", "security": "none", "status": 200},
-    {"id": "p.dropped", "method": "GET", "path": "/dropped", "summary": "Fails with an invalid extension.", "security": "none", "status": 200}
+    {"id": "p.dropped", "method": "GET", "path": "/dropped", "summary": "Fails with an invalid extension.", "security": "none", "status": 200},
+    {"id": "p.raw", "method": "GET", "path": "/raw", "summary": "Writes a 501 itself.", "security": "none", "status": 200}
   ]
 }`
 
@@ -42,6 +43,10 @@ func problemsServer(t *testing.T, opts ...Option) *Server {
 		{ID: "p.legacy", Method: "GET", Path: "/legacy", Security: "none", Handle: fail(errRuleFailed.WithExtension("legacy_code", "204").WithExtension("legacy_system", "ventas <v2>"))},
 		{ID: "p.plain", Method: "GET", Path: "/plain", Security: "none", Handle: fail(errRuleFailed)},
 		{ID: "p.dropped", Method: "GET", Path: "/dropped", Security: "none", Handle: fail(errRuleFailed.WithExtension("legacy_code", "1").WithExtension("Bad\u202eName", "2"))},
+		{ID: "p.raw", Method: "GET", Path: "/raw", Security: "none", Handle: func(w http.ResponseWriter, _ *http.Request) error {
+			w.WriteHeader(http.StatusNotImplemented)
+			return nil
+		}},
 	}}, append([]Option{quiet(), withRateLimit(0, 0)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +101,25 @@ func TestNotImplementedProblem(t *testing.T) {
 	es := problemsServer(t, withLanguage("es")).Handler()
 	if p := problemOf(t, do(es, "GET", "/off", nil)); p.Title != "No implementado" {
 		t.Errorf("Spanish title %q", p.Title)
+	}
+}
+
+// Only a fault.KindNotImplemented error is logged at WARN: a 501 that a
+// handler writes itself is still logged at ERROR, as in v1.0.
+func TestRawNotImplementedLog(t *testing.T) {
+	var logs strings.Builder
+	h := problemsServer(t, WithLogger(jsonLogger(&logs))).Handler()
+	if w := do(h, "GET", "/raw", nil); w.Code != 501 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var access map[string]any
+	for _, r := range logRecords(t, logs.String()) {
+		if r["status"] == float64(501) {
+			access = r
+		}
+	}
+	if access == nil || access["level"] != "ERROR" {
+		t.Errorf("access record %v in:\n%s", access, logs.String())
 	}
 }
 

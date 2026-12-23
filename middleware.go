@@ -71,6 +71,9 @@ type requestInfo struct {
 	ip      string
 	ua      string // the User-Agent, cleaned (see userAgent)
 	code    string // problem code of an error response
+	// notImplemented is set when the error response is a 501 problem (a
+	// fault.KindNotImplemented error), which the access log reports at WARN.
+	notImplemented bool
 	// closed is set when the client went away before an error could be
 	// answered: nothing was sent, and logs and metrics report status 499.
 	closed bool
@@ -123,10 +126,12 @@ func ClientIP(ctx context.Context) string {
 // UserAgent returns the User-Agent of the request of ctx, as the client sent
 // it, without control or format characters or invalid UTF-8 and cut to at
 // most 512 bytes; "" without one. Calls made with Server.Invoke have the
-// User-Agent of Call.Header, which neither grpcdovela nor messaging fills in;
-// the messages of a WebSocket have the one of the request that opened it;
-// and a request sent or simulated from the docs UI has the one of the
-// reader's browser. Clients choose it freely: record it, never trust it.
+// User-Agent of Call.Header: grpcdovela never fills it in, and messaging only
+// from the route's headers or, for an operation that declares a User-Agent
+// header parameter, from the message. The messages of a WebSocket have the
+// one of the request that opened it, and a request sent or simulated from the
+// docs UI has the one of the reader's browser. Clients choose it freely:
+// record it, never trust it.
 func UserAgent(ctx context.Context) string {
 	if ri := info(ctx); ri != nil {
 		return ri.ua
@@ -139,16 +144,18 @@ const maxUserAgent = 512
 
 // docsAgentKey carries the User-Agent of the docs reader into the requests
 // that the docs UI runs for them (send, simulate), so that a User-Agent the
-// reader types is never the one that UserAgent reports.
+// reader types is never the one that UserAgent reports. The middleware uses
+// it once: it hides the key from the context of the request it serves.
 type docsAgentKey struct{}
 
 // userAgent returns the User-Agent that UserAgent reports for r: the first
-// User-Agent header, cleaned (see textclean), or the one of the docs reader.
-func userAgent(r *http.Request) string {
+// User-Agent header, cleaned (see textclean), or the one of the docs reader,
+// with fromDocs set.
+func userAgent(r *http.Request) (ua string, fromDocs bool) {
 	if ua, ok := r.Context().Value(docsAgentKey{}).(string); ok {
-		return ua
+		return ua, true
 	}
-	return cleanUserAgent(firstHeader(r.Header, "User-Agent"))
+	return cleanUserAgent(firstHeader(r.Header, "User-Agent")), false
 }
 
 // cleanUserAgent removes the characters of ua that textclean hides, cuts it
@@ -179,8 +186,16 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 	checkHost := full && len(s.settings.allowedHosts) > 0
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r), ua: userAgent(r)}
-		ctx := lang.With(context.WithValue(r.Context(), infoKey, ri), s.settings.language)
+		ua, fromDocs := userAgent(r)
+		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r), ua: ua}
+		parent := r.Context()
+		if fromDocs {
+			// The reader's User-Agent is for this request alone: a
+			// Server.Invoke made with its context has the one of its
+			// Call.Header.
+			parent = context.WithValue(parent, docsAgentKey{}, nil)
+		}
+		ctx := lang.With(context.WithValue(parent, infoKey, ri), s.settings.language)
 		if s.breakers != nil {
 			ctx = resil.With(ctx, s.breakers)
 		}
@@ -569,12 +584,14 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	switch {
 	case ri.closed:
 		// The client's choice, not a problem of the request.
-	case status >= 500 && status != http.StatusNotImplemented && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
+	case status >= 500 && !ri.notImplemented && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
 		// Shed requests, calls refused by an open breaker and tokens that
 		// cannot be verified during an identity provider outage are
 		// expected under load or during an outage, whose cause is logged
-		// once (see quietError). A 501 is the application's answer for an
-		// operation that the deployment does not offer, like a 4xx.
+		// once (see quietError). A fault.KindNotImplemented error is the
+		// application's answer for an operation that the deployment does
+		// not offer, like a 4xx. Other 501 responses (written by a handler
+		// or by the docs UI) are logged as before.
 		level = slog.LevelError
 	case status >= 400:
 		level = slog.LevelWarn
@@ -812,6 +829,7 @@ func (s *Server) report(r *http.Request, p problem, err error) {
 	ri := info(r.Context())
 	if ri != nil {
 		ri.code = p.Code
+		ri.notImplemented = p.Status == http.StatusNotImplemented
 	}
 	if p.Status >= 500 {
 		route := ""

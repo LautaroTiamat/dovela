@@ -56,8 +56,8 @@ One record is written for each request when its response ends. The record has th
 The level of the record shows how the request ended:
 
 - `INFO`: successful requests, redirects and `499`. A `499` means that the client disconnected, which is not a problem with the request.
-- `WARN`: `4xx` responses, and `501` responses (an operation that the deployment does not offer). It also covers three kinds of `503` response. These are requests shed under load (`overloaded`), requests rejected by an open circuit breaker (`dependency_unavailable`) and tokens that cannot be verified while the identity provider is unavailable (`auth_unavailable`). These responses are expected while the condition lasts.
-- `ERROR`: any other `5xx`.
+- `WARN`: `4xx` responses, and the `501` responses of a `fault.NotImplemented` error (an operation that the deployment does not offer). It also covers three kinds of `503` response. These are requests shed under load (`overloaded`), requests rejected by an open circuit breaker (`dependency_unavailable`) and tokens that cannot be verified while the identity provider is unavailable (`auth_unavailable`). These responses are expected while the condition lasts.
+- `ERROR`: any other `5xx`, including a `501` that a handler writes itself.
 
 With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/healthz`, `/readyz`) and simulations from the docs are never logged.
 
@@ -66,7 +66,7 @@ With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/heal
 | Message | Level | |
 |---|---|---|
 | `dovela: request failed` | `ERROR` | A `5xx` response, with `route`, `status`, `error` and `request_id`. The `error` field holds the internal cause, which the client never sees. The errors `overloaded`, `dependency_unavailable` and `auth_unavailable` are logged instead as `dovela: request refused`, at `DEBUG` level. |
-| `dovela: operation not offered` | `DEBUG` | A `501` response, with `route`, `code`, `error` (the cause, if the fault wraps one) and `request_id`. |
+| `dovela: operation not offered` | `DEBUG` | A `fault.NotImplemented` error (`501`), with `route`, `code`, `error` (the cause, if the fault wraps one) and `request_id`. |
 | `dovela: error extensions left out` | `DEBUG` | An error whose [extensions](CONVENTIONS.md#error-extensions) broke the rules, with `code`, `names` and `request_id`. |
 | `dovela: panic` | `ERROR` | A handler panicked. The record includes `panic`, `request_id`, `route` and `stack`. The client receives `500 internal_error`. |
 | `dovela: client canceled the request` | `DEBUG` | The client disconnected before an error response could be sent. |
@@ -372,7 +372,7 @@ func (s *AuditStore) Record(ctx context.Context, action string) error {
 - Only the first `User-Agent` header counts. Control characters, format characters (such as bidirectional and zero-width characters), line and paragraph separators and invalid UTF-8 are removed. Spaces at both ends are trimmed. The value is cut to at most 512 bytes, never inside a character. A column of `VARCHAR(512)` in UTF-8, or `NVARCHAR(512)` in SQL Server, always holds it.
 - The messages of a [WebSocket](REALTIME.md#websockets) have the `User-Agent` of the request that opened it.
 - A request sent or simulated from the docs has the `User-Agent` of the reader's browser, never one that the reader typed. An input declared with `header:"User-Agent"` still receives the typed value.
-- A call made with `Server.Invoke` has the `User-Agent` of `Call.Header`. `grpcdovela` and `messaging` never set it, so their calls have none. Scheduled tasks and queue jobs have none either.
+- A call made with `Server.Invoke` has the `User-Agent` of `Call.Header`, also when it is made with the context of a request sent from the docs. `grpcdovela` never sets it, so gRPC calls have none. A `messaging` call has one only when the route sets it in `Route.Header` or `Route.Credentials`, or when the operation declares a `header:"User-Agent"` parameter. In the last case, the value is the `User-Agent` header of the message, which its publisher chose. Scheduled tasks and queue jobs have none.
 
 A sink of `WithAuditSink` receives the context of the request, so it can call these functions too, whatever `AUDIT_USER_AGENT` says.
 
