@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -136,7 +137,11 @@ func (a *analysis) collectPorts() {
 			p.direction, p.impls = model.PortOutbound, outImpls
 		default:
 			p.direction = a.guessDirection(n)
-			a.d.errorf(td.spec.Pos(), "DOV200", "implement it in the application layer (inbound port) or in an outbound adapter (outbound port)", "port %s has no implementation", qualified(n))
+			hint := a.genericPortHint(iface, p.direction, ctors)
+			if hint == "" {
+				hint = "implement it in the application layer (inbound port) or in an outbound adapter (outbound port)"
+			}
+			a.d.errorf(td.spec.Pos(), "DOV200", hint, "port %s has no implementation", qualified(n))
 		}
 		a.ports[n] = p
 		a.portOrder = append(a.portOrder, p)
@@ -239,6 +244,58 @@ func implementing(n *types.Named, iface *types.Interface) types.Type {
 		return p
 	}
 	return nil
+}
+
+// genericCtor reports whether the package of n declares New<Name> with type
+// parameters, which the generated code cannot call.
+func (a *analysis) genericCtor(n *types.Named) bool {
+	if n.Obj().Pkg() == nil {
+		return false
+	}
+	fn, ok := n.Obj().Pkg().Scope().Lookup("New" + n.Obj().Name()).(*types.Func)
+	return ok && fn.Type().(*types.Signature).TypeParams().Len() > 0
+}
+
+// genericPortHint explains why generic code does not implement a port, or
+// returns "": an application constructor that returns an instance of a
+// generic type, or a generic type of the application or outbound layer
+// that has the methods of the port.
+func (a *analysis) genericPortHint(iface *types.Interface, direction string, ctors []*ctor) string {
+	for _, c := range ctors {
+		if c.layer != model.LayerApplication || !types.Implements(c.result, iface) {
+			continue
+		}
+		built := c.built
+		if len(built) == 0 {
+			built = []types.Type{c.result}
+		}
+		for _, t := range built {
+			if n := namedOf(t); n != nil && n.TypeArgs().Len() > 0 {
+				return fmt.Sprintf("%s returns %s, an instance of a generic type, and a use case must be a type without type parameters: declare one that embeds the instance, as in type BookService struct{ *service[domain.Book] }, and return it", c.fn.Name(), typeName(t))
+			}
+		}
+	}
+	for _, g := range a.named {
+		if g.TypeParams().Len() == 0 || types.IsInterface(g) {
+			continue
+		}
+		if l := a.layer(g.Obj()); l != model.LayerApplication && l != model.LayerOutbound {
+			continue
+		}
+		ms := types.NewMethodSet(types.NewPointer(g))
+		all := iface.NumMethods() > 0
+		for i := 0; i < iface.NumMethods() && all; i++ {
+			all = ms.Lookup(iface.Method(i).Pkg(), iface.Method(i).Name()) != nil
+		}
+		if !all {
+			continue
+		}
+		if direction == model.PortInbound {
+			return fmt.Sprintf("%s has the methods of the port, but it has type parameters, and a use case must be a type without them: declare one that embeds an instance, as in type BookService struct{ *service[domain.Book] }", g.Obj().Name())
+		}
+		return fmt.Sprintf("%s has the methods of the port, but it has type parameters: return an instance from a constructor of the outbound layer, as in func NewBookStore() ports.BookStore { return &store[domain.Book]{} }", g.Obj().Name())
+	}
+	return ""
 }
 
 // guessDirection classifies an unimplemented port by who depends on it.

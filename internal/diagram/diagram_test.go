@@ -224,3 +224,33 @@ func TestSequenceWordsAndArchitectureIDs(t *testing.T) {
 		t.Errorf("two components share a node:\n%s", mmd)
 	}
 }
+
+// Manifests of v1.0 wrote "if " before the condition of a plain branch: the
+// diagrams draw such a condition once, without "if if" or "when if".
+func TestNoDoubledIf(t *testing.T) {
+	m := &model.Manifest{Errors: []model.ErrorDef{{Code: "late", Status: 409}}}
+	ep := &model.Endpoint{Method: "POST", Path: "/x", Handler: "http.Handler.Do", Status: 200, Flow: []model.Step{
+		{Kind: model.StepUseCase, Target: "Do.Execute"},
+		{Kind: model.StepCall, Text: "Notify.", Target: "Mail.Send", Layer: model.LayerOutbound, Condition: "if ready", Depth: 1},
+		{Kind: model.StepGuard, Text: "Check: done", Condition: "if ready and if done", Error: "late", Depth: 1},
+		{Kind: model.StepReturn, Text: "Respond 200 OK"}}}
+	for name, out := range map[string]string{
+		"flow SVG":         diagram.FlowSVG(m, ep, "en"),
+		"flow Mermaid":     diagram.FlowMermaid(m, ep, "en"),
+		"sequence SVG":     diagram.SequenceSVG(m, ep, "en"),
+		"sequence Mermaid": diagram.SequenceMermaid(m, ep, "en"),
+	} {
+		if strings.Contains(out, "if if") || strings.Contains(out, "when if") || strings.Contains(out, "and if") {
+			t.Errorf("%s doubles the if:\n%s", name, out)
+		}
+	}
+	if svg := diagram.FlowSVG(m, ep, "en"); !strings.Contains(svg, "if ready and done") || !strings.Contains(svg, "when ready") {
+		t.Errorf("flow SVG lacks the conditions:\n%s", svg)
+	}
+	if mm := diagram.SequenceMermaid(m, ep, "en"); !strings.Contains(mm, "(if ready and done)") {
+		t.Errorf("sequence Mermaid lacks the condition:\n%s", mm)
+	}
+	if svg := diagram.SequenceSVG(m, ep, "en"); !strings.Contains(svg, "if ready and done") {
+		t.Errorf("sequence SVG lacks the condition:\n%s", svg)
+	}
+}

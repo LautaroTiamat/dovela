@@ -34,6 +34,8 @@ var knownDirectives = map[string]string{
 	"trustedsql": "statement or function: //dovela:trustedsql reason (the SQL text is built from trusted parts; silences DOV701)",
 	"public":     "struct field: //dovela:public (the client is meant to get this value; silences DOV702)",
 	"logsafe":    "statement or function: //dovela:logsafe reason (the logged value is not a secret; silences DOV703)",
+	"returns":    "statement or function: //dovela:returns code... (errors that a call the analyzer cannot follow returns; silences DOV403)",
+	"unreached":  "error variable: //dovela:unreached reason (no endpoint returns this error, on purpose; silences DOV404)",
 }
 
 // knownList is the hint of an unknown directive: every directive, sorted.
@@ -81,7 +83,7 @@ func (a *analysis) checkStrayDirectives() {
 				}
 				for _, d := range directives(cg) {
 					if _, ok := knownDirectives[d.name]; !ok {
-						a.d.warnf(d.pos, "DOV100", "on statements: step, trustedsql, logsafe; on struct fields: public", "unknown directive //dovela:%s does nothing", d.name)
+						a.d.warnf(d.pos, "DOV100", "on statements: step, trustedsql, logsafe, returns; on struct fields: public; on error variables: unreached", "unknown directive //dovela:%s does nothing", d.name)
 					}
 				}
 			}

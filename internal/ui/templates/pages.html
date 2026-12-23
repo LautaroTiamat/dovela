@@ -483,7 +483,7 @@
     <tbody data-list="errors" data-page-size="25" data-empty="{{.T "err.noMatch"}}">
     {{range userErrors}}
     <tr id="err-{{.Code}}" data-item>
-      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{.Package}}.{{.Var}}</span></div></td>
+      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{if .Var}}{{.Package}}.{{.Var}}{{else}}{{.Source}}{{end}}</span></div></td>
       <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
       <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
       <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .Code}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>

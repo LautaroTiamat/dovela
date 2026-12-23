@@ -214,6 +214,21 @@ var ruleCases = []struct {
 		f[domain] += "\n// ErrGone repeats a code.\nvar ErrGone = fault.NotFound(\"note_not_found\", \"Gone.\")\n"
 		return nil
 	}},
+	{"DOV402", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"strconv\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+		f.Replace(t, memory, "n, ok := s.notes[id]", "if id < 0 {\n\t\treturn nil, fault.Invalid(\"note_\"+strconv.FormatInt(-id, 10), \"Bad.\")\n\t}\n\tn, ok := s.notes[id]")
+		return nil
+	}},
+	{"DOV403", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, app, "store ports.NoteStore\n}", "store ports.NoteStore\n\t// OnRead runs before each read; main sets it.\n\tOnRead func(ctx context.Context) error\n}")
+		f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif err := s.OnRead(ctx); err != nil {\n\t\treturn nil, err\n\t}\n\treturn s.store.Find(ctx, id)")
+		return nil
+	}},
+	{"DOV404", func(t *testing.T, f testmod.Files) []string {
+		f[domain] += "\n// ErrArchived is returned for archived notes.\nvar ErrArchived = fault.Conflict(\"note_archived\", \"The note is archived.\")\n"
+		f[memory] += "\n// Purge removes archived notes; a scheduled task runs it.\nfunc (s *Store) Purge(ctx context.Context) error { return domain.ErrArchived }\n"
+		return nil
+	}},
 	{"DOV405", func(t *testing.T, f testmod.Files) []string {
 		f[domain] += "\n// ErrLegacy carries the code of the legacy system.\nvar ErrLegacy = ErrNoteNotFound.WithExtension(\"Legacy-Code\", \"204\")\n"
 		return nil

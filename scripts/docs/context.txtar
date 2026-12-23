@@ -360,6 +360,11 @@ type Config struct{ Redis redisdovela.Settings }
 -- docs/RULES.md: ORDER BY "+column --
 var q *sql.DB
 var column string
+-- docs/RULES.md: //dovela:returns cuit_invalid --
+var s struct {
+	OnSave func(context.Context, any) error
+}
+var c any
 -- docs/SCHEDULING.md: "close-month" --
 var s *schedule.Scheduler
 var billing interface{ CloseMonth(context.Context) error }

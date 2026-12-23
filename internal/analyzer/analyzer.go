@@ -15,6 +15,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +125,20 @@ type analysis struct {
 	spotIdx    map[*ast.File]*spotIndex
 	fieldIdx   map[token.Pos]*ast.Field
 	modImports map[string][]string
+
+	// Function values, generic instances and error helpers (dynamic.go).
+	dynIdx       *dynIndex
+	helpers      map[*types.Func][]helperCode
+	inline       []*model.ErrorDef // errors created inside functions, by first creation
+	inlineByCode map[string]*model.ErrorDef
+	unreachedOK  map[string]bool // declared errors marked //dovela:unreached
+	// Database statements (reachesDB): the functions whose body runs one,
+	// the callees of each function, and the functions found to reach one.
+	dbDirect    map[*types.Func]bool
+	calleesMemo map[*types.Func][]*types.Func
+	dbMemo      map[*types.Func]bool
+	// sqlHelpers caches sqlHelper.
+	sqlHelpers map[*types.Func]*sqlHelperInfo
 }
 
 // Run analyzes the module that contains opts.Dir.
@@ -134,18 +149,25 @@ func Run(opts Options) (*Result, error) {
 	}
 	a := &analysis{
 		opts: opts, root: root, module: module,
-		d:          &diags{root: root},
-		layerOf:    map[string]string{},
-		funcs:      map[*types.Func]*funcDecl{},
-		types_:     map[*types.TypeName]*typeDecl{},
-		cmaps:      map[*ast.File]ast.CommentMap{},
-		errVars:    map[*types.Var]*model.ErrorDef{},
-		ports:      map[*types.Named]*portInfo{},
-		models:     map[*types.Named]*model.Table{},
-		reachMemo:  map[*types.Func]map[string]bool{},
-		implMemo:   map[*types.Interface][]types.Type{},
-		accessMemo: map[*types.Func][]model.TableAccess{},
-		useCases:   map[string]*model.UseCase{},
+		d:            &diags{root: root},
+		layerOf:      map[string]string{},
+		funcs:        map[*types.Func]*funcDecl{},
+		types_:       map[*types.TypeName]*typeDecl{},
+		cmaps:        map[*ast.File]ast.CommentMap{},
+		errVars:      map[*types.Var]*model.ErrorDef{},
+		ports:        map[*types.Named]*portInfo{},
+		models:       map[*types.Named]*model.Table{},
+		reachMemo:    map[*types.Func]map[string]bool{},
+		implMemo:     map[*types.Interface][]types.Type{},
+		accessMemo:   map[*types.Func][]model.TableAccess{},
+		useCases:     map[string]*model.UseCase{},
+		helpers:      map[*types.Func][]helperCode{},
+		inlineByCode: map[string]*model.ErrorDef{},
+		unreachedOK:  map[string]bool{},
+		dbDirect:     map[*types.Func]bool{},
+		calleesMemo:  map[*types.Func][]*types.Func{},
+		dbMemo:       map[*types.Func]bool{},
+		sqlHelpers:   map[*types.Func]*sqlHelperInfo{},
 	}
 	res := &Result{Root: root, Module: module}
 	cfg, err := config.Load(root)
@@ -179,6 +201,8 @@ func Run(opts Options) (*Result, error) {
 	a.collectRoutes()
 	a.collectUseCases()
 	a.buildFlows()
+	a.checkDynamicCalls()
+	a.checkUnreachedErrors()
 	a.buildGraph()
 	a.checkDocs()
 	a.checkSecurity()
@@ -263,9 +287,7 @@ func (a *analysis) load() error {
 		}
 		a.layerOf[p.PkgPath] = layers[0]
 		a.reportIgnoredFiles(p, rel)
-		for _, e := range p.Errors {
-			a.d.list = append(a.d.list, Diagnostic{Severity: Error, Rule: "DOV002", Pos: parseErrPos(a.root, e.Pos), Message: e.Msg})
-		}
+		a.d.list = append(a.d.list, a.loadErrors(p)...)
 		if len(p.Errors) == 0 {
 			a.pkgs = append(a.pkgs, p)
 		}
@@ -357,6 +379,109 @@ func ignoredOnPurpose(path string) bool {
 		return ok && tag.Tag == "ignore"
 	}
 	return false
+}
+
+// listLine is one located line of the output of go list: file:line[:col]: msg.
+var listLine = regexp.MustCompile(`^(.+?):(\d+)(?::(\d+))?: (.*)$`)
+
+// couldNotImport is the type error of an import that failed to load.
+var couldNotImport = regexp.MustCompile(`^could not import (\S+) \(`)
+
+// loadErrors turns the errors of a package that failed to load into DOV002
+// diagnostics. go list repeats the compiler errors of the package under a
+// "# path" header: such an error is dropped when the type checker reports
+// each of its lines too. A failed import gives the error of the imported
+// package, which tells the cause. Some messages get a hint.
+func (a *analysis) loadErrors(p *packages.Package) []Diagnostic {
+	type located struct {
+		file string
+		line int
+		msg  string
+	}
+	var typed []located
+	for _, e := range p.Errors {
+		if e.Kind == packages.TypeError || e.Kind == packages.ParseError {
+			pos := parseErrPos(a.root, e.Pos)
+			typed = append(typed, located{filepath.ToSlash(pos.Filename), pos.Line, e.Msg})
+		}
+	}
+	matches := func(l located) bool {
+		file := strings.TrimPrefix(filepath.ToSlash(l.file), "./")
+		for _, t := range typed {
+			if t.line == l.line && t.msg == l.msg && (strings.HasSuffix(t.file, file) || strings.HasSuffix(file, t.file)) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []Diagnostic
+	causes := map[string]bool{}
+	for _, e := range p.Errors {
+		d := Diagnostic{Severity: Error, Rule: "DOV002", Pos: parseErrPos(a.root, e.Pos), Message: e.Msg}
+		if e.Kind == packages.ListError {
+			lines := strings.Split(strings.TrimSpace(e.Msg), "\n")
+			if len(lines) > 1 && strings.HasPrefix(lines[0], "# ") {
+				var rest []string
+				all := true
+				var first []string
+				for _, line := range lines[1:] {
+					m := listLine.FindStringSubmatch(line)
+					if m == nil {
+						all = false
+						rest = append(rest, line)
+						continue
+					}
+					n, _ := strconv.Atoi(m[2])
+					if !matches(located{m[1], n, m[4]}) {
+						all = false
+					}
+					if first == nil {
+						first = m
+					} else {
+						rest = append(rest, line)
+					}
+				}
+				if all {
+					continue // the type checker reports each line
+				}
+				if first != nil {
+					pos := first[1] + ":" + first[2]
+					if first[3] != "" {
+						pos += ":" + first[3]
+					}
+					d.Pos = parseErrPos(a.root, pos)
+					d.Message = strings.Join(append([]string{first[4]}, rest...), "\n")
+				} else {
+					d.Message = strings.Join(rest, "\n")
+				}
+			}
+		}
+		if m := couldNotImport.FindStringSubmatch(e.Msg); m != nil {
+			if imp, ok := p.Imports[m[1]]; ok && len(imp.Errors) > 0 {
+				cause := strings.ReplaceAll(strings.TrimSpace(imp.Errors[0].Msg), "\n\t", " ")
+				causes[cause] = true
+				d.Message = "could not import " + m[1] + ": " + cause
+				d.Hint = "fix the import or the module requirements (go mod tidy); the analyzer reads only code that compiles"
+			}
+		}
+		switch {
+		case strings.Contains(d.Message, "without instantiation"):
+			d.Hint = "a generic type needs its type arguments wherever it is named; to give it another name, declare a generic alias with the same type parameters, as in type Page[T any] = page.Page[T]"
+		case strings.Contains(d.Message, "generic type alias requires"):
+			d.Hint = "generic aliases need go 1.24 or later in go.mod and the gotypesalias setting on: remove gotypesalias=0 from GODEBUG and from the godebug lines of go.mod"
+		}
+		out = append(out, d)
+	}
+	// go list may also report the cause of a failed import on the package
+	// itself: the rewritten import error already says it.
+	kept := out[:0]
+	for _, d := range out {
+		if !strings.HasPrefix(d.Message, "could not import ") && causes[strings.ReplaceAll(strings.TrimSpace(d.Message), "\n\t", " ")] {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
 }
 
 // parseErrPos parses the "file:line:column" position of a packages.Error

@@ -43,7 +43,10 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV304 | Unsupported dependency | error | |
 | DOV305 | Shared dependency value | warning | |
 | DOV400 | Invalid error declaration | error, or warning in some cases | |
-| DOV401 | Duplicate error code | error, or warning for Dovela's own codes | |
+| DOV401 | Duplicate error code | error, or warning in some cases | |
+| DOV402 | Error code not constant | warning | |
+| DOV403 | Call not followed | warning | `//dovela:returns` |
+| DOV404 | Unreached error | warning | `//dovela:unreached` |
 | DOV405 | Invalid error extension | error | |
 | DOV500 | Unit of work bypassed | error | `simulation.disabled` (turns the check off) |
 | DOV600 | Undocumented exported symbol | warning | |
@@ -56,7 +59,7 @@ When there are errors, the command prints the number of errors and warnings and 
 
 **DOV001 — Invalid project file.** The file `dovela.json` is missing or malformed, or it has unknown fields or invalid values. The message names the field. [CONVENTIONS.md](CONVENTIONS.md#dovelajson) lists the accepted values.
 
-**DOV002 — Package does not compile.** A package of a layer could not be loaded or did not pass type checking. Fix the compiler error first. The analyzer reads only code that compiles.
+**DOV002 — Package does not compile.** A package of a layer could not be loaded or did not pass type checking. Fix the compiler error first. The analyzer reads only code that compiles. Some messages come with a hint. A generic type used without its type arguments, as in `type Page = page.Page`, needs a generic alias: `type Page[T any] = page.Page[T]`. When a package cannot be imported, the message gives the reason, such as a missing module requirement.
 
 **DOV003 — Empty layer.** A pattern in `layers` does not match any package. Correct the path or create the package.
 
@@ -82,7 +85,7 @@ When there are errors, the command prints the number of errors and warnings and 
 - An ID is not made of lower-case words separated by dots, such as `books.create`.
 - A tag is not a short name. A short name is a letter followed by up to 40 letters, digits, spaces, `_` or `-`.
 
-An unknown name on a statement, a field or a type produces a warning. A second `//dovela:route` on the same method also produces a warning. In that case, only the last route counts.
+An unknown name on a statement, a field or a type produces a warning. A `//dovela:returns` that names a code that no error of the application has also produces a warning. A second `//dovela:route` on the same method also produces a warning. In that case, only the last route counts.
 
 **DOV101 — Invalid handler signature.** The handler does not have the form `func(ctx context.Context[, in In]) ([Out, ]error)`, or its input is not a named struct type passed by value. A handler that returns `live.Events[T]` has two more requirements. It must have a `GET` or `POST` route, and it must not have a `//dovela:status` other than 200, because an [event stream](REALTIME.md) always answers `200`. A handler that returns `live.Socket[In, Out]` is a [WebSocket](REALTIME.md#websockets). It needs a `GET` route, no `//dovela:status`, and an exported struct type as `In`.
 
@@ -118,13 +121,13 @@ This rule also reports the message type of a WebSocket when that type cannot be 
 
 ## Ports and wiring
 
-**DOV200 — Port without implementation.** Nothing implements the port. An inbound port needs an application type that implements it. An outbound port needs an outbound adapter that implements it. The adapter can be declared outside the layers if a constructor in the outbound layer returns it, either as its own type or as the port: `func NewStore() ports.NoteStore { return shared.NewStore() }`. The generated code wires such an adapter like any other. However, the analyzer does not read the code of packages outside the layers, so the errors and tables of those packages are not documented.
+**DOV200 — Port without implementation.** Nothing implements the port. An inbound port needs an application type that implements it. An outbound port needs an outbound adapter that implements it. The adapter can be declared outside the layers if a constructor in the outbound layer returns it, either as its own type or as the port: `func NewStore() ports.NoteStore { return shared.NewStore() }`. The generated code wires such an adapter like any other. However, the analyzer does not read the code of packages outside the layers, so the errors and tables of those packages are not documented. A generic type cannot implement an inbound port. Declare a type without type parameters that embeds an instance, as in `type BookService struct{ *service[domain.Book] }`. An outbound constructor may return an instance of a generic type.
 
 **DOV201 — Ambiguous implementation.** More than one application type implements the same inbound port. Keep one use case implementation per port. If both an application type and an outbound adapter implement a port, the port counts as inbound when an inbound adapter depends on it. Otherwise, it counts as outbound.
 
 **DOV202 — Unsupported port.** The port is generic or has unexported methods.
 
-**DOV300 — Missing constructor.** A handler or a port implementation has no exported `NewXxx` constructor, so the generated code cannot build it.
+**DOV300 — Missing constructor.** A handler or a port implementation has no exported `NewXxx` constructor, so the generated code cannot build it. Handler types and constructors cannot have type parameters, because the generated code names them without type arguments.
 
 **DOV301 — Ambiguous dependency.** More than one constructor can satisfy the same dependency. Mark the constructor to use with `//dovela:primary`.
 
@@ -143,9 +146,47 @@ This rule also reports the message type of a WebSocket when that type cannot be 
 - Its code or its message is not a constant string.
 - Its code is not in snake_case. A valid code starts with a lower-case letter, continues with lower-case letters, digits and `_`, and has at most 64 characters in total.
 
-Error codes must be known at build time so that they can be documented. The variable can add information to the error, as in `fault.Unavailable("code", "Message.").WithRetryAfter(d)`. It can also build on another error, as in `ErrX.WithDetail("…")`. If a declaration adds information to the error and the analyzer cannot read it, the rule reports a warning. An error created inside a function, instead of in a package-level variable, works, but no endpoint documents it. The rule also reports a warning in that case.
+Error codes must be known at build time so that they can be documented. The variable can add information to the error, as in `fault.Unavailable("code", "Message.").WithRetryAfter(d)`. It can also build on another error, as in `ErrX.WithDetail("…")`. If a declaration adds information to the error and the analyzer cannot read it, the rule reports a warning. An error created inside a function, instead of in a package-level variable, works. Its code, kind and message are documented when they are constants, and the rule reports a warning. Declare the error as a variable so that it is defined in one place and other code can compare it with `errors.Is`.
 
-**DOV401 — Duplicate error code.** Two errors have the same code. Codes are part of the API contract, and each code must identify a single error. If the code is one that the framework itself returns, such as `invalid_input`, the rule reports a warning.
+**DOV401 — Duplicate error code.** Two errors have the same code. Codes are part of the API contract, and each code must identify a single error. If the code is one that the framework itself returns, such as `invalid_input`, the rule reports a warning. The rule also reports a warning when one code is created with two kinds, inside functions or against its declaration.
+
+**DOV402 — Error code not constant** (warning). A `fault` error created inside a function has a code that is not a constant, as in `fault.Invalid("field_"+name+"_empty", "…")`, or a kind that is not a constant. Clients cannot rely on such a code, and no endpoint documents it. Declare one error per problem and name the field with `WithField`:
+
+```go
+var ErrFieldEmpty = fault.Invalid("field_empty", "A required field is empty.")
+
+func check(name, value string) error {
+	if value == "" {
+		return ErrFieldEmpty.WithField(name, "is required")
+	}
+	return nil
+}
+```
+
+A helper may receive the code as a parameter, as in `func invalid(code, msg string) error`. The rule then checks the calls of the helper. Each call must pass a constant code, and each code passed is documented on the endpoints that make the call.
+
+**DOV403 — Call not followed** (warning). A function that an endpoint reaches calls a function value, and the analyzer cannot tell which functions the value holds. The errors of that call are not documented. The analyzer follows these values:
+
+- functions passed as arguments, at the call that passes them;
+- functions stored in a package-level variable, as in a table of validators, or in a struct field, when the layers store them as named functions or function literals. Every function stored there counts for every call that reads the variable or the field;
+- calls through a type parameter, at the code that instantiates the generic function or type.
+
+The rule reports a value set outside the layers, for example by `main`, a function registered by a parameter of a function that only `main` calls, and a method of a generic interface called inside generic code. It does not report values whose type returns no error. If the call returns declared errors anyway, list their codes on the statement. An empty `//dovela:returns` states that the call returns no documented error:
+
+```go
+//dovela:returns cuit_invalid customer_duplicated
+if err := s.OnSave(ctx, c); err != nil {
+	return err
+}
+```
+
+**DOV404 — Unreached error** (warning). Code of the layers returns a declared error, but no endpoint and no use case reaches that code, so no endpoint documents the error. Often the error is lost on the way, behind a call that DOV403 reports. The rule does not report errors that no code of the layers returns. If only a scheduled task, a job or a consumer function returns the error, mark its declaration with `//dovela:unreached` and write the reason:
+
+```go
+// ErrBatchLocked is returned by the nightly import only.
+//dovela:unreached the import task runs it; no endpoint does
+var ErrBatchLocked = fault.Conflict("batch_locked", "Another import is running.")
+```
 
 **DOV405 — Invalid error extension.** A constant name or value given to `WithExtension` breaks its rules, so the runtime leaves the extension out of the problem document. It has one of these problems:
 
@@ -192,13 +233,15 @@ SQL built this way allows SQL injection. Keep the SQL constant and pass the valu
 rows, err := q.QueryContext(ctx, "SELECT id, title FROM books ORDER BY "+column)
 ```
 
+The line above an `if`, `switch` or `for` covers every call in its header, even when the header spans several lines. It does not cover the body. The rule also follows the helper functions of the layers that return the SQL text, and checks them as if their code were written at the call. An argument that the helper adds to the text, by concatenation, formatting or joining, must be safe at the call, as it would be inline. For example, `where(column)` with `func where(c string) string { return "WHERE " + c }` is reported, while `where("id = 1")` is not. Mark the helper with `//dovela:trustedsql` when its parts are trusted, or mark the statement that calls it.
+
 **DOV702 — Secret in a response** (warning). A field of a type that a handler returns has a name that looks like a secret, so every response sends that field to the client. The search follows nested structs, pointers, slices, maps and embedded structs. It checks both the Go name and the JSON name. The rule skips fields tagged `json:"-"`, fields that do not hold text, bytes or an integer, such as boolean fields (`HasPassword`), fields whose type encodes itself (`MarshalJSON`, `MarshalText`), and fields of types declared outside the layers. Remove the field from the response type, or tag it with `json:"-"`. Sometimes the client must receive the field, such as the token that a login endpoint issues. In that case, mark the field with `//dovela:public`, either in its doc comment or at the end of its line.
 
-**DOV703 — Secret in a log** (warning). A logging call writes a value whose name looks like a secret. The rule checks calls to `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... and `With`, `Group`), and calls to the `Print`, `Fatal` and `Panic` functions of `log`. The value can be a variable or a field (`password`, `req.Token`). It can also be a value logged under a key with such a name (`slog.Info("login", "api_key", k)`). The rule does not report constants (a `"***"` placeholder), booleans, or values that implement `slog.LogValuer`, because those values choose how they are logged. Log a redacted form of the value, or leave the value out. If the value is not a secret, mark the statement or the function with `//dovela:logsafe`.
+**DOV703 — Secret in a log** (warning). A logging call writes a value whose name looks like a secret. The rule checks calls to `log/slog` (`slog.Info`, `Logger.ErrorContext`, `slog.String`, `slog.Any`... and `With`, `Group`), and calls to the `Print`, `Fatal` and `Panic` functions of `log`. The value can be a variable or a field (`password`, `req.Token`). It can also be a value logged under a key with such a name (`slog.Info("login", "api_key", k)`). The rule does not report constants (a `"***"` placeholder), booleans, or values that implement `slog.LogValuer`, because those values choose how they are logged. Log a redacted form of the value, or leave the value out. If the value is not a secret, mark the statement or the function with `//dovela:logsafe`. As with DOV701, the line above an `if`, `switch` or `for` covers the calls in its header.
 
 ### Names that look like secrets
 
-DOV702 and DOV703 split a name into words. For example, `APIKey`, `api_key`, `x-api-key` and `user.apiKey` all end in the words `api key`. The rules then compare the last words of the name with this list: `password`, `passwd`, `passphrase`, `pwd`, `password hash`, `pwd hash`, `secret`, `api key`, `private key`, `secret key`, `signing key`, `salt`, `otp`, `pin`, `ssn`, `card number`, `cvv`, `cvc` and `token`. The word `token` does not count when it follows `page`, `next`, `prev`, `previous`, `continuation`, `cursor`, `sync`, `resume` or `csrf`. For this reason, `PasswordHash`, `client_secret` and `AccessToken` are treated as secrets, while `PasswordChangedAt`, `TokenType` and `next_page_token` are not.
+DOV702 and DOV703 split a name into words. For example, `APIKey`, `api_key`, `x-api-key` and `user.apiKey` all end in the words `api key`. The rules then compare the last words of the name with this list: `password`, `passwd`, `passphrase`, `pwd`, `password hash`, `pwd hash`, `secret`, `api key`, `private key`, `secret key`, `signing key`, `salt`, `otp`, `pin`, `ssn`, `card number`, `cvv`, `cvc`, `token`, `cookie` and `set cookie`. The word `token` does not count when it follows `page`, `next`, `prev`, `previous`, `continuation`, `cursor`, `sync`, `resume` or `csrf`. For this reason, `PasswordHash`, `client_secret` and `AccessToken` are treated as secrets, while `PasswordChangedAt`, `TokenType` and `next_page_token` are not.
 
 ## Build constraints
 

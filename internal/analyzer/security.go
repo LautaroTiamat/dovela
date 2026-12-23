@@ -170,6 +170,7 @@ func isPrincipal(t types.Type) bool {
 type spotIndex struct {
 	lines  map[int][]string      // directive names by the line they are on
 	groups map[int][]spotComment // comment groups by the line they end on
+	codes  map[int][]string      // the codes of //dovela:returns, by line
 }
 
 // spotComment is a comment group and the directives it holds.
@@ -186,13 +187,16 @@ func (a *analysis) spots(f *ast.File) *spotIndex {
 	if idx, ok := a.spotIdx[f]; ok {
 		return idx
 	}
-	idx := &spotIndex{lines: map[int][]string{}, groups: map[int][]spotComment{}}
+	idx := &spotIndex{lines: map[int][]string{}, groups: map[int][]spotComment{}, codes: map[int][]string{}}
 	for _, cg := range f.Comments {
 		var names []string
 		for _, d := range directives(cg) {
 			names = append(names, d.name)
 			line := a.fset.Position(d.pos).Line
 			idx.lines[line] = append(idx.lines[line], d.name)
+			if d.name == "returns" {
+				idx.codes[line] = append(idx.codes[line], strings.Fields(d.args)...)
+			}
 		}
 		if len(names) > 0 {
 			start, end := a.fset.Position(cg.Pos()), a.fset.Position(cg.End())
@@ -232,7 +236,9 @@ func (a *analysis) silenced(fd *funcDecl, stmt ast.Stmt, n ast.Node, name string
 }
 
 // inspectStmts walks body like ast.Inspect, passing each node with the
-// innermost statement that contains it.
+// innermost statement that contains it. The statements of the header of an
+// if, switch or for (if x, err := f(); err != nil) count as the if, switch
+// or for itself, so that a directive on the line above it covers them.
 func inspectStmts(body ast.Node, fn func(n ast.Node, stmt ast.Stmt)) {
 	var stack []ast.Stmt
 	var nodes []ast.Node
@@ -247,6 +253,9 @@ func inspectStmts(body ast.Node, fn func(n ast.Node, stmt ast.Stmt)) {
 		}
 		nodes = append(nodes, n)
 		if s, ok := n.(ast.Stmt); ok {
+			if len(stack) > 0 && headerOf(stack[len(stack)-1], s) {
+				s = stack[len(stack)-1]
+			}
 			stack = append(stack, s)
 		}
 		var stmt ast.Stmt
@@ -258,6 +267,23 @@ func inspectStmts(body ast.Node, fn func(n ast.Node, stmt ast.Stmt)) {
 	})
 }
 
+// headerOf reports whether s is a statement of the header of parent: the
+// Init of an if or a switch, the Init or the Assign of a type switch, or the
+// Init or the Post of a for.
+func headerOf(parent, s ast.Stmt) bool {
+	switch p := parent.(type) {
+	case *ast.IfStmt:
+		return p.Init == s
+	case *ast.SwitchStmt:
+		return p.Init == s
+	case *ast.TypeSwitchStmt:
+		return p.Init == s || p.Assign == s
+	case *ast.ForStmt:
+		return p.Init == s || p.Post == s
+	}
+	return false
+}
+
 // secretWords are the names, as their words joined in lower case, that mark a
 // value as a secret: "Password", "password_hash", "APIKey", "x-api-key",
 // "client_secret". They are matched against the last words of a name, so
@@ -266,7 +292,7 @@ var secretWords = map[string]bool{
 	"password": true, "passwd": true, "passphrase": true, "pwd": true,
 	"passwordhash": true, "pwdhash": true,
 	"secret": true, "apikey": true, "privatekey": true, "secretkey": true, "signingkey": true,
-	"salt": true, "otp": true, "pin": true, "ssn": true,
+	"salt": true, "otp": true, "pin": true, "ssn": true, "cookie": true, "setcookie": true,
 	"cardnumber": true, "cvv": true, "cvc": true,
 }
 

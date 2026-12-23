@@ -231,3 +231,91 @@ func TestLogSecrets(t *testing.T) {
 		})
 	}
 }
+
+// TestDirectiveAboveIfHeader: a directive on the line above an if, a switch
+// or a for covers the calls in its header, and only those.
+func TestDirectiveAboveIfHeader(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, rule, body string
+		want             int
+	}{
+		{"trustedsql above if", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tif _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil {\n\t\treturn\n\t}", 0},
+		{"trustedsql above a multi-line if", "DOV701", "//dovela:trustedsql the columns come from an allowlist\n\tif _, err := s.db.QueryContext(ctx,\n\t\t\"SELECT \"+col+\" FROM notes ORDER BY \"+col,\n\t); err != nil {\n\t\treturn\n\t}", 0},
+		{"trustedsql above switch", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tswitch _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); {\n\tcase err != nil:\n\t\treturn\n\t}", 0},
+		{"trustedsql above for", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tfor _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil; {\n\t\treturn\n\t}", 0},
+		{"without the directive", "DOV701", "if _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil {\n\t\treturn\n\t}", 1},
+		{"logsafe above if", "DOV703", "//dovela:logsafe it is a fingerprint\n\tif token := text; token != \"\" {\n\t\tslog.Info(\"login\", \"token\", token)\n\t}", 1},
+		{"logsafe above if header", "DOV703", "//dovela:logsafe it is a fingerprint\n\tif slog.Info(\"login\", \"token\", text); text != \"\" {\n\t\treturn\n\t}", 0},
+		{"body not covered", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tif col != \"\" {\n\t\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col)\n\t}", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"log/slog\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n}")
+			f[memory] += "\nvar _ = slog.Info\n\nfunc (s *Store) search(ctx context.Context, text, col string) {\n\t" + c.body + "\n}\n"
+			expectRule(t, f, c.rule, c.want)
+		})
+	}
+}
+
+// TestSQLHelperIsFollowed: a helper of the layers that returns SQL text is
+// followed as if its body were written at the call: what it concatenates
+// must be safe at the call.
+func TestSQLHelperIsFollowed(t *testing.T) {
+	t.Parallel()
+	const helpers = `
+func where(c string) string { return "WHERE " + c }
+
+func same(c string) string { return c }
+
+func constant(desc bool) string {
+	if desc {
+		return "ORDER BY id DESC"
+	}
+	return "ORDER BY id"
+}
+
+func (s *Store) from() string { return "SELECT * FROM " + s.table }
+
+// trusted builds the text from an allowlist.
+//
+//dovela:trustedsql the column is one of sortColumns
+func trusted(c string) string { return "ORDER BY " + c }
+
+func filter(c string) (string, []any) { return "WHERE " + c + " = ?", nil }
+
+func returnTrusted(c string) string {
+	return "ORDER BY " + c //dovela:trustedsql the column is checked by the caller
+}
+`
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"plain argument", "q := where(col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"argument inline", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+where(col))`, 1},
+		{"constant argument", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+where(\"id = 1\"))", 0},
+		{"constant result", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+constant(text != \"\"))", 0},
+		{"field in the helper", "_, _ = s.db.QueryContext(ctx, s.from())", 1},
+		{"trusted helper", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+trusted(col))", 0},
+		{"trusted return", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+returnTrusted(col))", 0},
+		{"argument built in the caller", "_, _ = s.db.QueryContext(ctx, same(\"SELECT * FROM \"+col))", 1},
+		{"received text through a helper", "_, _ = s.db.QueryContext(ctx, same(text))", 0},
+		{"first of two results", "q, args := filter(col)\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 1},
+		{"first of two results, constant", "q, args := filter(\"id\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 0},
+		{"directive at the call", "//dovela:trustedsql the column comes from an allowlist\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+where(col))", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\ttable string\n}")
+			f[memory] += helpers + "\nfunc (s *Store) search(ctx context.Context, text, col string) {\n\t" + c.body + "\n}\n"
+			expectRule(t, f, "DOV701", c.want)
+		})
+	}
+}

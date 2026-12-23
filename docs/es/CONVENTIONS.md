@@ -112,7 +112,7 @@ Devuelve la variable tal cual, o una copia con más contexto. Estos métodos cre
 
 También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
 
-El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, igual llega al cliente. Sin embargo, ningún endpoint lo documenta, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud.
+El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Una comparación, como `errors.Is(err, ErrBookNotFound)` o `err == ErrBookNotFound`, no cuenta como devolver el error, salvo que la rama devuelva el error comparado. El analizador también sigue las funciones guardadas en tablas y en campos de structs, y las llamadas a través de parámetros de tipo (ver [DOV403](RULES.md)). Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, se documenta con su estado cuando su código es constante, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud.
 
 ### Extensiones de error
 
@@ -286,8 +286,10 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:trustedsql reason` | Se usa en una sentencia o una función. Declara que el texto SQL se construye solo con partes de confianza, como una columna de una lista permitida. Silencia DOV701. |
 | `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. |
 | `//dovela:logsafe reason` | Se usa en una sentencia o una función. Declara que el valor registrado en el log no es un secreto. Silencia DOV703. |
+| `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
+| `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:returns` y `//dovela:unreached`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 

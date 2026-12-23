@@ -13,7 +13,9 @@ import (
 // the function visibly builds is reported: a constant, a variable assembled
 // from constants (the usual "WHERE a = ?" + " AND b = ?" of an optional
 // filter), numbers and placeholders are fine, and so is text the function
-// receives, whose origin it cannot see.
+// receives, whose origin it cannot see. A helper of the module that returns
+// SQL text is read as if its code were written at the call: an argument that
+// the helper builds into the text must be safe where the helper is called.
 
 // sqlTextMethods are the methods of database/sql handles, and of query
 // interfaces such as sqldovela.Querier or the DBTX of sqlc, whose first
@@ -60,15 +62,137 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 			}
 			if flow == nil {
 				flow = newTextFlow(info, fd.decl.Body)
+				flow.helper = a.sqlHelper
 			}
 			if !flow.built(arg) || a.silenced(fd, stmt, call, "trustedsql") {
 				return
 			}
 			a.d.warnf(arg.Pos(), "DOV701",
-				"keep the SQL constant and pass the values as arguments (? or $1 placeholders); if only identifiers from a fixed allowlist go into the text, mark the statement //dovela:trustedsql",
+				"keep the SQL constant and pass the values as arguments (? or $1 placeholders); if only identifiers from a fixed allowlist go into the text, mark the statement, or the helper function that builds it, //dovela:trustedsql",
 				"the SQL text passed to %s is built from values that are not constants, which risks SQL injection", method)
 		})
 	}
+}
+
+// sqlHelperInfo describes a helper of the layers that returns text, as the
+// SQL of a statement may be built: its text is followed as if the helper's
+// body were written at each call, so an argument that the helper
+// concatenates must be safe where the helper is called.
+type sqlHelperInfo struct {
+	builds   bool   // the text is built from values that are not safe, other than the parameters
+	safe     bool   // the text is safe when every argument is
+	taints   []bool // per parameter: the text is built when that argument is not safe
+	unsafe   []bool // per parameter: the text is not safe when that argument is not safe
+	variadic bool
+}
+
+// param returns the parameter that the argument i of a call fills.
+func (h *sqlHelperInfo) param(i int) int {
+	if h.variadic && i >= len(h.taints)-1 {
+		return len(h.taints) - 1
+	}
+	return i
+}
+
+// safeAt reports whether the call returns safe text in the caller's flow t.
+func (h *sqlHelperInfo) safeAt(t *textFlow, call *ast.CallExpr) bool {
+	if !h.safe {
+		return false
+	}
+	for i, arg := range call.Args {
+		if p := h.param(i); p < len(h.unsafe) && h.unsafe[p] && !t.safe(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+// builtAt reports whether the call returns text built from values that are
+// not safe, in the caller's flow t.
+func (h *sqlHelperInfo) builtAt(t *textFlow, call *ast.CallExpr) bool {
+	if h.builds {
+		return true
+	}
+	for i, arg := range call.Args {
+		p := h.param(i)
+		if p >= len(h.taints) {
+			continue
+		}
+		if h.taints[p] && !t.safe(arg) || h.unsafe[p] && t.built(arg) {
+			return true
+		}
+	}
+	return false
+}
+
+// sqlHelper returns how the function fn of the layers builds the text it
+// returns, or nil when fn is not followed: no body in the layers, or a first
+// result that is not a string. A helper marked //dovela:trustedsql returns
+// safe text.
+func (a *analysis) sqlHelper(fn *types.Func) *sqlHelperInfo {
+	fn = fn.Origin()
+	if h, ok := a.sqlHelpers[fn]; ok {
+		return h
+	}
+	fd := a.funcs[fn]
+	sig := fn.Type().(*types.Signature)
+	if fd == nil || fd.decl.Body == nil || sig.Results().Len() == 0 || !isString(sig.Results().At(0).Type()) {
+		a.sqlHelpers[fn] = nil
+		return nil
+	}
+	if hasDirective(fd.decl.Doc, "trustedsql") {
+		h := &sqlHelperInfo{safe: true}
+		a.sqlHelpers[fn] = h
+		return h
+	}
+	a.sqlHelpers[fn] = &sqlHelperInfo{} // while in progress: neither safe nor built
+	n := sig.Params().Len()
+	eval := func(unsafeParam int) (built, safe bool) {
+		t := newTextFlow(fd.pkg.TypesInfo, fd.decl.Body)
+		t.helper = a.sqlHelper
+		t.params = map[*types.Var]bool{}
+		for i := 0; i < n; i++ {
+			t.params[sig.Params().At(i)] = i != unsafeParam
+		}
+		safe = true
+		inspectStmts(fd.decl.Body, func(node ast.Node, stmt ast.Stmt) {
+			ret, ok := node.(*ast.ReturnStmt)
+			if !ok || len(ret.Results) == 0 || insideLiteral(fd.decl.Body, ret) {
+				return
+			}
+			r0 := ret.Results[0]
+			if a.silenced(fd, stmt, r0, "trustedsql") {
+				return
+			}
+			built = built || t.built(r0)
+			safe = safe && t.safe(r0)
+		})
+		return built, safe
+	}
+	h := &sqlHelperInfo{taints: make([]bool, n), unsafe: make([]bool, n), variadic: sig.Variadic()}
+	h.builds, h.safe = eval(-1)
+	for i := 0; i < n; i++ {
+		built, safe := eval(i)
+		h.taints[i], h.unsafe[i] = built, !safe
+	}
+	a.sqlHelpers[fn] = h
+	return h
+}
+
+// insideLiteral reports whether n is inside a function literal of body.
+func insideLiteral(body *ast.BlockStmt, n ast.Node) bool {
+	found := false
+	ast.Inspect(body, func(x ast.Node) bool {
+		if found {
+			return false
+		}
+		if lit, ok := x.(*ast.FuncLit); ok && lit.Pos() <= n.Pos() && n.End() <= lit.End() {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // sqlTextArg returns the argument of call that holds SQL text, and the name
@@ -146,11 +270,20 @@ func isNumeric(t types.Type) bool {
 type textSource struct {
 	tok token.Token // token.ASSIGN, token.ADD_ASSIGN, token.LBRACK, token.RANGE, token.ILLEGAL (unknown)
 	x   ast.Expr
+	// first is set when x is a call with several results and the variable
+	// gets the first one (q, args := build(f)); only helpers are followed.
+	first bool
 }
 
 // textFlow follows how the local variables of one function get their text.
 type textFlow struct {
-	info     *types.Info
+	info *types.Info
+	// params are the parameters of a helper whose text is followed, true
+	// when the parameter counts as safe (see sqlHelper).
+	params map[*types.Var]bool
+	// helper returns how a function of the layers builds the text it
+	// returns, or nil (see sqlHelper).
+	helper   func(*types.Func) *sqlHelperInfo
 	local    map[*types.Var]bool
 	sources  map[*types.Var][]textSource
 	writes   map[*types.Var][]ast.Expr      // strings.Builder / bytes.Buffer writes
@@ -177,10 +310,13 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 				tok = token.ASSIGN
 			}
 			for i, l := range x.Lhs {
-				if len(x.Lhs) == len(x.Rhs) {
-					t.assign(l, tok, x.Rhs[i])
-				} else {
-					t.assign(l, token.ILLEGAL, nil)
+				switch {
+				case len(x.Lhs) == len(x.Rhs):
+					t.assign(l, textSource{tok: tok, x: x.Rhs[i]})
+				case i == 0 && len(x.Rhs) == 1 && isCall(x.Rhs[0]):
+					t.assign(l, textSource{tok: tok, x: x.Rhs[0], first: true})
+				default:
+					t.assign(l, textSource{tok: token.ILLEGAL})
 				}
 			}
 		case *ast.ValueSpec:
@@ -192,15 +328,17 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 				t.local[v] = true
 				switch {
 				case len(x.Values) == len(x.Names):
-					t.sources[v] = append(t.sources[v], textSource{token.ASSIGN, x.Values[i]})
+					t.sources[v] = append(t.sources[v], textSource{tok: token.ASSIGN, x: x.Values[i]})
+				case i == 0 && len(x.Values) == 1 && isCall(x.Values[0]):
+					t.sources[v] = append(t.sources[v], textSource{tok: token.ASSIGN, x: x.Values[0], first: true})
 				case len(x.Values) > 0:
-					t.sources[v] = append(t.sources[v], textSource{token.ILLEGAL, nil})
+					t.sources[v] = append(t.sources[v], textSource{tok: token.ILLEGAL})
 				}
 			}
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{x.Key, x.Value} {
 				if e != nil {
-					t.assign(e, token.RANGE, x.X)
+					t.assign(e, textSource{tok: token.RANGE, x: x.X})
 				}
 			}
 		case *ast.CallExpr:
@@ -238,8 +376,8 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 	return t
 }
 
-// assign records that the target l gets x.
-func (t *textFlow) assign(l ast.Expr, tok token.Token, x ast.Expr) {
+// assign records that the target l gets the value s.
+func (t *textFlow) assign(l ast.Expr, s textSource) {
 	switch e := ast.Unparen(l).(type) {
 	case *ast.Ident:
 		if e.Name == "_" {
@@ -247,17 +385,41 @@ func (t *textFlow) assign(l ast.Expr, tok token.Token, x ast.Expr) {
 		}
 		if v, ok := t.info.Defs[e].(*types.Var); ok {
 			t.local[v] = true
-			t.sources[v] = append(t.sources[v], textSource{tok, x})
+			t.sources[v] = append(t.sources[v], s)
 		} else if v, ok := t.info.Uses[e].(*types.Var); ok {
-			t.sources[v] = append(t.sources[v], textSource{tok, x})
+			t.sources[v] = append(t.sources[v], s)
 		}
 	case *ast.IndexExpr:
 		if id, ok := ast.Unparen(e.X).(*ast.Ident); ok {
 			if v, ok := t.info.Uses[id].(*types.Var); ok {
-				t.sources[v] = append(t.sources[v], textSource{token.LBRACK, x})
+				s.tok = token.LBRACK
+				t.sources[v] = append(t.sources[v], s)
 			}
 		}
 	}
+}
+
+// isCall reports whether e is a call.
+func isCall(e ast.Expr) bool {
+	_, ok := ast.Unparen(e).(*ast.CallExpr)
+	return ok
+}
+
+// helperOf returns how the function that call calls builds its text, or nil
+// when it is not a helper that the flow follows.
+func (t *textFlow) helperOf(call ast.Expr) *sqlHelperInfo {
+	c, ok := ast.Unparen(call).(*ast.CallExpr)
+	if !ok || t.helper == nil {
+		return nil
+	}
+	if tv, ok := t.info.Types[c.Fun]; ok && tv.IsType() {
+		return nil
+	}
+	fn := namedFunc(t.info, c.Fun)
+	if fn == nil {
+		return nil
+	}
+	return t.helper(fn)
 }
 
 // builder returns the local strings.Builder or bytes.Buffer variable e names
@@ -308,6 +470,11 @@ func (t *textFlow) safe(e ast.Expr) bool {
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
+		if p, ok := t.info.Uses[x].(*types.Var); ok {
+			if s, isParam := t.params[p]; isParam {
+				return s
+			}
+		}
 		v := t.localVar(x)
 		if v == nil || t.opaque[v] {
 			return false
@@ -321,7 +488,7 @@ func (t *textFlow) safe(e ast.Expr) bool {
 		t.visiting[v] = true
 		ok := true
 		for _, s := range t.sources[v] {
-			if s.tok == token.ILLEGAL || !t.safe(s.x) {
+			if s.tok == token.ILLEGAL || s.first && t.helperOf(s.x) == nil || !t.safe(s.x) {
 				ok = false
 				break
 			}
@@ -374,6 +541,9 @@ func (t *textFlow) safeCall(x *ast.CallExpr) bool {
 			}
 			return false
 		}
+	}
+	if h := t.helperOf(x); h != nil {
+		return h.safeAt(t, x)
 	}
 	fn := calleeOf(t.info, x)
 	if fn == nil || fn.Pkg() == nil {
@@ -450,6 +620,9 @@ func (t *textFlow) built(e ast.Expr) bool {
 		for _, s := range t.sources[v] {
 			switch s.tok {
 			case token.ASSIGN:
+				if s.first && t.helperOf(s.x) == nil {
+					continue
+				}
 				if t.built(s.x) {
 					return true
 				}
@@ -462,6 +635,9 @@ func (t *textFlow) built(e ast.Expr) bool {
 	case *ast.CallExpr:
 		if tv, ok := t.info.Types[x.Fun]; ok && tv.IsType() {
 			return len(x.Args) == 1 && t.built(x.Args[0])
+		}
+		if h := t.helperOf(x); h != nil {
+			return h.builtAt(t, x)
 		}
 		fn := calleeOf(t.info, x)
 		if fn == nil || fn.Pkg() == nil {

@@ -32,6 +32,9 @@ type Route struct {
 	ResponseBody types.Type
 	Message      *types.Named // In, when Output is live.Socket[In, T]
 	decl         *funcDecl
+	// db is set when the endpoint reaches code that runs database
+	// statements, whether or not the analyzer can tell their tables.
+	db bool
 
 	// extra are the other statuses declared with //dovela:response and headers
 	// the response headers declared with //dovela:header.

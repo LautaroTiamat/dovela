@@ -99,8 +99,8 @@ func FlowSVG(m *model.Manifest, ep *model.Endpoint, lang string) string {
 		r.text = wrap(st.Text, chars, 3)
 		if st.Condition != "" && st.Kind != model.StepGuard {
 			r.cond = wrap(w.when(st.Condition), small, 2)
-		} else if st.Kind == model.StepGuard && st.Condition != "" && !strings.Contains(st.Text, st.Condition) {
-			r.cond = wrap(w.t("if ")+st.Condition, small, 2)
+		} else if cond := condText(st.Condition); st.Kind == model.StepGuard && cond != "" && !strings.Contains(st.Text, cond) {
+			r.cond = wrap(w.t("if ")+cond, small, 2)
 		}
 		r.exits = exitCodes(st)
 		r.tables = st.Tables

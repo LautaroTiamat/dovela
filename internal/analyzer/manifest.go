@@ -91,6 +91,9 @@ func (a *analysis) manifest() *model.Manifest {
 	for _, e := range a.errOrder {
 		m.Errors = append(m.Errors, *e)
 	}
+	for _, e := range a.inline {
+		m.Errors = append(m.Errors, *e)
+	}
 	sort.Slice(m.Errors, func(i, j int) bool { return m.Errors[i].Code < m.Errors[j].Code })
 	for _, b := range builtinErrors {
 		b.Builtin = true
@@ -218,10 +221,10 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 		codes["insufficient_scope"] = true
 	}
 	codes["rate_limited"], codes["internal_error"], codes["timeout"] = true, true, true
-	if a.cfg.Database.Outages && reachesDatabase(ep) {
+	if a.cfg.Database.Outages && (r.db || reachesDatabase(ep)) {
 		codes[databaseUnavailable.Code] = true
 	}
-	if a.cfg.Database.Conflicts && reachesDatabase(ep) {
+	if a.cfg.Database.Conflicts && (r.db || reachesDatabase(ep)) {
 		codes[transactionConflict.Code] = true
 	}
 	if a.cfg.Resilience.Breakers && callsOutbound(ep) {

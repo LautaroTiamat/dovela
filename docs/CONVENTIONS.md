@@ -112,7 +112,7 @@ Return the variable itself, or a copy with more context. These methods create su
 
 You can also build a variable from another one, as in `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. The new variable shares the code of the original one. `errors.Is(err, ErrBookNotFound)` matches all of these copies, because it compares codes. For tests and logs, `fault.CodeOf(err)` returns the code of the first fault error in the chain, or `""` if there is none. `fault.KindOf(err)` returns its kind, or `fault.KindInternal` if there is none. `fault.As(err)` returns that fault error itself, and `false` if there is none.
 
-The analyzer follows the calls from each handler into the use cases, the ports and the domain. It records which errors each endpoint can return. These errors appear in the responses of the endpoint, in OpenAPI (`x-dovela-errors`) and as exits in the flow diagram. An error created inside a function, as in `return fault.NotFound("x", "…")`, still reaches the client. However, no endpoint documents it, and a DOV400 warning is reported. Any other error becomes a `500 internal_error`. The response shows only a generic message, and the error is logged with the request ID.
+The analyzer follows the calls from each handler into the use cases, the ports and the domain. It records which errors each endpoint can return. These errors appear in the responses of the endpoint, in OpenAPI (`x-dovela-errors`) and as exits in the flow diagram. A comparison, as in `errors.Is(err, ErrBookNotFound)` or `err == ErrBookNotFound`, does not count as returning the error, unless the branch returns the compared error. The analyzer also follows functions stored in tables and in struct fields, and calls through type parameters (see [DOV403](RULES.md)). An error created inside a function, as in `return fault.NotFound("x", "…")`, is documented with its status when its code is a constant, and a DOV400 warning is reported. Any other error becomes a `500 internal_error`. The response shows only a generic message, and the error is logged with the request ID.
 
 ### Error extensions
 
@@ -286,8 +286,10 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:trustedsql reason` | Used on a statement or a function. Declares that the SQL text is built only from trusted parts, such as a column from an allowlist. Silences DOV701. |
 | `//dovela:public` | Used on a struct field. Declares that the client is meant to receive this value, even though it looks like a secret. Silences DOV702. |
 | `//dovela:logsafe reason` | Used on a statement or a function. Declares that the logged value is not a secret. Silences DOV703. |
+| `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
+| `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 
-Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings.
+Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:returns` and `//dovela:unreached`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
 
 ### Input
 
