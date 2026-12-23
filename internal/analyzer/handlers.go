@@ -28,6 +28,7 @@ type Route struct {
 	Input        *Input
 	Output       types.Type // nil when the handler only returns error
 	Response     bool       // Output is dovela.Response[T]
+	File         bool       // Output is dovela.File, or dovela.Response[dovela.File]
 	Stream       bool       // Output is live.Events[T] or live.Socket[In, T], and ResponseBody T
 	ResponseBody types.Type
 	Message      *types.Named // In, when Output is live.Socket[In, T]
@@ -314,7 +315,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		ep.Summary = humanize(snake(fn.Name()))
 	}
 	ep.Simulable = true
-	var replyDs, headerDs, scopeDs []directive
+	var replyDs, headerDs, scopeDs, fileDs []directive
 	for _, d := range ds {
 		switch d.name {
 		case "security":
@@ -348,6 +349,8 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 			replyDs = append(replyDs, d)
 		case "header":
 			headerDs = append(headerDs, d)
+		case "file":
+			fileDs = append(fileDs, d)
 		case "deprecated":
 			ep.Deprecated = true
 		case "nosimulate":
@@ -446,12 +449,22 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		if r.Response || r.Stream {
 			body = r.ResponseBody
 		}
-		if why := notJSON(body, map[types.Type]bool{}); why != "" {
-			a.d.errorf(fd.decl.Name.Pos(), "DOV111", "return structs, slices, maps or basic types", "%s: output type %s is not JSON-encodable (%s)", ep.Handler, typeName(body), why)
+		switch {
+		case !r.Stream && isFilePointer(body):
+			a.d.errorf(fd.decl.Name.Pos(), "DOV113", "return dovela.File by value", "%s returns *dovela.File", ep.Handler)
 			return nil
+		case !r.Stream && isFile(body):
+			// The bytes of a file, not JSON: no schema.
+			r.File, r.Output = true, out
+		default:
+			if why := notJSON(body, map[types.Type]bool{}); why != "" {
+				a.d.errorf(fd.decl.Name.Pos(), "DOV111", "return structs, slices, maps or basic types", "%s: output type %s is not JSON-encodable (%s)", ep.Handler, typeName(body), why)
+				return nil
+			}
+			a.checkJSONOutput(r, body)
+			r.Output = out
+			ep.Output = a.schemas.ref(body)
 		}
-		r.Output = out
-		ep.Output = a.schemas.ref(body)
 	}
 	if ep.Status == 0 {
 		switch {
@@ -463,6 +476,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 			ep.Status = http.StatusOK
 		}
 	}
+	a.fileDirectives(r, fileDs)
 	a.replyDirectives(r, replyDs, headerDs)
 	if r.Input != nil {
 		a.checkPathParams(rd, ep, r.Input)
@@ -556,7 +570,14 @@ func (a *analysis) replyDirectives(r *Route, replies, headers []directive) {
 			a.d.errorf(d.pos, "DOV100", "write it as //dovela:header ETag Version of the resource", "invalid header name %q", name)
 		case names[key]:
 			a.d.errorf(d.pos, "DOV100", "declare each header once", "header %s is declared twice", name)
+		case r.File && ownedFileHeader(name):
+			a.d.errorf(d.pos, "DOV113", "Dovela writes Content-Type, Content-Length and Content-Disposition from the File: set File.ContentType and File.Name", "//dovela:header %s on %s, which answers with a file", name, ep.Handler)
 		default:
+			if !r.File && jsonBodyHeader(name) {
+				// Still declared: removing it would change the OpenAPI
+				// document of an application that builds today.
+				a.d.warnf(d.pos, "DOV115", "remove the directive; to send another media type, return dovela.File with //dovela:file", "%s declares the header %s, which Dovela sets for the JSON body: the handler's value is replaced", ep.Handler, name)
+			}
 			names[key] = true
 			r.headers = append(r.headers, model.Header{Name: name, Description: unwrap(desc)})
 		}

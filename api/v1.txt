@@ -404,6 +404,10 @@ github.com/LautaroTiamat/dovela: field DocsSettings.SendRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SimulateRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.Simulation *bool
 github.com/LautaroTiamat/dovela: field DocsSettings.TaskRoles []string
+github.com/LautaroTiamat/dovela: field File.ContentType string
+github.com/LautaroTiamat/dovela: field File.Data []byte
+github.com/LautaroTiamat/dovela: field File.Inline bool
+github.com/LautaroTiamat/dovela: field File.Name string
 github.com/LautaroTiamat/dovela: field HTTPSettings.AllowedHosts []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.BodyMemory int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOrigins []string
@@ -414,6 +418,7 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyTTL time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdleTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxBodyBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
@@ -459,6 +464,7 @@ github.com/LautaroTiamat/dovela: field Operation.Body *Schema
 github.com/LautaroTiamat/dovela: field Operation.Deprecated bool
 github.com/LautaroTiamat/dovela: field Operation.Description string
 github.com/LautaroTiamat/dovela: field Operation.Errors []string
+github.com/LautaroTiamat/dovela: field Operation.FileTypes []string
 github.com/LautaroTiamat/dovela: field Operation.ID string
 github.com/LautaroTiamat/dovela: field Operation.Idempotent bool
 github.com/LautaroTiamat/dovela: field Operation.Message *Schema
@@ -591,6 +597,7 @@ github.com/LautaroTiamat/dovela: func PrincipalFrom(context.Context) (Principal,
 github.com/LautaroTiamat/dovela: func RequestID(context.Context) string
 github.com/LautaroTiamat/dovela: func Run(any, func(svc *Service) (*Server, error))
 github.com/LautaroTiamat/dovela: func ServeEvents[T any](net/http.ResponseWriter, *net/http.Request, github.com/LautaroTiamat/dovela/live.Events[T]) error
+github.com/LautaroTiamat/dovela: func ServeFile(net/http.ResponseWriter, *net/http.Request, int, int, net/http.Header, File, ...string) error
 github.com/LautaroTiamat/dovela: func ServeSocket[In any, Out any](net/http.ResponseWriter, *net/http.Request, string, github.com/LautaroTiamat/dovela/live.Socket[In, Out], func(r *net/http.Request, message []byte, in *In) error) error
 github.com/LautaroTiamat/dovela: func Simulating(context.Context) bool
 github.com/LautaroTiamat/dovela: func UserAgent(context.Context) string
@@ -679,6 +686,7 @@ github.com/LautaroTiamat/dovela: type DocsReader struct
 github.com/LautaroTiamat/dovela: type DocsSettings struct
 github.com/LautaroTiamat/dovela: type DocsSignIn interface
 github.com/LautaroTiamat/dovela: type DocsStore interface
+github.com/LautaroTiamat/dovela: type File struct
 github.com/LautaroTiamat/dovela: type HTTPSettings struct
 github.com/LautaroTiamat/dovela: type IdempotencyEntry struct
 github.com/LautaroTiamat/dovela: type IdempotencyStore interface
@@ -716,6 +724,7 @@ github.com/LautaroTiamat/dovela: type WebSocketOptions struct
 github.com/LautaroTiamat/dovela: type WebSocketUpgrader interface
 github.com/LautaroTiamat/dovela: var ErrAuthUnavailable *github.com/LautaroTiamat/dovela/fault.Error
 github.com/LautaroTiamat/dovela: var ErrDependencyUnavailable *github.com/LautaroTiamat/dovela/fault.Error
+github.com/LautaroTiamat/dovela: var ErrFileOperation error
 github.com/LautaroTiamat/dovela: var ErrMessageRefused error
 github.com/LautaroTiamat/dovela: var ErrOverloaded *github.com/LautaroTiamat/dovela/fault.Error
 github.com/LautaroTiamat/dovela: var ErrStreamOperation error

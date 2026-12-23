@@ -160,6 +160,12 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		if ep.NoIdempotency {
 			return nil // //dovela:noidempotency: the header is ignored
 		}
+		if len(ep.FileTypes) > 0 {
+			// A replayed file keeps its name and its disposition, and the
+			// policy that ServeFile chose for its type: without them, a file
+			// of an active type would lose its sandbox.
+			keep = append(keep, "Content-Disposition", "Content-Security-Policy", "X-Frame-Options")
+		}
 		for _, p := range ep.Params {
 			if p.In == "cookie" {
 				cookies = append(cookies, p.Name)

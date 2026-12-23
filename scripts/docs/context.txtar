@@ -237,6 +237,42 @@ type Book struct{}
 var in UpdateBookInput
 
 func toBook(domain.Book) Book { return Book{} }
+-- docs/CONVENTIONS.md: h.catalog.Books(ctx, in.Author) --
+type BookHandler struct{ catalog BookExports }
+
+type BookExports interface {
+	Books(ctx context.Context, author string) ([]BookLine, error)
+}
+
+type BookLine struct {
+	ID            int64
+	Title, Author string
+}
+
+type ExportBooksInput struct{ Author string }
+-- docs/CONVENTIONS.md: h.invoices.Invoice(ctx, in.ID) --
+type InvoiceHandler struct {
+	invoices Invoices
+	storage  Storage
+}
+
+type Invoices interface {
+	Invoice(ctx context.Context, id int64) (Invoice, error)
+}
+
+type Storage interface {
+	SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
+
+type Invoice struct {
+	ID      int64
+	Large   bool
+	FileKey string
+	Version uint64
+	PDF     []byte
+}
+
+type GetInvoiceInput struct{ ID int64 }
 -- docs/CONVENTIONS.md: gormdovela.FindPage(q, f.Page --
 type Book struct{}
 type BookStore struct{ db *gorm.DB }

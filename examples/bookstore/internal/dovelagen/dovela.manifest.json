@@ -21,7 +21,7 @@
       "security": "apikey",
       "handler": "BookHandler.CreateBook",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:75",
+      "source": "internal/adapters/rest/books.go:78",
       "status": 201,
       "body": {
         "name": "NewBookRequest",
@@ -128,7 +128,7 @@
             "invalid_input",
             "invalid_json"
           ],
-          "source": "internal/adapters/rest/books.go:75"
+          "source": "internal/adapters/rest/books.go:78"
         },
         {
           "kind": "use_case",
@@ -136,7 +136,7 @@
           "target": "Catalog.AddBook",
           "layer": "application",
           "impl": "*app.CatalogService.AddBook",
-          "source": "internal/adapters/rest/books.go:76"
+          "source": "internal/adapters/rest/books.go:79"
         },
         {
           "kind": "call",
@@ -208,7 +208,7 @@
       "security": "none",
       "handler": "BookHandler.GetBook",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:99",
+      "source": "internal/adapters/rest/books.go:102",
       "status": 200,
       "params": [
         {
@@ -296,7 +296,7 @@
           "errors": [
             "invalid_input"
           ],
-          "source": "internal/adapters/rest/books.go:99"
+          "source": "internal/adapters/rest/books.go:102"
         },
         {
           "kind": "use_case",
@@ -304,7 +304,7 @@
           "target": "Catalog.Book",
           "layer": "application",
           "impl": "*app.CatalogService.Book",
-          "source": "internal/adapters/rest/books.go:100"
+          "source": "internal/adapters/rest/books.go:103"
         },
         {
           "kind": "call",
@@ -343,7 +343,7 @@
       "security": "none",
       "handler": "BookHandler.ListBooks",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:133",
+      "source": "internal/adapters/rest/books.go:136",
       "status": 200,
       "params": [
         {
@@ -444,7 +444,7 @@
           "errors": [
             "invalid_input"
           ],
-          "source": "internal/adapters/rest/books.go:133"
+          "source": "internal/adapters/rest/books.go:136"
         },
         {
           "kind": "use_case",
@@ -452,7 +452,7 @@
           "target": "Catalog.Books",
           "layer": "application",
           "impl": "*app.CatalogService.Books",
-          "source": "internal/adapters/rest/books.go:136"
+          "source": "internal/adapters/rest/books.go:139"
         },
         {
           "kind": "call",
@@ -480,6 +480,132 @@
       "simulable": true
     },
     {
+      "id": "books.export",
+      "method": "GET",
+      "path": "/api/v1/books/export",
+      "summary": "Returns the catalog as a CSV file.",
+      "description": "The file, books.csv, holds at most 10,000 books in the order of the catalog. It is UTF-8 with a byte order mark, so that spreadsheets read its accents.",
+      "tag": "Books",
+      "security": "apikey",
+      "handler": "BookHandler.ExportBooks",
+      "package": "internal/adapters/rest",
+      "source": "internal/adapters/rest/books.go:167",
+      "status": 200,
+      "params": [
+        {
+          "name": "author",
+          "in": "query",
+          "field": "Author",
+          "schema": {
+            "type": "string",
+            "max_length": 120,
+            "go_type": "string"
+          },
+          "description": "Author keeps only the books of this author."
+        }
+      ],
+      "file_types": [
+        "text/csv"
+      ],
+      "use_cases": [
+        "Catalog.Books"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: returns the catalog as a CSV file."
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "database_unavailable",
+            "overloaded",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "BookHandler.ExportBooks",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input"
+          ],
+          "source": "internal/adapters/rest/books.go:167"
+        },
+        {
+          "kind": "use_case",
+          "text": "Returns a page of books and the total that match the filter.",
+          "target": "Catalog.Books",
+          "layer": "application",
+          "condition": "while rows \u003c maxExportRows",
+          "impl": "*app.CatalogService.Books",
+          "source": "internal/adapters/rest/books.go:173"
+        },
+        {
+          "kind": "call",
+          "text": "Returns a page of books and the total that match the filter.",
+          "target": "BookRepository.List",
+          "layer": "outbound",
+          "condition": "while rows \u003c maxExportRows",
+          "impl": "*store.BookStore.List",
+          "tables": [
+            {
+              "table": "books",
+              "operations": [
+                "SELECT"
+              ]
+            }
+          ],
+          "depth": 1,
+          "source": "internal/app/catalog.go:51"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK with a file",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": true
+    },
+    {
       "id": "books.sell",
       "method": "POST",
       "path": "/api/v1/books/{id}/sales",
@@ -489,7 +615,7 @@
       "security": "apikey",
       "handler": "BookHandler.SellBook",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:166",
+      "source": "internal/adapters/rest/books.go:221",
       "status": 200,
       "params": [
         {
@@ -612,7 +738,7 @@
             "invalid_input",
             "invalid_json"
           ],
-          "source": "internal/adapters/rest/books.go:166"
+          "source": "internal/adapters/rest/books.go:221"
         },
         {
           "kind": "use_case",
@@ -620,7 +746,7 @@
           "target": "Catalog.SellBook",
           "layer": "application",
           "impl": "*app.CatalogService.SellBook",
-          "source": "internal/adapters/rest/books.go:167"
+          "source": "internal/adapters/rest/books.go:222"
         },
         {
           "kind": "tx_begin",
@@ -731,7 +857,7 @@
       "security": "none",
       "handler": "BookHandler.WatchStock",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:196",
+      "source": "internal/adapters/rest/books.go:251",
       "status": 200,
       "params": [
         {
@@ -807,7 +933,7 @@
           "errors": [
             "invalid_input"
           ],
-          "source": "internal/adapters/rest/books.go:196"
+          "source": "internal/adapters/rest/books.go:251"
         },
         {
           "kind": "use_case",
@@ -815,7 +941,7 @@
           "target": "Catalog.WatchStock",
           "layer": "application",
           "impl": "*app.CatalogService.WatchStock",
-          "source": "internal/adapters/rest/books.go:197"
+          "source": "internal/adapters/rest/books.go:252"
         },
         {
           "kind": "call",
@@ -844,7 +970,7 @@
       "security": "apikey",
       "handler": "BookHandler.Till",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:224",
+      "source": "internal/adapters/rest/books.go:279",
       "status": 101,
       "params": [
         {
@@ -973,7 +1099,7 @@
             "invalid_api_key",
             "invalid_input"
           ],
-          "source": "internal/adapters/rest/books.go:224"
+          "source": "internal/adapters/rest/books.go:279"
         },
         {
           "kind": "use_case",
@@ -981,7 +1107,7 @@
           "target": "Catalog.WatchStock",
           "layer": "application",
           "impl": "*app.CatalogService.WatchStock",
-          "source": "internal/adapters/rest/books.go:226"
+          "source": "internal/adapters/rest/books.go:281"
         },
         {
           "kind": "call",
@@ -999,7 +1125,7 @@
           "layer": "application",
           "condition": "for each message",
           "impl": "*app.CatalogService.SellBook",
-          "source": "internal/adapters/rest/books.go:228"
+          "source": "internal/adapters/rest/books.go:283"
         },
         {
           "kind": "tx_begin",
@@ -1116,7 +1242,7 @@
       "security": "apikey",
       "handler": "BookHandler.DeleteBook",
       "package": "internal/adapters/rest",
-      "source": "internal/adapters/rest/books.go:237",
+      "source": "internal/adapters/rest/books.go:292",
       "status": 204,
       "params": [
         {
@@ -1214,7 +1340,7 @@
             "invalid_api_key",
             "invalid_input"
           ],
-          "source": "internal/adapters/rest/books.go:237"
+          "source": "internal/adapters/rest/books.go:292"
         },
         {
           "kind": "use_case",
@@ -1222,7 +1348,7 @@
           "target": "Catalog.RemoveBook",
           "layer": "application",
           "impl": "*app.CatalogService.RemoveBook",
-          "source": "internal/adapters/rest/books.go:238"
+          "source": "internal/adapters/rest/books.go:293"
         },
         {
           "kind": "tx_begin",
@@ -2636,5 +2762,5 @@
   "simulation": {
     "safe": true
   },
-  "source_digest": "sha256:c910adc865d1b950517aea052051fb83d15e01d9b8acdd9afda9dabdc1ea88da"
+  "source_digest": "sha256:f603b4fb068cd1724634a34eaa428df543b2c00c126829223b16606b45360c83"
 }

@@ -71,6 +71,10 @@ type Operation struct {
 	// Message is the schema of the messages that the client sends; nil unless
 	// the stream is a WebSocket.
 	Message *Schema
+	// FileTypes are the media types of the file that the operation answers
+	// with instead of a JSON body (//dovela:file), in the order declared.
+	// Output is then nil. Only HTTP carries files: Invoke refuses the call.
+	FileTypes []string
 }
 
 // Parameter is a path, query or header parameter of an operation.
@@ -277,6 +281,7 @@ func (s *Server) buildOperations() {
 			Method: ep.Method, Path: ep.Path, Security: ep.Security, Scopes: append([]string(nil), ep.Scopes...),
 			Body: ref(ep.Body), Output: ref(ep.Output), Status: ep.Status, Errors: append([]string(nil), ep.Errors...),
 			Deprecated: ep.Deprecated, Stream: ep.Stream, Message: ref(ep.Message),
+			FileTypes: append([]string(nil), ep.FileTypes...),
 		}
 		switch ep.Method {
 		case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
@@ -361,9 +366,11 @@ func invocationOf(ctx context.Context) *invocation {
 // Invoke runs an operation as if it had arrived over HTTP, through the
 // complete middleware chain, and returns its response. It does not use the
 // network. The error is non-nil only for a call that cannot be made: an
-// unknown operation, a path parameter that is missing or is "." or "..", or
-// path values that would give a path the router cleans before routing (an
-// empty, "." or ".." segment, or a trailing slash, as in "a/" or "a//b"):
+// unknown operation, a stream of events (ErrStreamOperation), an operation
+// that answers with a file (ErrFileOperation), a path parameter that is
+// missing or is "." or "..", or path values that would give a path the
+// router cleans before routing (an empty, "." or ".." segment, or a trailing
+// slash, as in "a/" or "a//b"):
 // no URL can carry those to the operation. Anything the operation answers,
 // failures included, is a Result.
 //
@@ -375,6 +382,9 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	}
 	if op.Stream {
 		return nil, fmt.Errorf("%w: %s", ErrStreamOperation, op.ID)
+	}
+	if len(op.FileTypes) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrFileOperation, op.ID)
 	}
 	var values map[string]string
 	for _, p := range op.Params {

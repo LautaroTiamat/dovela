@@ -265,6 +265,9 @@ func (c *Consumer) Serve(ctx context.Context, srv *dovela.Server) error {
 		if op.Stream {
 			return fmt.Errorf("messaging: topic %s routes to %s, which sends a stream of events", t, r.Operation)
 		}
+		if len(op.FileTypes) > 0 {
+			return fmt.Errorf("messaging: topic %s routes to %s, which answers with a file", t, r.Operation)
+		}
 	}
 	c.mu.Lock()
 	if c.closed || c.done != nil {

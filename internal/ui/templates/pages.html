@@ -128,6 +128,7 @@
       {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
       <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
+      {{if .FileTypes}}<li class="chip">{{$.Icon "download"}}<span>{{$.T "ep.file"}} ·{{range .FileTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
       {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
@@ -186,14 +187,16 @@
             {{end}}
           </ul>
           {{end}}
-          {{if .Headers}}
+          {{$file := fileReply $.Endpoint .}}
+          {{if or .Headers $file}}
           <p class="muted small resp-label">{{$.T "ep.resHeaders"}}</p>
           <ul class="codes" role="list">
+            {{if $file}}<li><code>Content-Disposition</code><span>{{$.T "ep.file.disposition"}}</span></li>{{end}}
             {{range .Headers}}<li><code>{{.Name}}</code>{{if .Description}}<span>{{.Description}}</span>{{end}}</li>{{end}}
           </ul>
           {{end}}
           {{if and $.Endpoint.Stream (eq .Status $.Endpoint.Status)}}<p class="muted small">{{if $.Endpoint.Message}}{{$.T "ep.socket.text"}}{{else}}{{$.T "ep.stream.text"}}{{end}}</p>{{end}}
-          {{if and .Body (not .Problem)}}<div class="schema">{{$.TypeRef .Body}}</div>{{else if not .Codes}}<p class="muted small">{{$.T "ep.noBody"}}</p>{{end}}
+          {{if $file}}<p class="muted small">{{$.T "ep.file.text"}}{{range $.Endpoint.FileTypes}} <code>{{.}}</code>{{end}}</p>{{else if and .Body (not .Problem)}}<div class="schema">{{$.TypeRef .Body}}</div>{{else if not .Codes}}<p class="muted small">{{$.T "ep.noBody"}}</p>{{end}}
           {{if .Problem}}<p class="muted small">{{$.T "ep.problem"}} <code>application/problem+json</code>.</p>{{end}}
         </div>
       </details>

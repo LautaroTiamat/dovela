@@ -429,7 +429,8 @@ func WriteEmpty(w http.ResponseWriter, status int) error {
 //
 // Each header the handler sets replaces the one Dovela set before it (such as
 // Cache-Control), except Vary, whose values are added so that the ones Dovela
-// needs (Origin, for CORS) stay. Status 204, 205 and 304 never carry a body,
+// needs (Origin, for CORS) stay, and Content-Type and Content-Length, which
+// always describe the JSON body. Status 204, 205 and 304 never carry a body,
 // nor does a redirect (3xx) whose body is the zero value; a 1xx status is not
 // a final response and is an error.
 func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http.Header, body any) error {
@@ -463,6 +464,9 @@ func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http
 	if empty {
 		return WriteEmpty(w, status)
 	}
+	// The body sets its own length: a different one from the handler would
+	// make the write fail, or the client wait for bytes that never come.
+	delete(h, "Content-Length")
 	return encoded.Write(w, status, jsonType)
 }
 

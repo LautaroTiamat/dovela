@@ -2367,7 +2367,7 @@
           [t("duration"), ms(data.duration_ns)],
           [t("trace"), tn("spans", spans.length) + " · " + tn("statements", queries.length)]
         ]));
-        var text = data.body_json || (data.body !== undefined ? JSON.stringify(data.body) : (data.body_text || ""));
+        var text = bodyOf(data);
         var p = panels(text + (data.truncated ? "\n" + t("truncated") : ""), data.headers);
         p.className = "xf-panels";
         body.appendChild(p);
@@ -2463,6 +2463,18 @@
       return payload.body === undefined ? json : json.slice(0, -1) + ',"body":' + payload.body + "}";
     }
 
+    // bodyOf is what the console shows of the body of a response. A file is
+    // described, never shown: its bytes could run on the origin of the docs.
+    function bodyOf(data) {
+      var f = data.file;
+      if (f) {
+        return [t("fileType", f.content_type), f.name ? t("fileName", f.name) : null,
+          t("fileSize", String(f.size)), t("fileDisposition", f.disposition)]
+          .filter(Boolean).join("\n") + "\n\n" + t("fileHidden");
+      }
+      return data.body_json || (data.body !== undefined ? JSON.stringify(data.body) : (data.body_text || ""));
+    }
+
     function result(data, sent, mode) {
       var box = el("div", "res");
       var extra = el("span", "res-meta");
@@ -2482,7 +2494,7 @@
       // statement.
       var spans = data.spans || [], qs = data.queries || [];
       var flowPanel = flow(data, sent, mode);
-      var text = data.body_json || (data.body !== undefined ? JSON.stringify(data.body) : (data.body_text || ""));
+      var text = bodyOf(data);
       var resPanel = panels(text + (data.truncated ? "\n" + t("truncated") : ""), data.headers);
       var trPanel = el("div", "res-pad");
       trPanel.appendChild(spans.length ? waterfall(spans, data.duration_ns) : el("p", "muted small", t("noSpans")));
@@ -2536,7 +2548,7 @@
       var c = collect();
       if (c.error) return showError(c.error);
       var q = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
-      var parts = ["curl"].concat(ep.stream ? "-N" : [], "-X", ep.method, q(location.origin + buildURL(c.req)));
+      var parts = ["curl"].concat(ep.stream ? "-N" : [], ep.file ? "-OJ" : [], "-X", ep.method, q(location.origin + buildURL(c.req)));
       Object.keys(c.req.headers).forEach(function (k) { parts.push("-H", q(k + ": " + c.req.headers[k])); });
       // Cookies, like credentials, come from $COOKIE_<NAME>; the server quotes
       // their names (curlCookies).

@@ -319,6 +319,7 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 	console := map[string]any{
 		"id": ep.ID, "method": ep.Method, "path": ep.Path, "security": ep.Security, "scopes": ep.Scopes,
 		"params": ep.Params, "hasBody": ep.Body != nil || ep.Message != nil, "simulable": ep.Simulable && p.Simulable, "stream": ep.Stream,
+		"file":   len(ep.FileTypes) > 0,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
 		"cookies": curlCookies(ep),
 		"flow":    d.consoleFlow(ep, p.Lang),
@@ -621,6 +622,8 @@ func (d *docs) funcs() template.FuncMap {
 			}
 			return out
 		},
+		// fileReply: the reply carries the file that the endpoint answers with.
+		"fileReply": func(ep *model.Endpoint, r model.Reply) bool { return ep.FileReply(&r) },
 		"params": func(ep *model.Endpoint, in string) []model.Param {
 			var out []model.Param
 			for _, p := range ep.Params {

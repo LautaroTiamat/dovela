@@ -17,20 +17,27 @@ All notable changes are listed here, newest first. Dovela follows [semantic vers
 - **`//dovela:noidempotency`.** A `POST` or `PATCH` endpoint with this directive ignores `Idempotency-Key`, so every request runs ([idempotency](docs/IDEMPOTENCY.md#endpoints-without-idempotency-keys)).
 - **DOV116** (warning) reports an input field that reads the whole `Cookie` header. Use the `cookie` tag instead ([rules](docs/RULES.md)).
 - **A warning for a proxy that is not trusted.** When a peer with a private address sends `X-Forwarded-For` and is not in `HTTP_TRUSTED_PROXIES`, the server logs a warning, at most once an hour ([configuration](docs/CONFIGURATION.md#behind-a-reverse-proxy)).
+- **File responses.** A handler can return `dovela.File`, a file built in memory (name, media type and bytes), or `dovela.Response[dovela.File]` to choose the status and the headers. `//dovela:file text/csv application/pdf` declares the media types that it sends. Dovela sends the bytes with their `Content-Type`, `Content-Length` and a `Content-Disposition` made from a cleaned name. A file is an attachment unless the handler asks to show a PDF, text, CSV or raster image. Files of every other type, such as HTML or SVG, always get a sandboxed `Content-Security-Policy` and `X-Frame-Options: DENY`, which the handler cannot change. Any format works, because the application builds the bytes. While a file is written, its size is taken from the memory guard's budget for bodies, and a full budget answers `503 overloaded`. OpenAPI and the docs describe the response by media type ([conventions](docs/CONVENTIONS.md#files)). The bookstore example exports its catalog as CSV.
+- **`HTTP_MAX_FILE_BYTES`** (`HTTPSettings.MaxFileBytes`, 16 MiB) is the largest file that a handler can answer with ([configuration](docs/CONFIGURATION.md)).
+- **`Operation.FileTypes`** lists the media types of an operation that answers with a file. `Server.Invoke` refuses such an operation with `ErrFileOperation`, before anything runs. `grpcdovela` leaves file operations out of its contract, and `messaging` refuses a route to one at startup ([transports](docs/TRANSPORTS.md#the-core-operations-invoke-and-transport)).
+- **DOV113** reports a file response that is declared wrongly: no `//dovela:file`, an invalid type, a status without a body, or `Content-Type` among its declared headers. A `dovela.File` inside a JSON output is a warning. **DOV114** (warning) reports an output that is or contains a reader, writer or closer, such as `io.Reader` or `*os.File`, which JSON writes as `{}`. **DOV115** (warning) reports `//dovela:header Content-Type` or `Content-Length` on an endpoint that answers JSON, whose values Dovela replaces ([rules](docs/RULES.md#endpoints)).
 - A guide to session renewal with a cookie ([authentication](docs/AUTHENTICATION.md#session-renewal-with-a-cookie)), and documentation of CORS, CSRF and reverse proxies ([security](docs/SECURITY.md)).
 
 ### Changed
 
-- `messaging`: an operation that answers `501` sends the message to the dead letters at once. Upgrade `messaging` together with the root module. With `messaging` v1.0.x, a `501` is retried like any `5xx` until the attempts run out.
+- `messaging`: an operation that answers `501` sends the message to the dead letters at once.
+- **Upgrade every module together with the root module.** With `messaging` v1.0.x, a `501` is retried like any `5xx` until the attempts run out, and a route to an operation that answers with a file is accepted, so its messages go to the dead letters. With `grpcdovela` v1.0.x, an operation that answers with a file is listed in the contract, and every call to it fails with `InvalidArgument`. In both cases, the operation never runs.
 - The Spanish title of `501` problems is "No implementado", and OpenAPI describes a `501` response without a description of its own as "Not implemented.".
 - **More accurate error documentation.** The analyzer now follows functions stored in package-level variables and struct fields, generic code through its instances, embedded generic use cases, error helpers that receive the code as a parameter (a package-level variable set by such a helper declares its error), and generic interfaces instantiated with concrete types. A comparison with `errors.Is`, `errors.As`, `==` or a `switch` no longer counts as returning the error. OpenAPI responses and `x-dovela-errors` may list more, or fewer, codes after regenerating.
 - **Errors created inside a function are documented** with their status, in OpenAPI responses, the docs and the diagrams, when their code and kind are constants. The errors page of the docs UI shows where each one is created. The DOV400 warning about them has a new text. DOV401 also warns when one code is created with two kinds.
 - **`database_unavailable` and `transaction_conflict`** (with `database.outages` and `database.conflicts`) are documented on every endpoint that runs statements, including SQL text built at run time ([databases](docs/DATABASES.md#outages-in-the-docs)).
 - **DOV701 follows SQL helpers** of the layers that return the SQL text. An argument that a helper adds to the text must be safe at the call, as it would be inline. DOV702 and DOV703 treat names ending in `cookie` or `set cookie` as secrets.
 - **Simulation traces hide more columns.** Values of columns whose names contain `cookie` or `session` are shown as `••••••`, like those of `password` or `token`.
-- **`rt.Generation` is 2.** The generated code calls the new `rt.Cookie`, so code generated by v1.1.0 needs a v1.1.0 runtime. Code generated by v1.0.x still runs.
+- **`rt.Generation` is 2.** The generated code calls the new `rt.Cookie` and `dovela.ServeFile`, so code generated by v1.1.0 needs a v1.1.0 runtime. Code generated by v1.0.x still runs.
 - CORS responses no longer list headers that browsers never let a page send (`Cookie`, `Origin`, `Sec-*`, `Proxy-*` and the rest of the Fetch standard's list) in `Access-Control-Allow-Headers`, nor `Set-Cookie` in `Access-Control-Expose-Headers`. Browsers ignored these names, so no client is affected.
 - DOV703 also reports logged cookie inputs, whatever their names.
+- A `304 Not Modified` no longer carries `Content-Disposition`.
+- `dovela.Memory().Bodies` also counts the files being written, and `Refused` the files refused for memory.
 - On endpoints with cookie inputs, the idempotency key includes the values of those cookies. Keys of other endpoints are unchanged.
 - A WebSocket whose handshake input reads a cookie ignores `*` in `HTTP_CORS_ORIGINS`. Only the same host and the origins listed by name can open it ([real time](docs/REALTIME.md)).
 - **DOV002 is clearer.** A compiler error is no longer printed twice, a failed import gives its cause, and generic aliases get a hint. DOV200 and DOV300 explain that use cases, handlers and constructors cannot be generic.
@@ -38,6 +45,8 @@ All notable changes are listed here, newest first. Dovela follows [semantic vers
 ### Fixed
 
 - **`//dovela:trustedsql` and `//dovela:logsafe` on the line above an `if`, `switch` or `for`** now cover the calls in its header, as in `if _, err := q.ExecContext(ctx, sql); err != nil`.
+- **`dovela.Response`: a `Content-Length` that the handler sets on a JSON response is ignored.** A wrong value used to break the response.
+- The documentation said that every header that a handler sets replaces Dovela's own. `Content-Type` and `Content-Length` of a JSON response are always Dovela's.
 - **Flow and sequence diagrams no longer write "if if"** for a check inside a conditional branch, also for manifests generated by v1.0.x.
 
 ## v1.0.1

@@ -63,7 +63,7 @@ const (
 - `rt.Generation` aumenta cuando el generador empieza a usar API del runtime que una versión anterior no tiene.
 - `rt.MinGeneration` aumenta solo por una [corrección de seguridad](#correcciones-de-seguridad) dentro de una versión mayor. Ninguno de los dos valores disminuye nunca.
 
-En v1.0.0, ambos valores son 1. En v1.1.0, `rt.Generation` es 2 y `rt.MinGeneration` es 1, porque el código generado llama a `rt.Cookie` para las [entradas de cookies](CONVENTIONS.md#entrada).
+En v1.0.0, ambos valores son 1. En v1.1.0, `rt.Generation` es 2 y `rt.MinGeneration` es 1, porque el código generado llama a `rt.Cookie` para las [entradas de cookies](CONVENTIONS.md#entrada) y a `dovela.ServeFile` para las [respuestas de archivo](CONVENTIONS.md#archivos).
 
 ## Obsolescencia, no eliminación
 

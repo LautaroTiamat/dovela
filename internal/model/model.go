@@ -135,7 +135,10 @@ type Endpoint struct {
 	Stream bool `json:"stream,omitempty"`
 	// Message is what the client sends; only a WebSocket has it, and its
 	// Stream is true.
-	Message    *TypeRef `json:"message,omitempty"`
+	Message *TypeRef `json:"message,omitempty"`
+	// FileTypes are the media types of the file that the endpoint answers
+	// with (//dovela:file), in the order declared. Output is then nil.
+	FileTypes  []string `json:"file_types,omitempty"`
 	UseCases   []string `json:"use_cases,omitempty"`
 	Errors     []string `json:"errors,omitempty"`
 	Responses  []Reply  `json:"responses"`
@@ -454,4 +457,11 @@ func (m *Manifest) Table(name string) (*Table, bool) {
 		}
 	}
 	return nil, false
+}
+
+// FileReply reports whether r, one of the replies of e, carries the file that
+// e answers with: a success with a body, for an endpoint with FileTypes.
+func (e *Endpoint) FileReply(r *Reply) bool {
+	return len(e.FileTypes) > 0 && !r.Problem && r.Status >= 200 && r.Status < 300 &&
+		r.Status != 204 && r.Status != 205
 }

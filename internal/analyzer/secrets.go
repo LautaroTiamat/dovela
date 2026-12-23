@@ -22,7 +22,7 @@ import (
 func (a *analysis) checkResponseSecrets() {
 	reported := map[token.Pos]bool{}
 	for _, r := range a.routes {
-		if r.Output == nil {
+		if r.Output == nil || r.File { // the fields of dovela.File are not data of the application
 			continue
 		}
 		body := r.Output

@@ -240,6 +240,7 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			desc = statusText(r.Status)
 		}
 		ro.set("description", desc)
+		file := ep.FileReply(&r)
 		switch {
 		case r.Problem:
 			ro.set("content", newObj().set("application/problem+json", newObj().
@@ -247,6 +248,13 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			if len(r.Codes) > 0 {
 				ro.set("x-dovela-codes", r.Codes)
 			}
+		case file:
+			// The bytes of a file, in one of the declared types.
+			content := newObj()
+			for _, t := range ep.FileTypes {
+				content.set(t, newObj().set("schema", newObj().set("type", "string").set("format", "binary")))
+			}
+			ro.set("content", content)
 		case ep.Message != nil && r.Status == ep.Status:
 			// OpenAPI does not describe WebSockets.
 			ro.set("x-dovela-message-data", typeRef(ep.Message))
@@ -265,8 +273,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		case r.Body != nil:
 			ro.set("content", newObj().set("application/json", newObj().set("schema", typeRef(r.Body))))
 		}
-		if len(r.Headers) > 0 {
+		if len(r.Headers) > 0 || file {
 			hs := newObj()
+			if file {
+				hs.set("Content-Disposition", newObj().set("description", fileDisposition).set("schema", newObj().set("type", "string")))
+			}
 			for _, h := range r.Headers {
 				ho := newObj()
 				if h.Description != "" {
@@ -495,3 +506,6 @@ func Tags(m *model.Manifest) []string {
 	}
 	return out
 }
+
+// fileDisposition documents the Content-Disposition of a file response.
+const fileDisposition = "attachment, or inline for types that browsers show safely, with the file name."

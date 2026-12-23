@@ -28,6 +28,7 @@ var knownDirectives = map[string]string{
 	"deprecated":    "handler method: //dovela:deprecated",
 	"nosimulate":    "handler method: //dovela:nosimulate",
 	"noidempotency": "handler method: //dovela:noidempotency [reason] (the Idempotency-Key header is ignored: every request runs)",
+	"file":          "handler method: //dovela:file text/csv application/pdf (the media types of the file the handler answers with)",
 	"ignore":        "handler method: //dovela:ignore (not an endpoint)",
 	"primary":       "constructor: //dovela:primary (wins when several constructors fit)",
 	"step":          "statement: //dovela:step Description shown in the flow",

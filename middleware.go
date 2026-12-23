@@ -592,6 +592,11 @@ func corsExposeHeaders(m *model.Manifest) string {
 	var declared []string
 	if m != nil {
 		for _, ep := range m.Endpoints {
+			if len(ep.FileTypes) > 0 && !seen["Content-Disposition"] {
+				// A front end on another origin reads the name of a file.
+				seen["Content-Disposition"] = true
+				declared = append(declared, "Content-Disposition")
+			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
 					if c := http.CanonicalHeaderKey(h.Name); !seen[c] {

@@ -505,6 +505,120 @@
         ]
       }
     },
+    "/api/v1/books/export": {
+      "get": {
+        "operationId": "books.export",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Returns the catalog as a CSV file.",
+        "description": "The file, books.csv, holds at most 10,000 books in the order of the catalog. It is UTF-8 with a byte order mark, so that spreadsheets read its accents.",
+        "parameters": [
+          {
+            "name": "author",
+            "in": "query",
+            "description": "Author keeps only the books of this author.",
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success: returns the catalog as a CSV file.",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment, or inline for types that browsers show safely, with the file name.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request input is not valid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_input"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "overloaded",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ]
+      }
+    },
     "/api/v1/books/{id}/sales": {
       "post": {
         "operationId": "books.sell",

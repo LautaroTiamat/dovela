@@ -250,8 +250,10 @@ func (h *H) M(ctx context.Context) (Out, error)
 func (h *H) M(ctx context.Context, in In) error
 func (h *H) M(ctx context.Context, in In) (Out, error)
 func (h *H) M(ctx context.Context, in In) (dovela.Response[Out], error)
-func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)      // an event stream, see REALTIME.md
-func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error) // a WebSocket, see REALTIME.md
+func (h *H) M(ctx context.Context, in In) (dovela.File, error)                  // a file, see Files
+func (h *H) M(ctx context.Context, in In) (dovela.Response[dovela.File], error) // a file with its status and headers
+func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)             // an event stream, see REALTIME.md
+func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error)        // a WebSocket, see REALTIME.md
 ```
 
 The input is a named struct type, passed by value. The handler type, the input type and the message type of a WebSocket must be exported. This allows the generated package to refer to them.
@@ -259,7 +261,7 @@ The input is a named struct type, passed by value. The handler type, the input t
 - The **method** is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`. Letter case does not matter.
 - The **path** uses `net/http` patterns. These include `{id}`, `{path...}` (only as the last segment) and `{$}` (only at the end). A wildcard must be a whole segment, and its name must be a Go identifier. Spaces, `?` and `#` are not allowed.
 - The **first sentence** of the doc comment becomes the summary, without the method name at the start. For example, `GetBook returns one book.` gives `Returns one book.` The rest of the comment becomes the description. Blank lines separate paragraphs.
-- The **default status** is 204 when the handler has no output, 201 for `POST` methods named `Create…`, and 200 in all other cases. An event stream always responds with 200, and a WebSocket with 101. You can change the default with `//dovela:status 202`. With 204 or 205, the output is not sent. To set the status or the headers for each request, return a `dovela.Response[Out]`. For example, you can use it to send a `Location` header. A zero `Status` keeps the default. Each header that the handler sets replaces the header that the framework would send, such as `Cache-Control`. The exception is `Vary`. Its values are added to the framework's own values, so the values that it needs are kept. Statuses 204, 205 and 304 are sent without a body. A 3xx whose `Body` is the zero value is also sent without a body. Document what such a handler sets with two directives. `//dovela:response` declares another status, such as `304`. `//dovela:header` declares a response header, such as `ETag`. Both appear in the documentation and in OpenAPI. The declared headers are also exposed to browsers that make cross-origin requests.
+- The **default status** is 204 when the handler has no output, 201 for `POST` methods named `Create…`, and 200 in all other cases. An event stream always responds with 200, and a WebSocket with 101. You can change the default with `//dovela:status 202`. With 204 or 205, the output is not sent. To set the status or the headers for each request, return a `dovela.Response[Out]`. For example, you can use it to send a `Location` header. A zero `Status` keeps the default. Each header that the handler sets replaces the header that the framework would send, such as `Cache-Control`. There are two exceptions. The values of `Vary` are added to the framework's own values, so the values that it needs are kept. `Content-Type` and `Content-Length` always describe the JSON body, so the values that the handler sets are replaced (DOV115). To send another media type, return a [file](#files). Statuses 204, 205 and 304 are sent without a body. A 3xx whose `Body` is the zero value is also sent without a body. Document what such a handler sets with two directives. `//dovela:response` declares another status, such as `304`. `//dovela:header` declares a response header, such as `ETag`. Both appear in the documentation and in OpenAPI. The declared headers are also exposed to browsers that make cross-origin requests.
 - **IDs and tags.** The endpoint ID has the form `<resource>.<action>`. The resource comes from the type name without `Handler`, in plural snake case. The action comes from the method name without the resource. For example, `BookHandler.CreateBook` becomes `books.create`, and `BookHandler.ListBooks` becomes `books.list`. The ID is stable and appears in OpenAPI, traces and logs. To change it, use `//dovela:id books.add`. The tag is the group of the endpoint in the documentation. By default, it is the plural resource (`Books`). To change it, use `//dovela:tag Name`.
 - An exported method of a handler type whose first parameter is a `context.Context` must have a route. Otherwise, the error DOV102 is reported. If the method is not an endpoint, mark it with `//dovela:ignore`.
 
@@ -275,6 +277,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:status 202` | Sets the default success status (2xx). |
 | `//dovela:response 304 Description` | Declares another status that the handler returns. It is a 2xx or 3xx status, different from the default one. Statuses 2xx other than 204 and 205 carry the output. Statuses 204, 205 and 304 never have a body. Other 3xx statuses have a body only when the handler sets one. Repeat the directive for each status. Requires a handler that returns `dovela.Response[T]`. |
 | `//dovela:header ETag Description` | Declares a header of the success responses. Repeat the directive for each header. Requires a handler that returns `dovela.Response[T]`. |
+| `//dovela:file text/csv application/pdf` | Declares the media types of the file that the handler answers with. Required for `dovela.File`. See [Files](#files). |
 | `//dovela:id resource.action` | Overrides the endpoint ID. The ID has at least two words separated by dots. Each word starts with a lower-case letter and contains only lower-case letters, digits and `_`. |
 | `//dovela:tag Name` | Overrides the group in the documentation. The name starts with a letter, followed by up to 40 letters, digits, spaces, `_` or `-`. |
 | `//dovela:deprecated` | Marks the endpoint as deprecated in the documentation and in OpenAPI. |
@@ -339,7 +342,105 @@ The JSON body must be sent with the media type `application/json` or another `+j
 
 ### Output
 
-The output can be any type that can be encoded as JSON (DOV111). The following types are not allowed: channels, functions, complex numbers, `uintptr`, unsafe pointers, and maps whose keys are not strings, integers or types that marshal to text. Field comments and `example` tags become the response schema in the documentation and in OpenAPI.
+The output can be any type that can be encoded as JSON (DOV111). The following types are not allowed: channels, functions, complex numbers, `uintptr`, unsafe pointers, and maps whose keys are not strings, integers or types that marshal to text. Field comments and `example` tags become the response schema in the documentation and in OpenAPI. To answer with a file instead of JSON, see [Files](#files). An output that is a reader, such as `io.Reader` or `*os.File`, is reported by DOV114, because JSON writes it as `{}`.
+
+### Files
+
+A handler can answer with a file instead of JSON, such as a CSV export, a PDF or a spreadsheet. It returns a `dovela.File`, which holds the name, the media type and the bytes of the file. The handler builds the file in memory. The directive `//dovela:file` lists the media types that the handler sends (DOV113).
+
+```go
+// ExportBooks returns the catalog as a CSV file.
+//
+//dovela:route GET /api/v1/books/export
+//dovela:file text/csv
+func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dovela.File, error) {
+	books, err := h.catalog.Books(ctx, in.Author)
+	if err != nil {
+		return dovela.File{}, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("\ufeff") // a byte order mark, so that spreadsheets read the accents
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"id", "title", "author"})
+	for _, b := range books {
+		_ = w.Write([]string{strconv.FormatInt(b.ID, 10), b.Title, b.Author})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return dovela.File{}, err
+	}
+	return dovela.File{Name: "books.csv", ContentType: "text/csv; charset=utf-8", Data: buf.Bytes()}, nil
+}
+```
+
+A CSV file that holds text from users should not let a spreadsheet read that text as a formula. The bookstore example puts a quote before every value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return.
+
+To choose the status or to add headers, return a `dovela.Response[dovela.File]`. The next handler sends a large invoice from object storage with a `303` redirect. The `ETag` lets the client ask again with `If-None-Match` and get `304 Not Modified` (see [Conditional requests](#conditional-requests-etag)). `Cache-Control: private, no-cache` lets the browser keep the file, but makes it ask again before it uses the file.
+
+```go
+// GetInvoicePDF returns the PDF of an invoice.
+//
+//dovela:route GET /api/v1/invoices/{id}/pdf
+//dovela:file application/pdf
+//dovela:response 303 The invoice is in object storage: follow Location.
+//dovela:header ETag Version of the invoice.
+//dovela:header Location Where to download a large invoice.
+func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) (dovela.Response[dovela.File], error) {
+	inv, err := h.invoices.Invoice(ctx, in.ID)
+	if err != nil {
+		return dovela.Response[dovela.File]{}, err
+	}
+	if inv.Large {
+		url, err := h.storage.SignedURL(ctx, inv.FileKey, 5*time.Minute)
+		if err != nil {
+			return dovela.Response[dovela.File]{}, err
+		}
+		return dovela.Response[dovela.File]{Status: http.StatusSeeOther, Header: http.Header{"Location": {url}}}, nil
+	}
+	return dovela.Response[dovela.File]{
+		Header: http.Header{"Etag": {etag.Version(inv.Version)}, "Cache-Control": {"private, no-cache"}},
+		Body:   dovela.File{Name: "invoice-" + strconv.FormatInt(inv.ID, 10) + ".pdf", ContentType: "application/pdf", Data: inv.PDF},
+	}, nil
+}
+```
+
+- **Headers.** `Content-Type` is `File.ContentType`. Its media type must be one that `//dovela:file` declares, and parameters such as a charset may follow it. `Content-Length` is the size of `Data`. `Content-Disposition` is built from `File.Name`. As for every response, `X-Content-Type-Options: nosniff` stops the browser from guessing another type, and `Cache-Control: no-store` is sent unless the handler sets another value. Dovela writes `Content-Type`, `Content-Length` and `Content-Disposition` itself. A handler that sets one of them through `dovela.Response`, or that returns a type it did not declare, gets `500 internal_error`, and the log says why.
+- **Name.** Dovela keeps only the part of the name after the last `/` or `\`. Control and format characters, and the characters `<>:"|?*`, become `_`. They are never dropped, so `report.pdf\x00.html` does not become `report.pdf.html`. Spaces and dots at the ends are removed, and a name longer than 255 bytes is cut, keeping its extension. A name with characters outside ASCII is sent twice: as an ASCII name with `_` in their place, and as `filename*` in UTF-8 (RFC 8187). An empty name sends no name, and the browser chooses one. Dovela does not check that the extension of the name matches the media type.
+- **Shown or saved.** A file is an attachment, which the browser saves. With `Inline: true`, the browser shows it instead, but only for PDF, plain text, CSV, and PNG, JPEG, GIF, WebP and AVIF images. Do not set `Inline` for a PDF that a user uploaded: the browser would show it under the address of the API.
+- **Active types.** Every other type, such as HTML, SVG, XML or JavaScript, is always an attachment, even with `Inline`. It also gets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` and `X-Frame-Options: DENY`. A browser that shows such a file anyway runs no script in it. A handler that sets either header on such a file gets `500 internal_error`. The handler of a PDF, text, CSV or image may set both headers, for example `frame-ancestors 'self'` with `X-Frame-Options: SAMEORIGIN` to show a PDF in a frame of its own front end. An inline PDF without its own policy gets `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, because some browsers show a PDF as an object of the page.
+- **Size and time.** `HTTP_MAX_FILE_BYTES` (16 MiB by default) is the largest file that a handler can answer with. A larger file is not sent: the client gets `500 internal_error`, and the log names the file and its size. The handler builds the file within `HTTP_REQUEST_TIMEOUT`. When the memory guard bounds request bodies (`HTTP_BODY_MEMORY`), the size of the file is taken from that budget while the file is written. When the budget is full, the client gets `503 overloaded` with `Retry-After`. The whole response must be written within `HTTP_WRITE_TIMEOUT` (35 seconds), which also counts the time of the handler. At 1 MB per second, 16 MiB take about 17 seconds. For larger files or slow clients, keep the file in object storage and answer with a `303` redirect, as above.
+- **Requests.** A `HEAD` request gets the headers without the bytes. `Range` is ignored: the client always gets the whole file with `200`. `Accept` is ignored, as for JSON. To let the client choose a format, use an input field, such as ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. When `Data` is already compressed, the handler may set `Content-Encoding`. `Content-Length` is then the size of the compressed bytes.
+- **Documentation.** OpenAPI and the docs describe the success response by media type, as binary content, with its `Content-Disposition` header. The docs console and the simulations show the name, the type and the size of the file, not its bytes.
+- **Transports.** gRPC and messaging do not carry files. See [TRANSPORTS.md](TRANSPORTS.md#the-core-operations-invoke-and-transport).
+
+Dovela takes any media type: it sends the bytes, and the application builds them. Any library works for PDF, spreadsheets or barcodes. These are the usual types:
+
+| Format | `ContentType` | Inline allowed |
+|---|---|---|
+| CSV | `text/csv; charset=utf-8` (a UTF-8 byte order mark helps spreadsheets) | yes |
+| Plain text | `text/plain; charset=utf-8` | yes |
+| PDF | `application/pdf` | yes |
+| Excel (XLSX) | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | no |
+| Word (DOCX) | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | no |
+| OpenDocument spreadsheet | `application/vnd.oasis.opendocument.spreadsheet` | no |
+| ZIP (a batch of files) | `application/zip` | no |
+| PNG, JPEG, WebP | `image/png`, `image/jpeg`, `image/webp` | yes |
+| JSON as a download | `application/json` | no |
+| Label printer languages (ZPL) | the type that the printer software expects, such as `application/octet-stream` | no |
+| HTML, SVG, XML, JavaScript | `text/html`, `image/svg+xml`, `application/xml`, `text/javascript` | never |
+
+Avoid serving HTML or SVG for a browser to show, because they can run scripts. Avoid files of more than a few tens of megabytes in memory, and generators that need a browser inside the API process.
+
+A browser that sends a bearer token cannot open the URL of the file directly. The front end fetches the file, reads the body as a `Blob` and takes the name from `Content-Disposition`. For a front end on another origin, Dovela exposes `Content-Disposition` through CORS when an endpoint answers with files.
+
+```js
+const res = await fetch("/api/v1/books/export", { headers: { Authorization: `Bearer ${token}` } });
+if (!res.ok) throw new Error(`export failed: ${res.status}`);
+const name = /filename="([^"]*)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "export";
+const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await res.blob()), download: name });
+link.click();
+URL.revokeObjectURL(link.href);
+```
 
 ### Documented responses
 
@@ -358,9 +459,11 @@ Each endpoint documents its success response and the errors of your code. It als
 | `rate_limited`, `internal_error`, `timeout` | 429, 500, 503 | Always. |
 | `database_unavailable`, `transaction_conflict` | 503 | With `database.outages` and `database.conflicts`, on endpoints that reach the database. |
 | `dependency_unavailable` | 503 | With `resilience.breakers`, on endpoints that call an outbound port. |
-| `overloaded` | 503 | With `resilience.overload`, and on every event stream and WebSocket. |
+| `overloaded` | 503 | With `resilience.overload`, and on every event stream, WebSocket and endpoint that answers with a file. |
 | `too_many_streams` | 429 | Event streams and WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
+
+An endpoint that answers with a [file](#files) documents the same errors. Its success response lists the media types that `//dovela:file` declares.
 
 ### Conditional requests (ETag)
 

@@ -89,6 +89,9 @@ func (a *analysis) buildFlows() {
 		if ep.Message != nil {
 			last = "Receive messages and send events until one of the two ends"
 		}
+		if len(ep.FileTypes) > 0 && !bodiless(ep.Status) {
+			last += " with a file"
+		}
 		flow = append(flow, model.Step{Kind: model.StepReturn, Text: last, Layer: model.LayerInbound})
 		ep.Flow = flow
 		seen := map[string]bool{}

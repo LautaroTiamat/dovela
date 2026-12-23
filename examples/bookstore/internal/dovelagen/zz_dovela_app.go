@@ -70,6 +70,7 @@ func New(deps Deps, opts ...dovela.Option) (*dovela.Server, error) {
 			dovelaRoute5(n5),
 			dovelaRoute6(n5),
 			dovelaRoute7(n5),
+			dovelaRoute8(n5),
 		},
 	}, opts...)
 }

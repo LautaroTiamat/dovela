@@ -250,8 +250,10 @@ func (h *H) M(ctx context.Context) (Out, error)
 func (h *H) M(ctx context.Context, in In) error
 func (h *H) M(ctx context.Context, in In) (Out, error)
 func (h *H) M(ctx context.Context, in In) (dovela.Response[Out], error)
-func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)      // un stream de eventos, consulta REALTIME.md
-func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error) // un WebSocket, consulta REALTIME.md
+func (h *H) M(ctx context.Context, in In) (dovela.File, error)                  // un archivo, consulta Archivos
+func (h *H) M(ctx context.Context, in In) (dovela.Response[dovela.File], error) // un archivo con su estado y cabeceras
+func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)             // un stream de eventos, consulta REALTIME.md
+func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error)        // un WebSocket, consulta REALTIME.md
 ```
 
 La entrada es un tipo struct con nombre, pasado por valor. El tipo del handler, el tipo de la entrada y el tipo de los mensajes de un WebSocket deben ser exportados. Esto permite que el paquete generado haga referencia a ellos.
@@ -259,7 +261,7 @@ La entrada es un tipo struct con nombre, pasado por valor. El tipo del handler, 
 - El **método** es `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` u `OPTIONS`. No importa si está en mayúsculas o en minúsculas.
 - La **ruta** usa los patrones de `net/http`. Estos incluyen `{id}`, `{path...}` (solo como último segmento) y `{$}` (solo al final). Un comodín debe ocupar un segmento entero, y su nombre debe ser un identificador de Go. No se admiten espacios, `?` ni `#`.
 - La **primera oración** del comentario de documentación se convierte en el resumen, sin el nombre del método al principio. Por ejemplo, `GetBook devuelve un libro.` da `Devuelve un libro.` El resto del comentario se convierte en la descripción. Las líneas en blanco separan párrafos.
-- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. La excepción es `Vary`. Sus valores se agregan a los propios del framework, así que se mantienen los valores que este necesita. Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
+- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. Hay dos excepciones. Los valores de `Vary` se agregan a los propios del framework, así que se mantienen los valores que este necesita. `Content-Type` y `Content-Length` siempre describen el cuerpo JSON, así que los valores que fija el handler se reemplazan (DOV115). Para enviar otro tipo de contenido, devuelve un [archivo](#archivos). Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
 - **IDs y etiquetas.** El ID del endpoint tiene la forma `<recurso>.<acción>`. El recurso sale del nombre del tipo sin `Handler`, en plural y en snake case. La acción sale del nombre del método sin el recurso. Por ejemplo, `BookHandler.CreateBook` se convierte en `books.create`, y `BookHandler.ListBooks` se convierte en `books.list`. El ID es estable y aparece en OpenAPI, en las trazas y en los logs. Para cambiarlo, usa `//dovela:id books.add`. La etiqueta es el grupo del endpoint en la documentación. Por defecto, es el recurso en plural (`Books`). Para cambiarla, usa `//dovela:tag Name`.
 - Un método exportado de un tipo handler cuyo primer parámetro es un `context.Context` debe tener una ruta. Si no la tiene, se informa el error DOV102. Si el método no es un endpoint, márcalo con `//dovela:ignore`.
 
@@ -275,6 +277,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:status 202` | Fija el estado de éxito por defecto (2xx). |
 | `//dovela:response 304 Description` | Declara otro estado que devuelve el handler. Es un estado 2xx o 3xx, distinto del estado por defecto. Los estados 2xx distintos de 204 y 205 llevan la salida. Los estados 204, 205 y 304 nunca tienen cuerpo. Los demás estados 3xx solo tienen cuerpo cuando el handler lo fija. Repite la directiva para cada estado. Requiere un handler que devuelva `dovela.Response[T]`. |
 | `//dovela:header ETag Description` | Declara una cabecera de las respuestas de éxito. Repite la directiva para cada cabecera. Requiere un handler que devuelva `dovela.Response[T]`. |
+| `//dovela:file text/csv application/pdf` | Declara los tipos de contenido del archivo con el que responde el handler. Es obligatoria con `dovela.File`. Ver [Archivos](#archivos). |
 | `//dovela:id resource.action` | Reemplaza el ID del endpoint. El ID tiene al menos dos palabras separadas por puntos. Cada palabra empieza con una letra minúscula y contiene solo letras minúsculas, dígitos y `_`. |
 | `//dovela:tag Name` | Reemplaza el grupo de la documentación. El nombre empieza con una letra, seguida de hasta 40 letras, dígitos, espacios, `_` o `-`. |
 | `//dovela:deprecated` | Marca el endpoint como obsoleto en la documentación y en OpenAPI. |
@@ -339,7 +342,105 @@ El cuerpo JSON debe enviarse con el tipo de contenido `application/json` u otro 
 
 ### Salida
 
-La salida puede ser cualquier tipo que se pueda codificar como JSON (DOV111). No se admiten los siguientes tipos: canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no sean cadenas, enteros o tipos que se codifican como texto. Los comentarios de los campos y las etiquetas `example` se convierten en el esquema de la respuesta en la documentación y en OpenAPI.
+La salida puede ser cualquier tipo que se pueda codificar como JSON (DOV111). No se admiten los siguientes tipos: canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no sean cadenas, enteros o tipos que se codifican como texto. Los comentarios de los campos y las etiquetas `example` se convierten en el esquema de la respuesta en la documentación y en OpenAPI. Para responder con un archivo en lugar de JSON, consulta [Archivos](#archivos). Una salida que es un lector, como `io.Reader` o `*os.File`, la informa DOV114, porque JSON la escribe como `{}`.
+
+### Archivos
+
+Un handler puede responder con un archivo en lugar de JSON, como una exportación CSV, un PDF o una hoja de cálculo. Devuelve un `dovela.File`, que contiene el nombre, el tipo de contenido y los bytes del archivo. El handler arma el archivo en memoria. La directiva `//dovela:file` enumera los tipos de contenido que envía el handler (DOV113).
+
+```go
+// ExportBooks returns the catalog as a CSV file.
+//
+//dovela:route GET /api/v1/books/export
+//dovela:file text/csv
+func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dovela.File, error) {
+	books, err := h.catalog.Books(ctx, in.Author)
+	if err != nil {
+		return dovela.File{}, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("\ufeff") // una marca de orden de bytes, para que las hojas de cálculo lean los acentos
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"id", "title", "author"})
+	for _, b := range books {
+		_ = w.Write([]string{strconv.FormatInt(b.ID, 10), b.Title, b.Author})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return dovela.File{}, err
+	}
+	return dovela.File{Name: "books.csv", ContentType: "text/csv; charset=utf-8", Data: buf.Bytes()}, nil
+}
+```
+
+Un archivo CSV que contiene texto de los usuarios no debe dejar que una hoja de cálculo lea ese texto como una fórmula. El ejemplo bookstore pone una comilla antes de cada valor que empieza con `=`, `+`, `-`, `@`, un tabulador o un retorno de carro.
+
+Para elegir el estado o agregar cabeceras, devuelve un `dovela.Response[dovela.File]`. El siguiente handler envía una factura grande desde un almacenamiento de objetos con una redirección `303`. El `ETag` permite que el cliente vuelva a pedirla con `If-None-Match` y reciba `304 Not Modified` (consulta [Solicitudes condicionales](#solicitudes-condicionales-etag)). `Cache-Control: private, no-cache` permite que el navegador guarde el archivo, pero lo obliga a volver a preguntar antes de usarlo.
+
+```go
+// GetInvoicePDF returns the PDF of an invoice.
+//
+//dovela:route GET /api/v1/invoices/{id}/pdf
+//dovela:file application/pdf
+//dovela:response 303 The invoice is in object storage: follow Location.
+//dovela:header ETag Version of the invoice.
+//dovela:header Location Where to download a large invoice.
+func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) (dovela.Response[dovela.File], error) {
+	inv, err := h.invoices.Invoice(ctx, in.ID)
+	if err != nil {
+		return dovela.Response[dovela.File]{}, err
+	}
+	if inv.Large {
+		url, err := h.storage.SignedURL(ctx, inv.FileKey, 5*time.Minute)
+		if err != nil {
+			return dovela.Response[dovela.File]{}, err
+		}
+		return dovela.Response[dovela.File]{Status: http.StatusSeeOther, Header: http.Header{"Location": {url}}}, nil
+	}
+	return dovela.Response[dovela.File]{
+		Header: http.Header{"Etag": {etag.Version(inv.Version)}, "Cache-Control": {"private, no-cache"}},
+		Body:   dovela.File{Name: "invoice-" + strconv.FormatInt(inv.ID, 10) + ".pdf", ContentType: "application/pdf", Data: inv.PDF},
+	}, nil
+}
+```
+
+- **Cabeceras.** `Content-Type` es `File.ContentType`. Su tipo de contenido debe ser uno de los que declara `//dovela:file`, y puede ir seguido de parámetros como un charset. `Content-Length` es el tamaño de `Data`. `Content-Disposition` se arma a partir de `File.Name`. Como en toda respuesta, `X-Content-Type-Options: nosniff` impide que el navegador adivine otro tipo, y se envía `Cache-Control: no-store` salvo que el handler fije otro valor. Dovela escribe por sí mismo `Content-Type`, `Content-Length` y `Content-Disposition`. Un handler que fija una de ellas con `dovela.Response`, o que devuelve un tipo que no declaró, recibe `500 internal_error`, y el log explica la causa.
+- **Nombre.** Dovela conserva solo la parte del nombre que sigue a la última `/` o `\`. Los caracteres de control y de formato, y los caracteres `<>:"|?*`, se convierten en `_`. Nunca se eliminan, así que `report.pdf\x00.html` no se convierte en `report.pdf.html`. Se quitan los espacios y los puntos de los extremos, y un nombre de más de 255 bytes se recorta, conservando su extensión. Un nombre con caracteres fuera de ASCII se envía dos veces: como un nombre ASCII con `_` en su lugar, y como `filename*` en UTF-8 (RFC 8187). Un nombre vacío no envía nombre, y el navegador elige uno. Dovela no comprueba que la extensión del nombre coincida con el tipo de contenido.
+- **Mostrado o guardado.** Un archivo es un adjunto, que el navegador guarda. Con `Inline: true`, el navegador lo muestra, pero solo para PDF, texto plano, CSV e imágenes PNG, JPEG, GIF, WebP y AVIF. No uses `Inline` para un PDF que subió un usuario: el navegador lo mostraría bajo la dirección de la API.
+- **Tipos activos.** Cualquier otro tipo, como HTML, SVG, XML o JavaScript, es siempre un adjunto, aun con `Inline`. Además recibe `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` y `X-Frame-Options: DENY`. Un navegador que muestra un archivo así de todos modos no ejecuta ningún script en él. Un handler que fija alguna de esas cabeceras en un archivo así recibe `500 internal_error`. El handler de un PDF, texto, CSV o imagen puede fijar las dos cabeceras, por ejemplo `frame-ancestors 'self'` con `X-Frame-Options: SAMEORIGIN` para mostrar un PDF en un marco de su propio front end. Un PDF en línea sin política propia recibe `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, porque algunos navegadores muestran un PDF como un objeto de la página.
+- **Tamaño y tiempo.** `HTTP_MAX_FILE_BYTES` (16 MiB por defecto) es el archivo más grande con el que puede responder un handler. Un archivo más grande no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. El handler arma el archivo dentro de `HTTP_REQUEST_TIMEOUT`. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el tamaño del archivo se toma de ese presupuesto mientras se escribe. Cuando el presupuesto está lleno, el cliente recibe `503 overloaded` con `Retry-After`. Toda la respuesta debe escribirse dentro de `HTTP_WRITE_TIMEOUT` (35 segundos), que también cuenta el tiempo del handler. A 1 MB por segundo, 16 MiB tardan unos 17 segundos. Para archivos más grandes o clientes lentos, guarda el archivo en un almacenamiento de objetos y responde con una redirección `303`, como arriba.
+- **Solicitudes.** Una solicitud `HEAD` recibe las cabeceras sin los bytes. `Range` se ignora: el cliente siempre recibe el archivo completo con `200`. `Accept` se ignora, como en JSON. Para que el cliente elija un formato, usa un campo de entrada, como ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. Cuando `Data` ya está comprimido, el handler puede fijar `Content-Encoding`. `Content-Length` es entonces el tamaño de los bytes comprimidos.
+- **Documentación.** OpenAPI y la documentación describen la respuesta de éxito por tipo de contenido, como contenido binario, con su cabecera `Content-Disposition`. La consola de la documentación y las simulaciones muestran el nombre, el tipo y el tamaño del archivo, no sus bytes.
+- **Transportes.** gRPC y la mensajería no llevan archivos. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
+
+Dovela acepta cualquier tipo de contenido: envía los bytes, y la aplicación los arma. Sirve cualquier biblioteca para PDF, hojas de cálculo o códigos de barras. Estos son los tipos habituales:
+
+| Formato | `ContentType` | Se puede mostrar |
+|---|---|---|
+| CSV | `text/csv; charset=utf-8` (una marca de orden de bytes UTF-8 ayuda a las hojas de cálculo) | sí |
+| Texto plano | `text/plain; charset=utf-8` | sí |
+| PDF | `application/pdf` | sí |
+| Excel (XLSX) | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | no |
+| Word (DOCX) | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | no |
+| Hoja de cálculo OpenDocument | `application/vnd.oasis.opendocument.spreadsheet` | no |
+| ZIP (un lote de archivos) | `application/zip` | no |
+| PNG, JPEG, WebP | `image/png`, `image/jpeg`, `image/webp` | sí |
+| JSON como descarga | `application/json` | no |
+| Lenguajes de impresoras de etiquetas (ZPL) | el tipo que espera el software de la impresora, como `application/octet-stream` | no |
+| HTML, SVG, XML, JavaScript | `text/html`, `image/svg+xml`, `application/xml`, `text/javascript` | nunca |
+
+Evita servir HTML o SVG para que un navegador los muestre, porque pueden ejecutar scripts. Evita archivos de más de unas decenas de megabytes en memoria, y generadores que necesitan un navegador dentro del proceso de la API.
+
+Un navegador que envía un token bearer no puede abrir directamente la URL del archivo. El front end descarga el archivo, lee el cuerpo como un `Blob` y toma el nombre de `Content-Disposition`. Para un front end en otro origen, Dovela expone `Content-Disposition` por CORS cuando un endpoint responde con archivos.
+
+```js
+const res = await fetch("/api/v1/books/export", { headers: { Authorization: `Bearer ${token}` } });
+if (!res.ok) throw new Error(`export failed: ${res.status}`);
+const name = /filename="([^"]*)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "export";
+const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await res.blob()), download: name });
+link.click();
+URL.revokeObjectURL(link.href);
+```
 
 ### Respuestas documentadas
 
@@ -358,9 +459,11 @@ Cada endpoint documenta su respuesta de éxito y los errores de tu código. Tamb
 | `rate_limited`, `internal_error`, `timeout` | 429, 500, 503 | Siempre. |
 | `database_unavailable`, `transaction_conflict` | 503 | Con `database.outages` y `database.conflicts`, en los endpoints que llegan a la base de datos. |
 | `dependency_unavailable` | 503 | Con `resilience.breakers`, en los endpoints que llaman a un puerto de salida. |
-| `overloaded` | 503 | Con `resilience.overload`, y en cada stream de eventos y WebSocket. |
+| `overloaded` | 503 | Con `resilience.overload`, y en cada stream de eventos, WebSocket y endpoint que responde con un archivo. |
 | `too_many_streams` | 429 | Streams de eventos y WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
+
+Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`.
 
 ### Solicitudes condicionales (ETag)
 

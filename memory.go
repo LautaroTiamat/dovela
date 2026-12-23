@@ -40,7 +40,8 @@ import (
 //     MiB per connection on their own;
 //   - request bodies being read share a budget (HTTP_BODY_MEMORY, an
 //     eighth of the limit): a body over it waits HTTP_QUEUE_TIMEOUT for
-//     room, then gets 503 overloaded;
+//     room, then gets 503 overloaded. Files that handlers answer with
+//     (dovela.File) take room in the same budget while they are written;
 //   - the memory in use is checked every 100 ms, as the container counts
 //     it. Over 90 % of the limit, new requests get 503 overloaded and bodies
 //     being read are stopped, until it is back under 85 %.
@@ -388,10 +389,11 @@ type MemoryStats struct {
 	// under 85 %.
 	Pressure bool
 	// Refused counts the requests refused for memory since the process
-	// started: under pressure, or with no room for their body.
+	// started: under pressure, or with no room for their body or file.
 	Refused int64
-	// Bodies is the memory taken by the request bodies being read, in bytes;
-	// HTTP_BODY_MEMORY bounds it for each server.
+	// Bodies is the memory taken by the request bodies being read and the
+	// files being written (dovela.File), in bytes; HTTP_BODY_MEMORY bounds
+	// it for each server.
 	Bodies int64
 }
 
@@ -553,6 +555,28 @@ func (g *bodyGuard) release() {
 		memWatch.bodies.Add(-g.held)
 		g.held = 0
 	}
+}
+
+// reserveFile takes room in the body budget for a file of n bytes that a
+// handler answers with (ServeFile), while it is written: its bytes stay in
+// memory until the client has them. It waits up to HTTP_QUEUE_TIMEOUT for
+// room; a file larger than the whole budget waits for all of it. The
+// function it returns gives the room back.
+func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), ok bool) {
+	b := s.bodies
+	if b == nil || n <= 0 {
+		return func() {}, true
+	}
+	n = min(n, b.max)
+	if !b.take(ctx, n, s.settings.queueTimeout) {
+		memWatch.refused.Add(1)
+		return nil, false
+	}
+	memWatch.bodies.Add(n)
+	return func() {
+		b.give(n)
+		memWatch.bodies.Add(-n)
+	}, true
 }
 
 // overloaded stops the body for memory: the request gets 503 overloaded and

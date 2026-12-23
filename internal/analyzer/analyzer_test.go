@@ -134,6 +134,18 @@ var ruleCases = []struct {
 		f[rest] += "\n// Health shadows the runtime.\n//\n//dovela:route GET /healthz\nfunc (h *NoteHandler) Health(ctx context.Context) error { return nil }\n"
 		return nil
 	}},
+	{"DOV113", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("", "// Export exports the notes.\n//\n//dovela:route GET /export\nfunc (h *NoteHandler) Export(ctx context.Context) (dovela.File, error) { return dovela.File{}, nil }\n")
+		return nil
+	}},
+	{"DOV114", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("\t\"io\"\n\t\"strings\"\n", "// Export exports the notes.\n//\n//dovela:route GET /export\nfunc (h *NoteHandler) Export(ctx context.Context) (io.Reader, error) { return strings.NewReader(\"\"), nil }\n")
+		return nil
+	}},
+	{"DOV115", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("", "// Export exports the notes.\n//\n//dovela:route GET /export\n//dovela:header Content-Type The type.\nfunc (h *NoteHandler) Export(ctx context.Context) (dovela.Response[Note], error) { return dovela.Response[Note]{}, nil }\n")
+		return nil
+	}},
 	{"DOV116", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, rest, "\tID int64 `path:", "\tRaw string `header:\"Cookie\"`\n\tID int64 `path:")
 		return nil

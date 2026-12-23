@@ -110,8 +110,39 @@ func dovelaRoute3(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute4 serves books.sell: POST /api/v1/books/{id}/sales.
+// dovelaRoute4 serves books.export: GET /api/v1/books/export.
 func dovelaRoute4(h *rest.BookHandler) dovela.Route {
+	return dovela.Route{
+		ID:       "books.export",
+		Method:   "GET",
+		Path:     "/api/v1/books/export",
+		Security: "apikey",
+		Handle: func(w http.ResponseWriter, r *http.Request) error {
+			var in rest.ExportBooksInput
+			v := rt.NewViolations(r)
+			q := r.URL.Query()
+			if raw, ok := rt.Lookup(q, "author"); ok {
+				rt.ParseString(v, "author", raw, &in.Author)
+			}
+			if len(in.Author) > 0 {
+				rt.MaxLen(v, "author", in.Author, 120)
+			}
+			if err := v.Err(); err != nil {
+				return err
+			}
+			ctx, span := trace.Start(r.Context(), trace.LayerInbound, "BookHandler.ExportBooks")
+			out, err := h.ExportBooks(ctx, in)
+			span.End(err)
+			if err != nil {
+				return err
+			}
+			return dovela.ServeFile(w, r, 200, 0, nil, out, "text/csv")
+		},
+	}
+}
+
+// dovelaRoute5 serves books.sell: POST /api/v1/books/{id}/sales.
+func dovelaRoute5(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.sell",
 		Method:   "POST",
@@ -140,8 +171,8 @@ func dovelaRoute4(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute5 serves books.watch_stock: GET /api/v1/books/stock/events.
-func dovelaRoute5(h *rest.BookHandler) dovela.Route {
+// dovelaRoute6 serves books.watch_stock: GET /api/v1/books/stock/events.
+func dovelaRoute6(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.watch_stock",
 		Method:   "GET",
@@ -170,8 +201,8 @@ func dovelaRoute5(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute6 serves books.till: GET /api/v1/books/till.
-func dovelaRoute6(h *rest.BookHandler) dovela.Route {
+// dovelaRoute7 serves books.till: GET /api/v1/books/till.
+func dovelaRoute7(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.till",
 		Method:   "GET",
@@ -208,8 +239,8 @@ func dovelaRoute6(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute7 serves books.delete: DELETE /api/v1/books/{id}.
-func dovelaRoute7(h *rest.BookHandler) dovela.Route {
+// dovelaRoute8 serves books.delete: DELETE /api/v1/books/{id}.
+func dovelaRoute8(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.delete",
 		Method:   "DELETE",

@@ -99,6 +99,12 @@ type HTTPSettings struct {
 	// ShutdownTimeout is how long requests in flight may finish on shutdown.
 	ShutdownTimeout time.Duration `env:"HTTP_SHUTDOWN_TIMEOUT" default:"20s" min:"1ms"`
 	MaxBodyBytes    int64         `env:"HTTP_MAX_BODY_BYTES" default:"1048576" min:"1"`
+	// MaxFileBytes caps the file that a handler answers with (dovela.File).
+	// A larger file is not sent: the client gets 500 internal_error and the
+	// log says why. Files are built in memory, so this also bounds the copy
+	// that idempotency keys keep. 0, in Settings built by hand, is the
+	// default.
+	MaxFileBytes int64 `env:"HTTP_MAX_FILE_BYTES" default:"16777216" min:"1"`
 	// TrustedProxies are the proxies (CIDRs or IPs) whose X-Forwarded-For is
 	// trusted, comma separated; "unix" trusts the peers of a unix socket.
 	TrustedProxies []string `env:"HTTP_TRUSTED_PROXIES"`
@@ -349,6 +355,9 @@ func (s Settings) Options() []Option {
 			Disabled: s.Breakers.Enabled != nil && !*s.Breakers.Enabled, FailureRatio: s.Breakers.FailureRatio,
 			MinCalls: s.Breakers.MinCalls, Window: s.Breakers.Window, OpenFor: s.Breakers.OpenFor, HalfOpenCalls: s.Breakers.HalfOpenCalls,
 		}),
+	}
+	if h.MaxFileBytes > 0 { // 0: settings built by hand before the field existed
+		opts = append(opts, withMaxFileBytes(h.MaxFileBytes))
 	}
 	if h.CallerRateLimitRPS > 0 {
 		opts = append(opts, withCallerRateLimit(h.CallerRateLimitRPS, h.CallerRateLimitBurst))

@@ -78,9 +78,10 @@ type Route struct {
 //	func (h *BookHandler) Create(ctx context.Context, in CreateBookInput) (dovela.Response[BookResponse], error)
 //
 // A zero Status uses the endpoint's default status. Each key of Header
-// replaces the header Dovela would send (Vary is added to instead). Status
+// replaces the header Dovela would send, except Vary, which is added to, and
+// Content-Type and Content-Length, which Dovela sets for the body. Status
 // 204, 205 and 304 are sent without a body, and so is a redirect (3xx) whose
-// Body is the zero value of T.
+// Body is the zero value of T. With T = File, the body is a file (see File).
 type Response[T any] struct {
 	Status int         // the status; 0 uses the endpoint's default
 	Header http.Header // headers to send
@@ -526,6 +527,12 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	// A WebSocket whose handshake reads cookies is opened with the user's
 	// cookies, so HTTP_CORS_ORIGINS=* does not open it to every site.
 	cookieSocket := socket && s.readsCookies(r.ID)
+	// A route that answers with files: ServeFile needs the limit and the
+	// memory budget.
+	var file *fileServing
+	if ep, ok := s.manifest.Endpoint(r.ID); ok && len(ep.FileTypes) > 0 {
+		file = &fileServing{limit: s.settings.maxFileBytes, srv: s}
+	}
 	if h := s.idempotentHandle(r); h != nil && !streaming {
 		r.Handle = h
 	}
@@ -576,6 +583,9 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 		if streaming {
 			s.streamHandler(w, req.WithContext(ctx), r, auth)
 			return
+		}
+		if file != nil {
+			ctx = withFileServing(ctx, file)
 		}
 		ctx, cancel := context.WithTimeout(ctx, s.settings.timeouts.Handler)
 		defer cancel()
@@ -775,6 +785,7 @@ func (n *notModifiedWriter) WriteHeader(code int) {
 		h := n.Header()
 		h.Del("Content-Type")
 		h.Del("Content-Length")
+		h.Del("Content-Disposition")
 		n.discard = true
 		code = http.StatusNotModified
 	}

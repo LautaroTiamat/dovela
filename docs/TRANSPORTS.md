@@ -46,6 +46,7 @@ if p := res.Problem(); p != nil {  // the operation answered with a problem
 - `Result.Header` holds the response headers without `Content-Length`. The whole body is in `Result.Body`.
 - A body sent with a `Content-Encoding` header other than `identity` is refused with `415 unsupported_content_encoding`, as over HTTP. Send the body uncompressed. `HTTP_ALLOWED_HOSTS` does not apply, because a call has no host.
 - An operation that streams events or that is a WebSocket (`Operation.Stream`, see [Real time](REALTIME.md)) cannot be called. The call returns `ErrStreamOperation`. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup.
+- An operation that answers with a [file](CONVENTIONS.md#files) (`Operation.FileTypes` lists its media types) cannot be called either. The call returns `ErrFileOperation`, and nothing runs. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup. Upgrade `grpcdovela` and `messaging` together with the root module. An older `grpcdovela` lists such an operation, and every call to it fails with `InvalidArgument`. An older `messaging` accepts the route, and its messages go to the dead letters.
 - When the audit log is on (`AUDIT_LOG`), calls are recorded like HTTP requests, together with their `transport`.
 - When `RemoteAddr` is empty, as for a caller in the same process, the IP rate limit does not apply. The per-caller limit still applies.
 - `Transport` names the transport that carried the call. It appears in the access log (`transport`), in `RequestEvent.Transport` for observers, and as the `dovela.transport` attribute of `oteldovela` spans and metrics. HTTP requests leave it empty.
@@ -98,7 +99,7 @@ The server also limits what any connection can use, whoever opens it. Request me
 
 ### The contract
 
-Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events or that are WebSockets are left out. A deprecated operation becomes a method with `option deprecated = true`.
+Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events, that are WebSockets or that answer with files are left out. A deprecated operation becomes a method with `option deprecated = true`.
 
 - **Request message.** `<Method>Request` contains the path, query and header parameters as fields. The JSON body goes in a field named `body`. A parameter whose schema is an object or a map becomes a `string` field.
 - **Response message.** The response message is the named type of the output. For an unnamed object, it is `<Method>Response`. An array output is wrapped in a message with an `items` field. Any other output is wrapped in a message with a `value` field. An operation with no output returns `google.protobuf.Empty`. When an operation answers `null` and its output allows it, the operation returns the message without fields.
@@ -298,7 +299,7 @@ The operation's answer decides what happens to the message. The table uses the V
 
 A consumer of `messaging` v1.0.x retries a `501` like any other `5xx`, until the attempts run out. Upgrade `messaging` together with the root module.
 
-`NewConsumer` needs a group and at least one route. Each route needs a topic and exactly one of `Operation` and `Handle`. A topic can have only one route. `Header` and `Credentials` apply only to operations, and `NewConsumer` refuses a route with `Handle` that sets them. At startup, `Serve` checks that every route names an existing operation that is not a stream. A message whose headers cannot form a call goes to the dead letters, for example when a path parameter is missing or is `.` or `..`. The same happens to a message whose topic has no route.
+`NewConsumer` needs a group and at least one route. Each route needs a topic and exactly one of `Operation` and `Handle`. A topic can have only one route. `Header` and `Credentials` apply only to operations, and `NewConsumer` refuses a route with `Handle` that sets them. At startup, `Serve` checks that every route names an existing operation that is not a stream and does not answer with a file. A message whose headers cannot form a call goes to the dead letters, for example when a path parameter is missing or is `.` or `..`. The same happens to a message whose topic has no route.
 
 The consumer is the transport named `messaging`. Its calls carry that name in logs, metrics and the audit log. `messaging.WithConsumerLogger` sets its logger. Without it, the consumer uses `slog.Default`.
 

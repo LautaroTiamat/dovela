@@ -3,9 +3,12 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/LautaroTiamat/dovela"
@@ -142,6 +145,58 @@ func (h *BookHandler) ListBooks(ctx context.Context, in ListBooksInput) (BookPag
 		out.Items = append(out.Items, toBook(&books[i]))
 	}
 	return out, nil
+}
+
+// ExportBooksInput filters the books of an export.
+type ExportBooksInput struct {
+	// Author keeps only the books of this author.
+	Author string `query:"author" validate:"max=120"`
+}
+
+// maxExportRows caps the books of an export: the file is built in memory.
+const maxExportRows = 10000
+
+// ExportBooks returns the catalog as a CSV file.
+//
+// The file, books.csv, holds at most 10,000 books in the order of the
+// catalog. It is UTF-8 with a byte order mark, so that spreadsheets read its
+// accents.
+//
+//dovela:route GET /api/v1/books/export
+//dovela:file text/csv
+func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dovela.File, error) {
+	var buf bytes.Buffer
+	buf.WriteString("\ufeff")
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"id", "title", "author", "isbn", "price_cents", "stock"})
+	for n, rows := 1, 0; rows < maxExportRows; n++ {
+		books, total, err := h.catalog.Books(ctx, ports.BookFilter{Author: in.Author, Page: page.Request{Number: n, Size: 100}})
+		if err != nil {
+			return dovela.File{}, err
+		}
+		for _, b := range books {
+			_ = w.Write([]string{strconv.FormatInt(b.ID, 10), cell(b.Title), cell(b.Author), b.ISBN,
+				strconv.FormatInt(b.PriceCents, 10), strconv.Itoa(b.Stock)})
+		}
+		rows += len(books)
+		if len(books) == 0 || int64(rows) >= total {
+			break
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return dovela.File{}, err
+	}
+	return dovela.File{Name: "books.csv", ContentType: "text/csv; charset=utf-8", Data: buf.Bytes()}, nil
+}
+
+// cell keeps a spreadsheet from reading text as a formula: a value that
+// starts with =, +, -, @, a tab or a carriage return gets a leading quote.
+func cell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 // SaleRequest is the body of a sale.

@@ -33,6 +33,9 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 | DOV109 | Cuerpo no permitido | error | |
 | DOV111 | Tipo de salida inválido | error | |
 | DOV112 | Ruta reservada | error | |
+| DOV113 | Respuesta de archivo no válida | error, o advertencia en algunos casos | |
+| DOV114 | Salida que JSON no puede llevar | advertencia | |
+| DOV115 | Cabecera que fija Dovela | advertencia | |
 | DOV116 | Cabecera Cookie como entrada | advertencia | |
 | DOV200 | Puerto sin implementación | error | |
 | DOV201 | Implementación ambigua | error | |
@@ -121,6 +124,12 @@ Una etiqueta `cookie` en un campo que también tiene otra etiqueta de enlace, en
 **DOV111 — Tipo de salida inválido.** La salida del handler no se puede codificar como JSON. Esto incluye canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no son cadenas, enteros ni tipos que se codifican como texto.
 
 **DOV112 — Ruta reservada.** Una ruta usa `/healthz`, `/readyz` o un path bajo `/_dovela`. El runtime sirve estos paths por sí mismo, antes que las rutas de la aplicación, por lo que el handler nunca se ejecutaría. Si la documentación se monta en otro prefijo (`DOCS_PREFIX`), `dovela.New` también rechaza las rutas bajo ese prefijo.
+
+**DOV113 — Respuesta de archivo no válida.** Un handler que devuelve `dovela.File` o `dovela.Response[dovela.File]` responde con un [archivo](CONVENTIONS.md#archivos). Necesita `//dovela:file` con los tipos de contenido exactos que envía, como `//dovela:file text/csv application/pdf`. Un tipo no lleva comodines ni parámetros; el charset va en `File.ContentType`. Cada tipo se declara una vez. `text/event-stream`, `multipart/*` y los tipos de los documentos de problema no pueden ser tipos de archivo. El handler devuelve el archivo por valor, no `*dovela.File`. Su estado lleva cuerpo, así que `//dovela:status 204` y `205` son errores. No declara `Content-Type`, `Content-Length` ni `Content-Disposition` con `//dovela:header`, porque Dovela las escribe a partir del archivo. `//dovela:file` en un handler que no devuelve un archivo también es un error. Un `dovela.File` dentro de una salida JSON, como un campo de un struct o un slice, es una advertencia: se envía como JSON con sus datos en base64. Para enviar un archivo, devuelve el propio `dovela.File`.
+
+**DOV114 — Salida que JSON no puede llevar** (advertencia). La salida del handler es, o contiene, un lector, escritor o cerrador, como `io.Reader`, `io.ReadCloser`, `*os.File` o `*bytes.Buffer`. `encoding/json` lo escribe como `{}` o `null`, así que el cliente nunca recibe su contenido. Para enviar bytes, devuelve `dovela.File` con `//dovela:file`. Si no, devuelve los propios valores.
+
+**DOV115 — Cabecera que fija Dovela** (advertencia). `//dovela:header` declara `Content-Type` o `Content-Length` en un endpoint que responde JSON. Dovela fija las dos cabeceras para el cuerpo JSON, así que los valores que fija el handler se reemplazan. La cabecera se mantiene en la documentación. Para enviar otro tipo de contenido, devuelve un [archivo](CONVENTIONS.md#archivos).
 
 **DOV116 — Cabecera Cookie como entrada** (advertencia). Un campo de entrada lee toda la cabecera `Cookie` (`header:"Cookie"`). El handler interpreta entonces la cabecera por su cuenta, y suele tomar la primera cookie con el nombre buscado. Una cookie con el mismo nombre que fijó un subdominio hermano puede llegar primero. La cabecera también contiene todas las demás cookies del host. Cuando la documentación está activa y se sirve por HTTPS, eso incluye su cookie de sesión `__Host-dovela_docs`, que es una credencial de administrador. Enlaza cada cookie con `cookie:"name"`. La etiqueta lee una sola cookie, rechaza una cookie enviada dos veces con valores distintos y la documenta como parámetro de cookie en OpenAPI y en la UI de documentación.
 

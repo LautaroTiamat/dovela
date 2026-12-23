@@ -223,6 +223,30 @@ func TestWriteResponseHeaders(t *testing.T) {
 	}
 }
 
+// A Content-Length that the handler sets is replaced by the length of the
+// JSON body: a wrong one broke the response. Through a real server, the
+// client gets the whole body with its true length.
+func TestWriteResponseIgnoresContentLength(t *testing.T) {
+	for _, size := range []int{1, 3000} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := rt.WriteResponse(w, 200, 0, http.Header{"Content-Length": {"1"}, "Content-Type": {"text/html"}}, strings.Repeat("a", size)); err != nil {
+				t.Error(err)
+			}
+		}))
+		res, err := srv.Client().Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		srv.Close()
+		want := `"` + strings.Repeat("a", size) + `"` + "\n"
+		if err != nil || string(body) != want || res.ContentLength != int64(len(want)) || res.Header.Get("Content-Type") != "application/json; charset=utf-8" {
+			t.Errorf("%d: %v %d %q %q", size, err, res.ContentLength, res.Header.Get("Content-Type"), body)
+		}
+	}
+}
+
 // Statuses that cannot carry a body, and redirects without one, are sent
 // empty; a 1xx is not a final response.
 func TestWriteResponseBodies(t *testing.T) {

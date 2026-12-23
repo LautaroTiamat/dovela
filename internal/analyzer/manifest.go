@@ -115,7 +115,9 @@ func (a *analysis) manifest() *model.Manifest {
 		m.Errors = append(m.Errors, dependencyUnavailable)
 	}
 	streams := slices.ContainsFunc(a.routes, func(r *Route) bool { return r.Stream })
-	if a.cfg.Resilience.Overload || streams {
+	// Files wait for room in the memory budget of bodies (ServeFile).
+	files := slices.ContainsFunc(a.routes, func(r *Route) bool { return r.File })
+	if a.cfg.Resilience.Overload || streams || files {
 		m.Errors = append(m.Errors, overloaded)
 	}
 	if streams {
@@ -231,6 +233,10 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 		codes[dependencyUnavailable.Code] = true
 	}
 	if a.cfg.Resilience.Overload || ep.Stream {
+		codes[overloaded.Code] = true
+	}
+	if len(ep.FileTypes) > 0 {
+		// ServeFile waits for room in the memory budget of bodies.
 		codes[overloaded.Code] = true
 	}
 	if ep.Stream {

@@ -580,6 +580,21 @@ func TestConsumerErrors(t *testing.T) {
 	if err := c.Serve(t.Context(), srv); err == nil || !strings.Contains(err.Error(), "stream of events") {
 		t.Fatalf("stream operation: %v", err)
 	}
+	// A file goes to nobody: a route to an operation that answers with one is
+	// refused at startup.
+	files, err := dovela.New(dovela.App{Manifest: []byte(`{"schema": 1, "generator": "dovela test",
+  "app": {"name": "Files", "version": "1.0.0", "module": "example.com/files"}, "security": {"api_key_header": "X-API-Key"},
+  "endpoints": [{"id": "invoices.pdf", "method": "GET", "path": "/pdf", "summary": "A PDF.", "security": "none", "status": 200,
+    "file_types": ["application/pdf"]}]}`), Routes: []dovela.Route{{ID: "invoices.pdf", Method: "GET", Path: "/pdf", Security: "none",
+		Handle: func(w http.ResponseWriter, r *http.Request) error { t.Error("the file operation ran"); return nil }}}},
+		append(testSettings(apiKey).Options(), dovela.WithLogger(quiet()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ = NewConsumer(broker, "g", []Route{{Topic: "pdf", Operation: "invoices.pdf"}})
+	if err := c.Serve(t.Context(), files); err == nil || !strings.Contains(err.Error(), "topic pdf routes to invoices.pdf, which answers with a file") {
+		t.Fatalf("file operation: %v", err)
+	}
 	// A failing subscription ends Serve with its error.
 	broker.subErr = errors.New("broker down")
 	c, _ = NewConsumer(broker, "g", []Route{{Topic: "a", Operation: "invoices.cancel"}})

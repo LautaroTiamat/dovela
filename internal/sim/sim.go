@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -49,9 +50,12 @@ type Result struct {
 	// BodyJSON is Body as text, for the docs console: a browser that parses
 	// the result turns integers above 2^53 into other numbers, and the
 	// console shows the response as the API sent it.
-	BodyJSON   string            `json:"body_json,omitempty"`
-	BodyText   string            `json:"body_text,omitempty"`
-	Truncated  bool              `json:"truncated,omitempty"`
+	BodyJSON  string `json:"body_json,omitempty"`
+	BodyText  string `json:"body_text,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	// File describes a response that is a file; its bytes are never kept,
+	// and Body, BodyJSON and BodyText are empty.
+	File       *FileInfo         `json:"file,omitempty"`
 	Duration   time.Duration     `json:"duration_ns"`
 	Spans      []trace.SpanData  `json:"spans"`
 	Queries    []trace.QueryData `json:"queries"`
@@ -65,6 +69,15 @@ type Result struct {
 	// RollbackError is why the rollback of a simulation failed, for the
 	// server's log; RolledBack is false then. Never sent to the browser.
 	RollbackError error `json:"-"`
+}
+
+// FileInfo is what the docs show of a file response: never its bytes, which
+// could run on the origin of the docs (HTML, SVG).
+type FileInfo struct {
+	Name        string `json:"name,omitempty"` // from Content-Disposition
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`        // bytes the handler wrote
+	Disposition string `json:"disposition"` // "attachment" or "inline"
 }
 
 // BeginFunc starts the always-rolled-back unit of work. The function it
@@ -195,6 +208,7 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	hr.RemoteAddr = remoteAddr
 
 	w := newRecorder()
+	w.file = len(ep.FileTypes) > 0
 	start := time.Now()
 	handler.ServeHTTP(w, hr)
 	elapsed := time.Since(start)
@@ -223,6 +237,14 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	sort.Strings(keys)
 	for _, k := range keys {
 		res.Headers[k] = strings.Join(w.header[k], ", ")
+	}
+	if w.discard {
+		res.File = fileInfo(w.header, w.written)
+		res.Warnings = warnings(ep, res.Spans, len(res.Queries), rec.Truncated())
+		if rbErr != nil {
+			res.Warnings = append(res.Warnings, WarnRollbackFailed)
+		}
+		return res, nil
 	}
 	b := w.body.Bytes()
 	if socket != nil && len(b) == 0 {
@@ -335,6 +357,11 @@ type recorder struct {
 	status      int
 	body        bytes.Buffer
 	wroteHeader bool
+	// file: the endpoint answers with files. A success that is one (it has
+	// Content-Disposition) is counted, not kept: discard, written.
+	file    bool
+	discard bool
+	written int64
 }
 
 func newRecorder() *recorder { return &recorder{header: http.Header{}, status: http.StatusOK} }
@@ -346,13 +373,20 @@ func (r *recorder) WriteHeader(status int) {
 		return
 	}
 	r.status, r.wroteHeader = status, true
+	r.discard = r.file && status >= 200 && status < 300 && r.header.Get("Content-Disposition") != ""
 }
 
 // Flush does nothing: whoever reads the response gets it when it ends.
 func (r *recorder) Flush() {}
 
 func (r *recorder) Write(b []byte) (int, error) {
-	r.wroteHeader = true
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	if r.discard {
+		r.written += int64(len(b))
+		return len(b), nil
+	}
 	if r.body.Len() < MaxBody+1 {
 		room := MaxBody + 1 - r.body.Len()
 		if len(b) > room {
@@ -362,4 +396,15 @@ func (r *recorder) Write(b []byte) (int, error) {
 		r.body.Write(b)
 	}
 	return len(b), nil
+}
+
+// fileInfo describes a file response from its headers and its size.
+func fileInfo(h http.Header, size int64) *FileInfo {
+	f := &FileInfo{ContentType: h.Get("Content-Type"), Size: size, Disposition: "attachment"}
+	if d, params, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil {
+		f.Disposition = d
+		// ParseMediaType decodes filename* (RFC 8187) into filename.
+		f.Name = params["filename"]
+	}
+	return f
 }
