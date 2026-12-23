@@ -1129,8 +1129,8 @@ button { cursor: pointer; }
 .console-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .kbd-hint { display: none; align-items: center; gap: .2rem; margin-left: auto; color: var(--faint); font-size: .75rem; }
 @media (hover: hover) and (pointer: fine) { .kbd-hint { display: inline-flex; } }
-.console-denied { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: .4rem; }
-.console-denied .i { flex: none; width: .85rem; height: .85rem; margin-top: .1rem; }
+.console-denied, .console-note { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: .4rem; }
+.console-denied .i, .console-note .i { flex: none; width: .85rem; height: .85rem; margin-top: .1rem; }
 
 .result { position: relative; min-height: 9rem; border-top: 1px solid var(--border); background: var(--sunk); }
 .result[aria-busy="true"]::after {
