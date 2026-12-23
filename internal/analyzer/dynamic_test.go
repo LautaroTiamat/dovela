@@ -185,17 +185,58 @@ func apply(id int64, f func(int64) error) error { return f(id) }
 }
 
 // TestLocalFromTable: a local variable that takes a function from a table,
-// directly or in a range loop, is followed.
+// directly, with the comma-ok form or in a range loop, is followed.
 func TestLocalFromTable(t *testing.T) {
 	t.Parallel()
-	f := withChecks(t, "\th := checks[\"min\"]\n\tif err := h(id); err != nil {\n\t\treturn nil, err\n\t}\n\tfor _, hook := range hooks {\n\t\tif err := hook(id); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}", checkMin+`
+	const tables = checkMin + `
 var checks = map[string]func(int64) error{"min": checkMin}
 
 var hooks = []func(int64) error{func(id int64) error { return domain.ErrTooBig }}
+`
+	cases := []struct{ name, body string }{
+		{"direct", "\th := checks[\"min\"]\n\tif err := h(id); err != nil {\n\t\treturn nil, err\n\t}"},
+		{"comma ok", "\th, ok := checks[\"min\"]\n\tif !ok {\n\t\treturn nil, domain.ErrNoteNotFound\n\t}\n\tif err := h(id); err != nil {\n\t\treturn nil, err\n\t}"},
+		{"comma ok, declared", "\tvar h, ok = checks[\"min\"]\n\tif ok {\n\t\tif err := h(id); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := withChecks(t, c.body+"\n\tfor _, hook := range hooks {\n\t\tif err := hook(id); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}", tables)
+			res := run(t, f)
+			clean(t, res, "DOV403", "DOV404")
+			if got := noteErrors(t, res); !hasAll(got, "too_small", "too_big") {
+				t.Errorf("notes.get errors: %v", got)
+			}
+		})
+	}
+}
+
+// TestTypeAssertedFunction: a function taken from an interface value is
+// not followed, with the comma-ok form too.
+func TestTypeAssertedFunction(t *testing.T) {
+	t.Parallel()
+	f := withChecks(t, "\tvar v any = checkMin\n\th, ok := v.(func(int64) error)\n\tif ok {\n\t\tif err := h(id); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}", checkMin)
+	res := run(t, f)
+	got := diagsOf(res, "DOV403")
+	if len(got) != 1 || !strings.Contains(got[0].Message, "the call of h is not followed: h gets a value that the analyzer cannot follow") {
+		t.Fatalf("DOV403: %v", got)
+	}
+}
+
+// TestFuncTypeAdapter: a method of a function type that calls its receiver,
+// as http.HandlerFunc does, is followed where the function is converted.
+func TestFuncTypeAdapter(t *testing.T) {
+	t.Parallel()
+	f := withChecks(t, "\tif err := CheckFunc(checkMin).Check(id); err != nil {\n\t\treturn nil, err\n\t}", checkMin+`
+// CheckFunc adapts a function to a check.
+type CheckFunc func(int64) error
+
+// Check runs f.
+func (f CheckFunc) Check(id int64) error { return f(id) }
 `)
 	res := run(t, f)
 	clean(t, res, "DOV403", "DOV404")
-	if got := noteErrors(t, res); !hasAll(got, "too_small", "too_big") {
+	if got := noteErrors(t, res); !slices.Contains(got, "too_small") {
 		t.Errorf("notes.get errors: %v", got)
 	}
 }
@@ -577,6 +618,39 @@ func unused(code string) error { return fault.NotFound(code, "Unused.") }
 	}
 }
 
+// TestErrorDeclaredByHelper: a package-level variable set by an error
+// helper declares the error: no DOV400, and the endpoints that return the
+// variable, or a copy of it, document its code.
+func TestErrorDeclaredByHelper(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func conflict(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+// ErrLocked is returned for locked notes.
+var ErrLocked = conflict("note_locked", "Locked.")
+
+// ErrFrozen is returned for frozen notes.
+var ErrFrozen = conflict("note_frozen", "Frozen.").WithDetail("Ask an administrator.")
+
+// ErrFrozenLong is a copy with another detail.
+var ErrFrozenLong = ErrFrozen.WithDetail("Try again tomorrow.")
+`
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, domain.ErrLocked\n\t}\n\tif id == 4 {\n\t\treturn nil, domain.ErrFrozenLong\n\t}\n\treturn s.store.Find(ctx, id)")
+	res := run(t, f)
+	clean(t, res, "DOV400", "DOV401", "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_locked", "note_frozen") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_locked" })
+	if i < 0 {
+		t.Fatalf("note_locked is not in the catalog: %+v", res.Manifest.Errors)
+	}
+	if e := res.Manifest.Errors[i]; e.Var != "domain.ErrLocked" || e.Kind != "conflict" || e.Status != 409 || e.Message != "Locked." || !strings.HasPrefix(e.Source, "internal/domain/note.go:") {
+		t.Errorf("note_locked: %+v", e)
+	}
+}
+
 // TestNonConstantKind: a kind that is not a constant is a DOV402 warning;
 // the code is still listed, but not in the catalog.
 func TestNonConstantKind(t *testing.T) {
@@ -614,6 +688,9 @@ func TestUnreachedErrors(t *testing.T) {
 		{"use case without handler", "", "", "\n// Archive archives a note; a consumer calls it.\nfunc (s *Service) Archive(ctx context.Context, id int64) error { return domain.ErrArchived }\n", ""},
 		{"table nothing reads", "", "\nvar archivers = []func() error{func() error { return domain.ErrArchived }}\n", "", `is returned only by the initializer of archivers`},
 		{"only compared", "", "\nfunc (s *Store) archived(err error) bool { return errors.Is(err, domain.ErrArchived) }\n", "", ""},
+		{"table of errors", "", "\nvar byCode = map[int]error{1: domain.ErrArchived}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in byCode, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it`},
+		{"field set by a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p\n}\n", "", `is only stored in p.err by memory.newPurger`},
+		{"stored and returned", "", "\ntype purger struct{ err error }\n\nfunc newPurger() (*purger, error) {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p, domain.ErrArchived\n}\n", "", `is returned only by memory.newPurger, which no endpoint`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -640,6 +717,20 @@ func TestUnreachedErrors(t *testing.T) {
 				t.Errorf("DOV404: %v, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// TestStoredErrorTable: an error kept in a table of errors that an endpoint
+// reads is not followed; DOV404 says that it is stored, not that nothing
+// reaches it.
+func TestStoredErrorTable(t *testing.T) {
+	t.Parallel()
+	f := withChecks(t, "\tif err := byCode[int(id)]; err != nil {\n\t\treturn nil, err\n\t}", "\nvar byCode = map[int]error{1: domain.ErrTooBig}\n")
+	res := run(t, f)
+	clean(t, res, "DOV403")
+	got := diagsOf(res, "DOV404")
+	if len(got) != 1 || !strings.Contains(got[0].Message, `error "too_big" (domain.ErrTooBig) is only stored in byCode`) || !strings.Contains(got[0].Hint, "return the error variable itself") {
+		t.Fatalf("DOV404: %v", got)
 	}
 }
 
@@ -674,6 +765,16 @@ func TestLoadErrorsDeduplicated(t *testing.T) {
 		res := run(t, f)
 		got := diagsOf(res, "DOV002")
 		if len(got) != 1 || got[0].Hint != "" {
+			t.Fatalf("DOV002: %v", got)
+		}
+	})
+	t.Run("error of several lines", func(t *testing.T) {
+		t.Parallel()
+		f := testmod.Base()
+		f["internal/domain/bad.go"] = "package domain\n\nfunc two(a, b int) int { return a + b }\n\nvar _ = two(1)\n"
+		res := run(t, f)
+		got := diagsOf(res, "DOV002")
+		if len(got) != 1 || !strings.Contains(got[0].Message, "not enough arguments in call to two") || !strings.Contains(got[0].Message, "want (int, int)") {
 			t.Fatalf("DOV002: %v", got)
 		}
 	})

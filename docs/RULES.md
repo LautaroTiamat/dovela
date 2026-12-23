@@ -163,12 +163,13 @@ func check(name, value string) error {
 }
 ```
 
-A helper may receive the code as a parameter, as in `func invalid(code, msg string) error`. The rule then checks the calls of the helper. Each call must pass a constant code, and each code passed is documented on the endpoints that make the call.
+A helper may receive the code as a parameter, as in `func invalid(code, msg string) error`. The rule then checks the calls of the helper. Each call must pass a constant code, and each code passed is documented on the endpoints that make the call. A package-level variable whose value is a call of such a helper, as in `var ErrLocked = conflict("note_locked", "Locked.")`, declares the error, as a direct call of `fault.Conflict` would.
 
 **DOV403 — Call not followed** (warning). A function that an endpoint reaches calls a function value, and the analyzer cannot tell which functions the value holds. The errors of that call are not documented. The analyzer follows these values:
 
 - functions passed as arguments, at the call that passes them;
-- functions stored in a package-level variable, as in a table of validators, or in a struct field, when the layers store them as named functions or function literals. Every function stored there counts for every call that reads the variable or the field;
+- functions stored in a package-level variable, as in a table of validators, or in a struct field, when the layers store them as named functions or function literals. Every function stored there counts for every call that reads the variable or the field, also through a local variable, as in `h, ok := checks[name]`;
+- the receiver of a method of a function type, as in `func (f CheckFunc) Check(id int64) error { return f(id) }`, at the code that converts or names the function;
 - calls through a type parameter, at the code that instantiates the generic function or type.
 
 The rule reports a value set outside the layers, for example by `main`, a function registered by a parameter of a function that only `main` calls, and a method of a generic interface called inside generic code. It does not report values whose type returns no error. If the call returns declared errors anyway, list their codes on the statement. An empty `//dovela:returns` states that the call returns no documented error:
@@ -180,7 +181,7 @@ if err := s.OnSave(ctx, c); err != nil {
 }
 ```
 
-**DOV404 — Unreached error** (warning). Code of the layers returns a declared error, but no endpoint and no use case reaches that code, so no endpoint documents the error. Often the error is lost on the way, behind a call that DOV403 reports. The rule does not report errors that no code of the layers returns. If only a scheduled task, a job or a consumer function returns the error, mark its declaration with `//dovela:unreached` and write the reason:
+**DOV404 — Unreached error** (warning). Code of the layers returns a declared error, but no endpoint and no use case reaches that code, so no endpoint documents the error. Often the error is lost on the way, behind a call that DOV403 reports. The rule does not report errors that no code of the layers returns. The analyzer does not follow errors kept in a variable, a map or a struct field, as in `var byCode = map[int]error{1: ErrTooBig}` or `s.err = ErrTooBig`. When code only stores the error, the warning says so. Return the error variable itself, or list its code with `//dovela:returns` on the statement that returns the stored error. If only a scheduled task, a job or a consumer function returns the error, mark its declaration with `//dovela:unreached` and write the reason:
 
 ```go
 // ErrBatchLocked is returned by the nightly import only.
@@ -233,7 +234,7 @@ SQL built this way allows SQL injection. Keep the SQL constant and pass the valu
 rows, err := q.QueryContext(ctx, "SELECT id, title FROM books ORDER BY "+column)
 ```
 
-The line above an `if`, `switch` or `for` covers every call in its header, even when the header spans several lines. It does not cover the body. The rule also follows the helper functions of the layers that return the SQL text, and checks them as if their code were written at the call. An argument that the helper adds to the text, by concatenation, formatting or joining, must be safe at the call, as it would be inline. For example, `where(column)` with `func where(c string) string { return "WHERE " + c }` is reported, while `where("id = 1")` is not. Mark the helper with `//dovela:trustedsql` when its parts are trusted, or mark the statement that calls it.
+The line above an `if`, `switch` or `for` covers every call in its header, even when the header spans several lines. It does not cover the body. The rule also follows the helper functions of the layers that return the SQL text, and checks them as if their code were written at the call. An argument that the helper adds to the text, by concatenation, formatting or joining, must be safe at the call, as it would be inline. For example, `where(column)` with `func where(c string) string { return "WHERE " + c }` is reported, while `where("id = 1")` is not. A helper with a named result and a bare `return` is checked the same way. Mark the helper with `//dovela:trustedsql` when its parts are trusted, or mark the statement that calls it.
 
 **DOV702 — Secret in a response** (warning). A field of a type that a handler returns has a name that looks like a secret, so every response sends that field to the client. The search follows nested structs, pointers, slices, maps and embedded structs. It checks both the Go name and the JSON name. The rule skips fields tagged `json:"-"`, fields that do not hold text, bytes or an integer, such as boolean fields (`HasPassword`), fields whose type encodes itself (`MarshalJSON`, `MarshalText`), and fields of types declared outside the layers. Remove the field from the response type, or tag it with `json:"-"`. Sometimes the client must receive the field, such as the token that a login endpoint issues. In that case, mark the field with `//dovela:public`, either in its doc comment or at the end of its line.
 

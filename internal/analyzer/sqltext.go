@@ -154,10 +154,24 @@ func (a *analysis) sqlHelper(fn *types.Func) *sqlHelperInfo {
 		for i := 0; i < n; i++ {
 			t.params[sig.Params().At(i)] = i != unsafeParam
 		}
+		// A named result is a local variable of the body: a bare return
+		// gives its value.
+		res := sig.Results().At(0)
+		if res.Name() != "" && res.Name() != "_" {
+			t.local[res] = true
+		}
 		safe = true
 		inspectStmts(fd.decl.Body, func(node ast.Node, stmt ast.Stmt) {
 			ret, ok := node.(*ast.ReturnStmt)
-			if !ok || len(ret.Results) == 0 || insideLiteral(fd.decl.Body, ret) {
+			if !ok || insideLiteral(fd.decl.Body, ret) {
+				return
+			}
+			if len(ret.Results) == 0 {
+				if !t.local[res] || a.silenced(fd, stmt, ret, "trustedsql") {
+					return
+				}
+				built = built || t.builtVar(res)
+				safe = safe && t.safeVar(res)
 				return
 			}
 			r0 := ret.Results[0]
@@ -315,6 +329,8 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 					t.assign(l, textSource{tok: tok, x: x.Rhs[i]})
 				case i == 0 && len(x.Rhs) == 1 && isCall(x.Rhs[0]):
 					t.assign(l, textSource{tok: tok, x: x.Rhs[0], first: true})
+				case i == 0 && len(x.Rhs) == 1 && isCommaOk(x.Rhs[0]):
+					t.assign(l, textSource{tok: tok, x: x.Rhs[0]}) // v, ok := m[k]: v gets the value
 				default:
 					t.assign(l, textSource{tok: token.ILLEGAL})
 				}
@@ -331,6 +347,8 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 					t.sources[v] = append(t.sources[v], textSource{tok: token.ASSIGN, x: x.Values[i]})
 				case i == 0 && len(x.Values) == 1 && isCall(x.Values[0]):
 					t.sources[v] = append(t.sources[v], textSource{tok: token.ASSIGN, x: x.Values[0], first: true})
+				case i == 0 && len(x.Values) == 1 && isCommaOk(x.Values[0]):
+					t.sources[v] = append(t.sources[v], textSource{tok: token.ASSIGN, x: x.Values[0]})
 				case len(x.Values) > 0:
 					t.sources[v] = append(t.sources[v], textSource{tok: token.ILLEGAL})
 				}
@@ -405,6 +423,18 @@ func isCall(e ast.Expr) bool {
 	return ok
 }
 
+// isCommaOk reports whether e gives a second boolean result when two
+// variables get it: a map index, a type assertion or a channel receive.
+func isCommaOk(e ast.Expr) bool {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.IndexExpr, *ast.TypeAssertExpr:
+		return true
+	case *ast.UnaryExpr:
+		return x.Op == token.ARROW
+	}
+	return false
+}
+
 // helperOf returns how the function that call calls builds its text, or nil
 // when it is not a helper that the flow follows.
 func (t *textFlow) helperOf(call ast.Expr) *sqlHelperInfo {
@@ -434,18 +464,23 @@ func (t *textFlow) builder(e ast.Expr) *types.Var {
 		return nil
 	}
 	v, ok := t.info.Uses[id].(*types.Var)
-	if !ok {
+	if !ok || !isBuilder(v) {
 		return nil
 	}
+	return v
+}
+
+// isBuilder reports whether v is a strings.Builder or a bytes.Buffer.
+func isBuilder(v *types.Var) bool {
 	n := namedOf(v.Type())
 	if n == nil || n.Obj().Pkg() == nil {
-		return nil
+		return false
 	}
 	switch n.Obj().Pkg().Path() + "." + n.Obj().Name() {
 	case "strings.Builder", "bytes.Buffer":
-		return v
+		return true
 	}
-	return nil
+	return false
 }
 
 // localVar returns the local variable e names, or nil.
@@ -475,30 +510,7 @@ func (t *textFlow) safe(e ast.Expr) bool {
 				return s
 			}
 		}
-		v := t.localVar(x)
-		if v == nil || t.opaque[v] {
-			return false
-		}
-		if s, ok := t.safeMemo[v]; ok {
-			return s
-		}
-		if t.visiting[v] {
-			return true // q = q + "..." depends on the other values of q
-		}
-		t.visiting[v] = true
-		ok := true
-		for _, s := range t.sources[v] {
-			if s.tok == token.ILLEGAL || s.first && t.helperOf(s.x) == nil || !t.safe(s.x) {
-				ok = false
-				break
-			}
-		}
-		if t.builder(x) != nil {
-			ok = ok && t.builderSafe(v)
-		}
-		delete(t.visiting, v)
-		t.safeMemo[v] = ok
-		return ok
+		return t.safeVar(t.localVar(x))
 	case *ast.BinaryExpr:
 		return x.Op == token.ADD && t.safe(x.X) && t.safe(x.Y)
 	case *ast.CompositeLit:
@@ -522,6 +534,33 @@ func (t *textFlow) safe(e ast.Expr) bool {
 		return t.safeCall(x)
 	}
 	return false
+}
+
+// safeVar reports whether every value of the local variable v is safe.
+func (t *textFlow) safeVar(v *types.Var) bool {
+	if v == nil || t.opaque[v] {
+		return false
+	}
+	if s, ok := t.safeMemo[v]; ok {
+		return s
+	}
+	if t.visiting[v] {
+		return true // q = q + "..." depends on the other values of q
+	}
+	t.visiting[v] = true
+	ok := true
+	for _, s := range t.sources[v] {
+		if s.tok == token.ILLEGAL || s.first && t.helperOf(s.x) == nil || !t.safe(s.x) {
+			ok = false
+			break
+		}
+	}
+	if isBuilder(v) {
+		ok = ok && t.builderSafe(v)
+	}
+	delete(t.visiting, v)
+	t.safeMemo[v] = ok
+	return ok
 }
 
 // safeCall reports whether a call returns safe text: a conversion, append,
@@ -611,27 +650,7 @@ func (t *textFlow) built(e ast.Expr) bool {
 	case *ast.BinaryExpr:
 		return x.Op == token.ADD
 	case *ast.Ident:
-		v := t.localVar(x)
-		if v == nil || t.building[v] {
-			return false
-		}
-		t.building[v] = true
-		defer delete(t.building, v)
-		for _, s := range t.sources[v] {
-			switch s.tok {
-			case token.ASSIGN:
-				if s.first && t.helperOf(s.x) == nil {
-					continue
-				}
-				if t.built(s.x) {
-					return true
-				}
-			case token.ADD_ASSIGN:
-				if !t.safe(s.x) {
-					return true
-				}
-			}
-		}
+		return t.builtVar(t.localVar(x))
 	case *ast.CallExpr:
 		if tv, ok := t.info.Types[x.Fun]; ok && tv.IsType() {
 			return len(x.Args) == 1 && t.built(x.Args[0])
@@ -663,6 +682,32 @@ func (t *textFlow) built(e ast.Expr) bool {
 				if t.built(arg) {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// builtVar reports whether the local variable v gets text visibly built from
+// values that are not safe.
+func (t *textFlow) builtVar(v *types.Var) bool {
+	if v == nil || t.building[v] || t.safeVar(v) {
+		return false
+	}
+	t.building[v] = true
+	defer delete(t.building, v)
+	for _, s := range t.sources[v] {
+		switch s.tok {
+		case token.ASSIGN:
+			if s.first && t.helperOf(s.x) == nil {
+				continue
+			}
+			if t.built(s.x) {
+				return true
+			}
+		case token.ADD_ASSIGN:
+			if !t.safe(s.x) {
+				return true
 			}
 		}
 	}

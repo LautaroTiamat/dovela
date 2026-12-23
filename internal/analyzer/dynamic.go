@@ -75,6 +75,7 @@ type dynIndex struct {
 	lhs     map[*ast.Ident]bool // containers written, not read: assignment targets and literal keys
 	params  map[*types.Var]*funcDecl
 	litPars map[*types.Var]bool
+	recvs   map[*types.Var]bool // receivers of declared methods
 	memo    map[*types.Var]*entries
 	closed  map[*types.Var]*entries // readContainer
 	flows   map[*ast.BlockStmt]*textFlow
@@ -115,7 +116,7 @@ func (a *analysis) dyn() *dynIndex {
 	}
 	d := &dynIndex{
 		stores: map[*types.Var][]store{}, sites: map[*types.Func][]callSite{}, lhs: map[*ast.Ident]bool{},
-		params: map[*types.Var]*funcDecl{}, litPars: map[*types.Var]bool{}, memo: map[*types.Var]*entries{},
+		params: map[*types.Var]*funcDecl{}, litPars: map[*types.Var]bool{}, recvs: map[*types.Var]bool{}, memo: map[*types.Var]*entries{},
 		closed: map[*types.Var]*entries{}, flows: map[*ast.BlockStmt]*textFlow{},
 	}
 	a.dynIdx = d
@@ -152,6 +153,18 @@ func (a *analysis) dyn() *dynIndex {
 						fd = a.funcs[fn]
 					}
 					body = x.Body
+					if fd != nil && x.Recv != nil {
+						// A receiver of a function type (func (f CheckFunc)
+						// Check) holds the value that is converted or named
+						// where the method is called: it is followed there.
+						for _, fl := range x.Recv.List {
+							for _, id := range fl.Names {
+								if v, ok := info.Defs[id].(*types.Var); ok {
+									d.recvs[v] = true
+								}
+							}
+						}
+					}
 					if fd != nil {
 						for _, fl := range x.Type.Params.List {
 							for _, id := range fl.Names {
@@ -477,6 +490,12 @@ func (a *analysis) varEntries(c valueCtx, v *types.Var, id *ast.Ident, e *entrie
 		}
 		return
 	}
+	if d.recvs[v] {
+		if !c.call {
+			e.setOpen(fmt.Sprintf("%s gets the receiver of a method at %s, which the analyzer cannot follow", subject, a.source(id.Pos())))
+		}
+		return
+	}
 	if c.body == nil {
 		e.setOpen(fmt.Sprintf("%s gets a value that the analyzer cannot follow at %s", subject, a.source(id.Pos())))
 		return
@@ -650,6 +669,12 @@ func (a *analysis) reachImpl(t types.Type, name string) map[string]bool {
 // written inside it, the functions it names, the containers it reads and
 // whether it runs database statements.
 func (a *analysis) scan(info *types.Info, file *ast.File, body ast.Node, acc *reachAcc) {
+	a.scanSkip(info, file, body, acc, nil)
+}
+
+// scanSkip is scan without the error variables named by the identifiers of
+// skip.
+func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc *reachAcc, skip map[*ast.Ident]bool) {
 	d := a.dyn()
 	cmp := a.comparisons(info, body)
 	if block, ok := body.(*ast.BlockStmt); ok && file != nil {
@@ -670,7 +695,7 @@ func (a *analysis) scan(info *types.Info, file *ast.File, body ast.Node, acc *re
 				acc.callees = append(acc.callees, a.targets(o)...)
 				acc.callees = append(acc.callees, a.instanceOf(info, x, o)...)
 			case *types.Var:
-				if cmp[x] {
+				if cmp[x] || skip[x] {
 					break
 				}
 				if def, ok := a.errVars[o]; ok {
@@ -1014,6 +1039,9 @@ func (a *analysis) unfollowed(fd *funcDecl, call *ast.CallExpr) (string, string)
 			if _, isParam := d.params[v]; isParam || d.litPars[v] {
 				return "", "" // followed where the function is called
 			}
+			if d.recvs[v] {
+				return "", "" // followed where the method is called
+			}
 		}
 	}
 	// The subject of the reason: the variable or the container that holds
@@ -1143,37 +1171,129 @@ func (a *analysis) checkUnreachedErrors() {
 	}
 	// Scanning code that nothing reaches must not document invalid_cursor.
 	defer func(v bool) { a.usesCursor = v }(a.usesCursor)
-	places := map[string][]string{}
-	add := func(acc *reachAcc, place string) {
+	// A place is code that names the error. stored is where it only keeps
+	// the error, without returning it ("" when it returns it).
+	type place struct{ name, stored string }
+	places := map[string][]place{}
+	// add records the codes that nodes name, and which of them the nodes
+	// only store: no code remains when the stores are skipped.
+	add := func(info *types.Info, file *ast.File, nodes []ast.Node, extra []string, name string, stores storedErrors) {
+		acc, rest := newAcc(), newAcc()
+		for _, n := range nodes {
+			a.scan(info, file, n, acc)
+			if len(stores.at) > 0 {
+				a.scanSkip(info, file, n, rest, stores.idents)
+			}
+		}
+		for _, c := range extra {
+			acc.codes[c], rest.codes[c] = true, true
+		}
 		for c := range acc.codes {
-			places[c] = append(places[c], place)
+			p := place{name: name}
+			if at := stores.at[c]; at != "" && !rest.codes[c] {
+				p.stored = at
+			}
+			places[c] = append(places[c], p)
 		}
 	}
 	for _, fn := range a.sortedFuncs() {
 		fd := a.funcs[fn]
-		acc := newAcc()
-		a.scan(fd.pkg.TypesInfo, fd.file, fd.decl.Body, acc)
-		for _, c := range a.returnsCodes(fd.decl.Doc) {
-			acc.codes[c] = true
-		}
-		add(acc, a.funcName(fn))
+		info := fd.pkg.TypesInfo
+		add(info, fd.file, []ast.Node{fd.decl.Body}, a.returnsCodes(fd.decl.Doc), a.funcName(fn), a.assignedErrors(info, fd.decl.Body))
 	}
 	for _, in := range a.initializers() {
-		acc := newAcc()
-		for _, x := range in.values {
-			a.scan(in.pkg.TypesInfo, in.file, x, acc)
+		nodes := make([]ast.Node, len(in.values))
+		for i, x := range in.values {
+			nodes[i] = x
 		}
-		add(acc, "the initializer of "+in.name)
+		add(in.pkg.TypesInfo, in.file, nodes, nil, "the initializer of "+in.name, a.initErrors(in))
 	}
 	for _, e := range a.errOrder {
 		if reached[e.Code] || len(places[e.Code]) == 0 || a.unreachedOK[e.Code] {
 			continue
 		}
 		list := places[e.Code]
-		sort.Strings(list)
+		sort.Slice(list, func(i, j int) bool { return list[i].name < list[j].name })
+		p := list[0]
+		if p.stored != "" {
+			where := p.stored
+			if !strings.HasPrefix(p.name, "the initializer of ") {
+				where += " by " + p.name
+			}
+			a.d.warnf(a.errPos[e.Code], "DOV404", hintStored,
+				"error %q (%s) is only stored in %s, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it", e.Code, e.Var, where)
+			continue
+		}
 		a.d.warnf(a.errPos[e.Code], "DOV404", hintUnreached,
-			"error %q (%s) is returned only by %s, which no endpoint or use case reaches, so no endpoint documents it", e.Code, e.Var, list[0])
+			"error %q (%s) is returned only by %s, which no endpoint or use case reaches, so no endpoint documents it", e.Code, e.Var, p.name)
 	}
+}
+
+// Hint of DOV404 for an error that code only stores.
+const hintStored = "return the error variable itself where the endpoint fails, or list its code with //dovela:returns code on the statement that returns the stored error; if no endpoint returns it, mark the declaration //dovela:unreached and say why"
+
+// storedErrors are the uses of declared errors that keep the error in a
+// variable, a map or a field instead of returning it.
+type storedErrors struct {
+	idents map[*ast.Ident]bool
+	at     map[string]string // by code: where the error is kept, as in s.err
+}
+
+// addStore records that id, when it names a declared error, is kept in at.
+func (a *analysis) addStore(s *storedErrors, info *types.Info, id *ast.Ident, at string) {
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || a.errVars[v] == nil {
+		return
+	}
+	if s.idents == nil {
+		s.idents, s.at = map[*ast.Ident]bool{}, map[string]string{}
+	}
+	s.idents[id] = true
+	if code := a.errVars[v].Code; s.at[code] == "" {
+		s.at[code] = at
+	}
+}
+
+// assignedErrors returns the declared errors that body assigns to a field or
+// to an element of a map or a slice, as a constructor does in s.err =
+// domain.ErrLocked.
+func (a *analysis) assignedErrors(info *types.Info, body *ast.BlockStmt) storedErrors {
+	var s storedErrors
+	ast.Inspect(body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || len(as.Lhs) != len(as.Rhs) {
+			return true
+		}
+		for i, l := range as.Lhs {
+			switch ast.Unparen(l).(type) {
+			case *ast.SelectorExpr, *ast.IndexExpr:
+				if id := funcIdentOf(as.Rhs[i]); id != nil {
+					a.addStore(&s, info, id, types.ExprString(l))
+				}
+			}
+		}
+		return true
+	})
+	return s
+}
+
+// initErrors returns the declared errors that the initializer of a
+// package-level variable keeps outside function literals, as in var byCode =
+// map[int]error{1: domain.ErrTooBig}.
+func (a *analysis) initErrors(in initializer) storedErrors {
+	var s storedErrors
+	for _, x := range in.values {
+		ast.Inspect(x, func(n ast.Node) bool {
+			switch y := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.Ident:
+				a.addStore(&s, in.pkg.TypesInfo, y, in.name)
+			}
+			return true
+		})
+	}
+	return s
 }
 
 // funcName names a function in messages: app.purge, (*app.Service).Purge.

@@ -163,12 +163,13 @@ func check(name, value string) error {
 }
 ```
 
-Una función auxiliar puede recibir el código como parámetro, como en `func invalid(code, msg string) error`. En ese caso la regla comprueba las llamadas a la función. Cada llamada debe pasar un código constante, y cada código que se pasa se documenta en los endpoints que hacen la llamada.
+Una función auxiliar puede recibir el código como parámetro, como en `func invalid(code, msg string) error`. En ese caso la regla comprueba las llamadas a la función. Cada llamada debe pasar un código constante, y cada código que se pasa se documenta en los endpoints que hacen la llamada. Una variable de nivel de paquete cuyo valor es una llamada a esa función, como en `var ErrLocked = conflict("note_locked", "Locked.")`, declara el error, igual que una llamada directa a `fault.Conflict`.
 
 **DOV403 — Llamada no seguida** (advertencia). Una función que alcanza un endpoint llama a un valor de función, y el analizador no puede saber qué funciones contiene ese valor. Los errores de esa llamada no se documentan. El analizador sigue estos valores:
 
 - las funciones que se pasan como argumentos, en la llamada que las pasa;
-- las funciones guardadas en una variable de nivel de paquete, como una tabla de validadores, o en un campo de un struct, cuando las capas guardan funciones con nombre o literales de función. Cada función guardada cuenta para cada llamada que lee la variable o el campo;
+- las funciones guardadas en una variable de nivel de paquete, como una tabla de validadores, o en un campo de un struct, cuando las capas guardan funciones con nombre o literales de función. Cada función guardada cuenta para cada llamada que lee la variable o el campo, también a través de una variable local, como en `h, ok := checks[name]`;
+- el receptor de un método de un tipo función, como en `func (f CheckFunc) Check(id int64) error { return f(id) }`, en el código que convierte o nombra la función;
 - las llamadas a través de un parámetro de tipo, en el código que instancia la función o el tipo genérico.
 
 La regla informa un valor que se asigna fuera de las capas, por ejemplo en `main`, una función registrada a través de un parámetro de una función que solo llama `main`, y un método de una interfaz genérica llamado dentro de código genérico. No informa los valores cuyo tipo no devuelve un error. Si la llamada devuelve errores declarados, indica sus códigos en la sentencia. Un `//dovela:returns` vacío indica que la llamada no devuelve ningún error documentado:
@@ -180,7 +181,7 @@ if err := s.OnSave(ctx, c); err != nil {
 }
 ```
 
-**DOV404 — Error no alcanzado** (advertencia). Código de las capas devuelve un error declarado, pero ningún endpoint ni caso de uso alcanza ese código, así que ningún endpoint documenta el error. Muchas veces el error se pierde en el camino, detrás de una llamada que informa DOV403. La regla no informa los errores que ningún código de las capas devuelve. Si solo una tarea programada, un trabajo o una función de un consumidor devuelve el error, marca su declaración con `//dovela:unreached` y escribe el motivo:
+**DOV404 — Error no alcanzado** (advertencia). Código de las capas devuelve un error declarado, pero ningún endpoint ni caso de uso alcanza ese código, así que ningún endpoint documenta el error. Muchas veces el error se pierde en el camino, detrás de una llamada que informa DOV403. La regla no informa los errores que ningún código de las capas devuelve. El analizador no sigue los errores guardados en una variable, un map o un campo de un struct, como en `var byCode = map[int]error{1: ErrTooBig}` o `s.err = ErrTooBig`. Cuando el código solo guarda el error, la advertencia lo indica. Devuelve la variable del error directamente, o indica su código con `//dovela:returns` en la sentencia que devuelve el error guardado. Si solo una tarea programada, un trabajo o una función de un consumidor devuelve el error, marca su declaración con `//dovela:unreached` y escribe el motivo:
 
 ```go
 // ErrBatchLocked solo lo devuelve la importación nocturna.
@@ -233,7 +234,7 @@ El SQL construido de esta forma permite la inyección de SQL. Mantén el SQL con
 rows, err := q.QueryContext(ctx, "SELECT id, title FROM books ORDER BY "+column)
 ```
 
-La línea anterior a un `if`, un `switch` o un `for` cubre cada llamada de su encabezado, aunque el encabezado ocupe varias líneas. No cubre el cuerpo. La regla también sigue las funciones auxiliares de las capas que devuelven el texto SQL, y las comprueba como si su código estuviera escrito en la llamada. Un argumento que la función auxiliar agrega al texto, por concatenación, con formato o con una unión, debe ser seguro en la llamada, igual que si estuviera escrito en línea. Por ejemplo, `where(column)` con `func where(c string) string { return "WHERE " + c }` se informa, mientras que `where("id = 1")` no. Marca la función auxiliar con `//dovela:trustedsql` cuando sus partes son de confianza, o marca la sentencia que la llama.
+La línea anterior a un `if`, un `switch` o un `for` cubre cada llamada de su encabezado, aunque el encabezado ocupe varias líneas. No cubre el cuerpo. La regla también sigue las funciones auxiliares de las capas que devuelven el texto SQL, y las comprueba como si su código estuviera escrito en la llamada. Un argumento que la función auxiliar agrega al texto, por concatenación, con formato o con una unión, debe ser seguro en la llamada, igual que si estuviera escrito en línea. Por ejemplo, `where(column)` con `func where(c string) string { return "WHERE " + c }` se informa, mientras que `where("id = 1")` no. Una función auxiliar con un resultado con nombre y un `return` sin valores se comprueba de la misma forma. Marca la función auxiliar con `//dovela:trustedsql` cuando sus partes son de confianza, o marca la sentencia que la llama.
 
 **DOV702 — Secreto en una respuesta** (advertencia). Un campo de un tipo que devuelve un handler tiene un nombre que parece de un secreto, por lo que cada respuesta envía ese campo al cliente. La búsqueda sigue structs anidadas, punteros, slices, maps y structs incrustadas. Comprueba tanto el nombre en Go como el nombre en JSON. La regla omite los campos con la etiqueta `json:"-"`, los campos que no contienen texto, bytes ni un entero, como los campos booleanos (`HasPassword`), los campos cuyo tipo se codifica a sí mismo (`MarshalJSON`, `MarshalText`) y los campos de tipos declarados fuera de las capas. Quita el campo del tipo de la respuesta, o agrégale la etiqueta `json:"-"`. A veces el cliente debe recibir el campo, como el token que emite un endpoint de inicio de sesión. En ese caso, marca el campo con `//dovela:public`, en su comentario de documentación o al final de su línea.
 

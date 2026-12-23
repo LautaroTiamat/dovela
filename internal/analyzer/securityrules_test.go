@@ -290,6 +290,24 @@ func filter(c string) (string, []any) { return "WHERE " + c + " = ?", nil }
 func returnTrusted(c string) string {
 	return "ORDER BY " + c //dovela:trustedsql the column is checked by the caller
 }
+
+func named(c string) (q string) {
+	q = "WHERE " + c
+	return
+}
+
+func namedOrder(desc bool) (q string, args []any) {
+	q = "ORDER BY id"
+	if desc {
+		q += " DESC"
+	}
+	return
+}
+
+func namedTrusted(c string) (q string) {
+	q = "ORDER BY " + c
+	return //dovela:trustedsql the column is checked by the caller
+}
 `
 	cases := []struct {
 		name, body string
@@ -307,6 +325,11 @@ func returnTrusted(c string) string {
 		{"first of two results", "q, args := filter(col)\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 1},
 		{"first of two results, constant", "q, args := filter(\"id\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 0},
 		{"directive at the call", "//dovela:trustedsql the column comes from an allowlist\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+where(col))", 0},
+		{"bare return", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+named(col))`, 1},
+		{"bare return, constant argument", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+named("id = 1"))`, 0},
+		{"bare return, constant parts", "q, _ := namedOrder(text != \"\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q)", 0},
+		{"bare return, trusted", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+namedTrusted(col))`, 0},
+		{"comma ok from a constant table", "sorts := map[string]string{\"id\": \"id\", \"title\": \"title\"}\n\tc, ok := sorts[col]\n\tif !ok {\n\t\treturn\n\t}\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+c)", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

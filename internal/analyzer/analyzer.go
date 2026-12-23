@@ -424,21 +424,34 @@ func (a *analysis) loadErrors(p *packages.Package) []Diagnostic {
 				var rest []string
 				all := true
 				var first []string
+				// An error of several lines (have and want of a call)
+				// continues on indented lines: the type checker reports it
+				// as one message.
+				type group struct {
+					m   []string
+					msg string
+				}
+				var groups []group
 				for _, line := range lines[1:] {
 					m := listLine.FindStringSubmatch(line)
-					if m == nil {
+					indented := strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ")
+					if indented && len(groups) > 0 {
+						groups[len(groups)-1].msg += "\n" + line
+					} else if m != nil {
+						groups = append(groups, group{m: m, msg: m[4]})
+					} else {
 						all = false
-						rest = append(rest, line)
-						continue
 					}
-					n, _ := strconv.Atoi(m[2])
-					if !matches(located{m[1], n, m[4]}) {
-						all = false
-					}
-					if first == nil {
+					if m != nil && !indented && first == nil {
 						first = m
 					} else {
 						rest = append(rest, line)
+					}
+				}
+				for _, g := range groups {
+					n, _ := strconv.Atoi(g.m[2])
+					if !matches(located{g.m[1], n, g.msg}) {
+						all = false
 					}
 				}
 				if all {
