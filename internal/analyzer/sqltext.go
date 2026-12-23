@@ -13,7 +13,8 @@ import (
 // the function visibly builds is reported: a constant, a variable assembled
 // from constants (the usual "WHERE a = ?" + " AND b = ?" of an optional
 // filter), numbers and placeholders are fine, and so is text the function
-// receives, whose origin it cannot see. A helper of the module that returns
+// receives, whose origin it cannot see; what the function assigns or adds to
+// a parameter is followed like any other assignment. A helper of the module that returns
 // SQL text is read as if its code were written at the call: an argument that
 // the helper builds into the text must be safe where the helper is called.
 
@@ -63,6 +64,7 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 			if flow == nil {
 				flow = newTextFlow(info, fd.decl.Body)
 				flow.helper = a.sqlHelper
+				flow.receive(fn.Type().(*types.Signature), func(int) bool { return false })
 			}
 			if !flow.built(arg) || a.silenced(fd, stmt, call, "trustedsql") {
 				return
@@ -150,10 +152,7 @@ func (a *analysis) sqlHelper(fn *types.Func) *sqlHelperInfo {
 	eval := func(unsafeParam int) (built, safe bool) {
 		t := newTextFlow(fd.pkg.TypesInfo, fd.decl.Body)
 		t.helper = a.sqlHelper
-		t.params = map[*types.Var]bool{}
-		for i := 0; i < n; i++ {
-			t.params[sig.Params().At(i)] = i != unsafeParam
-		}
+		t.receive(sig, func(i int) bool { return i != unsafeParam })
 		// A named result is a local variable of the body: a bare return
 		// gives its value.
 		res := sig.Results().At(0)
@@ -292,8 +291,8 @@ type textSource struct {
 // textFlow follows how the local variables of one function get their text.
 type textFlow struct {
 	info *types.Info
-	// params are the parameters of a helper whose text is followed, true
-	// when the parameter counts as safe (see sqlHelper).
+	// params are the parameters of the function, true when the parameter
+	// counts as safe (see receive and sqlHelper).
 	params map[*types.Var]bool
 	// helper returns how a function of the layers builds the text it
 	// returns, or nil (see sqlHelper).
@@ -392,6 +391,19 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 		return true
 	})
 	return t
+}
+
+// receive records the parameters of sig, whose first value comes from the
+// caller: safe reports whether the parameter i counts as safe. A parameter is
+// also a local variable of the body, so the values that the body assigns to
+// it are followed as well.
+func (t *textFlow) receive(sig *types.Signature, safe func(int) bool) {
+	t.params = map[*types.Var]bool{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := sig.Params().At(i)
+		t.params[p] = safe(i)
+		t.local[p] = true
+	}
 }
 
 // assign records that the target l gets the value s.
@@ -507,7 +519,7 @@ func (t *textFlow) safe(e ast.Expr) bool {
 	case *ast.Ident:
 		if p, ok := t.info.Uses[x].(*types.Var); ok {
 			if s, isParam := t.params[p]; isParam {
-				return s
+				return s && t.safeVar(p)
 			}
 		}
 		return t.safeVar(t.localVar(x))

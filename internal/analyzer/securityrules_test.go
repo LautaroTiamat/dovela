@@ -308,6 +308,21 @@ func namedTrusted(c string) (q string) {
 	q = "ORDER BY " + c
 	return //dovela:trustedsql the column is checked by the caller
 }
+
+func addFilter(q, c string) string {
+	q += " AND " + c + " = ?"
+	return q
+}
+
+func order(c string) string {
+	c = "ORDER BY " + c
+	return c
+}
+
+func limit(q string) string {
+	q += " LIMIT 10"
+	return q
+}
 `
 	cases := []struct {
 		name, body string
@@ -329,6 +344,15 @@ func namedTrusted(c string) (q string) {
 		{"bare return, constant argument", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+named("id = 1"))`, 0},
 		{"bare return, constant parts", "q, _ := namedOrder(text != \"\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q)", 0},
 		{"bare return, trusted", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+namedTrusted(col))`, 0},
+		{"parameter added to", "_, _ = s.db.QueryContext(ctx, addFilter(\"SELECT * FROM notes WHERE 1=1\", col))", 1},
+		{"parameter added to, assigned", "q := addFilter(\"SELECT * FROM notes WHERE 1=1\", col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter added to, constant", "q := addFilter(\"SELECT * FROM notes WHERE 1=1\", \"title\")\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"parameter reassigned", "q := order(col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter reassigned, constant", "q := order(\"id\")\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"received text with a constant added", "_, _ = s.db.QueryContext(ctx, limit(text))", 0},
+		{"parameter of the caller added to", "text += \" AND \" + col\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller reassigned", "text = \"SELECT * FROM notes WHERE c = '\" + col + \"'\"\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller, constant added", "text += \" AND id = ?\"\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
 		{"comma ok from a constant table", "sorts := map[string]string{\"id\": \"id\", \"title\": \"title\"}\n\tc, ok := sorts[col]\n\tif !ok {\n\t\treturn\n\t}\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+c)", 0},
 	}
 	for _, c := range cases {
