@@ -129,9 +129,10 @@ func ClientIP(ctx context.Context) string {
 // UserAgent returns the User-Agent of the request of ctx, as the client sent
 // it, without control or format characters or invalid UTF-8 and cut to at
 // most 512 bytes; "" without one. Calls made with Server.Invoke have the
-// User-Agent of Call.Header: grpcdovela never fills it in, and messaging only
-// from the route's headers or, for an operation that declares a User-Agent
-// header parameter, from the message. The messages of a WebSocket have the
+// User-Agent of Call.Header. grpcdovela and messaging fill it in only for an
+// operation that declares a User-Agent header parameter, from a field of the
+// gRPC request or from the message, and messaging also from the route's
+// headers. The messages of a WebSocket have the
 // one of the request that opened it, and a request sent or simulated from the
 // docs UI has the one of the reader's browser. Clients choose it freely:
 // record it, never trust it.

@@ -137,7 +137,7 @@ DOCS_LANGUAGE=es   # la documentación se abre en español
 
 Los diagramas, incluidas las descargas en SVG y Mermaid, usan el idioma del lector. El texto que proviene de tu código, como los resúmenes, las descripciones y los mensajes de error, se muestra tal como está escrito.
 
-[`examples/bookstore`](examples/bookstore) es una aplicación completa con siete endpoints, entre ellos un stream de eventos y un WebSocket. Usa transacciones, SQLite y simulaciones. [`examples/bookstore-sql`](examples/bookstore-sql) construye el mismo catálogo sobre `database/sql` con SQL escrito a mano. Tiene cinco endpoints, sin el stream de eventos ni el WebSocket.
+[`examples/bookstore`](examples/bookstore) es una aplicación completa con ocho endpoints, entre ellos un stream de eventos, un WebSocket y una exportación CSV. Usa transacciones, SQLite y simulaciones. [`examples/bookstore-sql`](examples/bookstore-sql) construye el mismo catálogo sobre `database/sql` con SQL escrito a mano. Tiene cinco endpoints, sin el stream de eventos, el WebSocket ni la exportación CSV.
 
 ## Comandos
 

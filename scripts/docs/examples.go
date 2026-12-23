@@ -55,7 +55,7 @@ var packageOf = map[string]string{}
 
 func init() {
 	for _, p := range []string{
-		"bytes", "context", "database/sql", "encoding/csv", "errors", "fmt", "iter", "log", "log/slog", "net/http", "strconv", "testing", "time",
+		"bytes", "context", "database/sql", "encoding/csv", "errors", "fmt", "iter", "log", "log/slog", "net/http", "strconv", "strings", "testing", "time",
 		"gorm.io/gorm",
 		dovela, dovela + "/etag", dovela + "/fault", dovela + "/live", dovela + "/messaging", dovela + "/page", dovela + "/rt", dovela + "/schedule",
 		dovela + "/contrib/gormdovela", dovela + "/contrib/gormdovela/postgres", dovela + "/contrib/gormdovela/sqlserver",

@@ -168,6 +168,8 @@ Some settings work but need attention. The service logs them as warnings at star
 - Docs roles (`DOCS_READ_ROLES`, `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES`, `DOCS_DEAD_LETTER_ROLES`, `DOCS_TASK_ROLES`) without single sign-on.
 - The dead-letters page (`WithDeadLetters`) without `DOCS_DEAD_LETTER_ROLES`, or the scheduled tasks page (`WithTasks`) without `DOCS_TASK_ROLES`, in production or with single sign-on.
 - Event-stream endpoints while `HTTP_MAX_CONNECTIONS` is set and `HTTP_MAX_STREAMS` is `0` or is not below it. In this case, streams could take every connection. When the memory guard sets the cap, the stream limit is lowered on its own, so no warning is needed.
+- `AUDIT_USER_AGENT` while the audit log is off (`AUDIT_LOG` or `WithAuditSink`).
+- `HTTP_MAX_FILE_BYTES` over an eighth of the memory limit, when an endpoint answers with a file. A few large files at once could use up the memory.
 
 ## HTTPS, hosts and connections
 

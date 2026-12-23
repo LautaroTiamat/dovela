@@ -195,16 +195,44 @@ func (r *Result) Problem() *Problem {
 	if r.OK() {
 		return nil
 	}
-	var p problem
-	if err := json.Unmarshal(r.Body, &p); err != nil || p.Code == "" {
-		p = problem{Code: "http_" + strconv.Itoa(r.Status), Title: http.StatusText(r.Status)}
+	// The extensions are read apart: a document that a handler writes itself
+	// may hold other values there, which must not cost the rest of it.
+	var doc struct {
+		problem
+		Extensions json.RawMessage `json:"extensions"`
 	}
-	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID, Extensions: p.Extensions}
+	p := &doc.problem
+	if err := json.Unmarshal(r.Body, &doc); err != nil || p.Code == "" {
+		*p = problem{Code: "http_" + strconv.Itoa(r.Status), Title: http.StatusText(r.Status)}
+		doc.Extensions = nil
+	}
+	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID, Extensions: stringMembers(doc.Extensions)}
 	if out.RequestID == "" {
 		out.RequestID = r.Header.Get("X-Request-Id")
 	}
 	if s, err := strconv.Atoi(r.Header.Get("Retry-After")); err == nil && s > 0 {
 		out.RetryAfter = time.Duration(s) * time.Second
+	}
+	return out
+}
+
+// stringMembers returns the members of a JSON object whose values are
+// strings, or nil when there are none or raw is not an object.
+func stringMembers(raw json.RawMessage) map[string]string {
+	var all map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &all) != nil {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range all {
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(all))
+		}
+		out[k] = s
 	}
 	return out
 }

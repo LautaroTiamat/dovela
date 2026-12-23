@@ -168,6 +168,8 @@ Algunos ajustes funcionan, pero requieren atención. El servicio los registra co
 - Roles de la documentación (`DOCS_READ_ROLES`, `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES`, `DOCS_DEAD_LETTER_ROLES`, `DOCS_TASK_ROLES`) sin inicio de sesión único.
 - La página de mensajes muertos (`WithDeadLetters`) sin `DOCS_DEAD_LETTER_ROLES`, o la página de tareas programadas (`WithTasks`) sin `DOCS_TASK_ROLES`, en producción o con inicio de sesión único.
 - Endpoints de streams de eventos mientras `HTTP_MAX_CONNECTIONS` está definida y `HTTP_MAX_STREAMS` es `0` o no está por debajo de ella. En este caso, los streams podrían ocupar todas las conexiones. Cuando la protección de memoria fija el tope, el límite de streams se reduce solo, así que no hace falta la advertencia.
+- `AUDIT_USER_AGENT` mientras el registro de auditoría está apagado (`AUDIT_LOG` o `WithAuditSink`).
+- `HTTP_MAX_FILE_BYTES` por encima de un octavo del límite de memoria, cuando un endpoint responde con un archivo. Unos pocos archivos grandes a la vez podrían agotar la memoria.
 
 ## HTTPS, hosts y conexiones
 

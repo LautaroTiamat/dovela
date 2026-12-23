@@ -365,7 +365,7 @@ func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dov
 	w := csv.NewWriter(&buf)
 	_ = w.Write([]string{"id", "title", "author"})
 	for _, b := range books {
-		_ = w.Write([]string{strconv.FormatInt(b.ID, 10), b.Title, b.Author})
+		_ = w.Write([]string{strconv.FormatInt(b.ID, 10), cell(b.Title), cell(b.Author)})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -373,9 +373,17 @@ func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dov
 	}
 	return dovela.File{Name: "books.csv", ContentType: "text/csv; charset=utf-8", Data: buf.Bytes()}, nil
 }
+
+// cell keeps a spreadsheet from reading text as a formula.
+func cell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
 ```
 
-A CSV file that holds text from users should not let a spreadsheet read that text as a formula. The bookstore example puts a quote before every value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return.
+A CSV file that holds text from users should not let a spreadsheet read that text as a formula. The `cell` function above puts a quote before every value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, as the bookstore example does.
 
 To choose the status or to add headers, return a `dovela.Response[dovela.File]`. The next handler sends a large invoice from object storage with a `303` redirect. The `ETag` lets the client ask again with `If-None-Match` and get `304 Not Modified` (see [Conditional requests](#conditional-requests-etag)). `Cache-Control: private, no-cache` lets the browser keep the file, but makes it ask again before it uses the file.
 
@@ -408,8 +416,8 @@ func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) 
 
 - **Headers.** `Content-Type` is `File.ContentType`. Its media type must be one that `//dovela:file` declares, and parameters such as a charset may follow it. `Content-Length` is the size of `Data`. `Content-Disposition` is built from `File.Name`. As for every response, `X-Content-Type-Options: nosniff` stops the browser from guessing another type, and `Cache-Control: no-store` is sent unless the handler sets another value. Dovela writes `Content-Type`, `Content-Length` and `Content-Disposition` itself. A handler that sets one of them through `dovela.Response`, or that returns a type it did not declare, gets `500 internal_error`, and the log says why.
 - **Name.** Dovela keeps only the part of the name after the last `/` or `\`. Control and format characters, and the characters `<>:"|?*`, become `_`. They are never dropped, so `report.pdf\x00.html` does not become `report.pdf.html`. Spaces and dots at the ends are removed, and a name longer than 255 bytes is cut, keeping its extension. A name with characters outside ASCII is sent twice: as an ASCII name with `_` in their place, and as `filename*` in UTF-8 (RFC 8187). An empty name sends no name, and the browser chooses one. Dovela does not check that the extension of the name matches the media type.
-- **Shown or saved.** A file is an attachment, which the browser saves. With `Inline: true`, the browser shows it instead, but only for PDF, plain text, CSV, and PNG, JPEG, GIF, WebP and AVIF images. Do not set `Inline` for a PDF that a user uploaded: the browser would show it under the address of the API.
-- **Active types.** Every other type, such as HTML, SVG, XML or JavaScript, is always an attachment, even with `Inline`. It also gets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` and `X-Frame-Options: DENY`. A browser that shows such a file anyway runs no script in it. A handler that sets either header on such a file gets `500 internal_error`. The handler of a PDF, text, CSV or image may set both headers, to show the file in a frame of its own front end. Keep the rest of the policy of the API and change only `frame-ancestors`: send `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'` with `X-Frame-Options: SAMEORIGIN`. Dovela sends the policy that the handler sets as it is, so a policy without `default-src 'none'` loses that protection. An inline PDF without its own policy gets `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, because some browsers show a PDF as an object of the page.
+- **Shown or saved.** A file is an attachment, which the browser saves. With `Inline: true`, the browser shows it instead, but only for PDF, plain text, CSV, and PNG, JPEG, GIF, WebP and AVIF images. The browser still decides: Chrome and Firefox save a CSV file even when it is inline. Do not set `Inline` for a PDF that a user uploaded: the browser would show it under the address of the API.
+- **Active types.** Every other type, such as HTML, SVG, XML or JavaScript, is always an attachment, even with `Inline`. It also gets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` and `X-Frame-Options: DENY`. A browser that shows such a file anyway runs no script in it. A handler that sets either header on such a file gets `500 internal_error`. The handler of a PDF, text, CSV or image may set both headers, to show the file in a frame of its own front end. Keep the rest of the policy of the API and change only `frame-ancestors`: send `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'` with `X-Frame-Options: SAMEORIGIN`. For an inline PDF, keep `object-src 'self'` too: `default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'`. Dovela sends the policy that the handler sets as it is, so a policy without `default-src 'none'` loses that protection. An inline PDF without its own policy gets `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, because some browsers show a PDF as an object of the page.
 - **Size and time.** `HTTP_MAX_FILE_BYTES` (16 MiB by default) is the largest file that a handler can answer with. A larger file is not sent: the client gets `500 internal_error`, and the log names the file and its size. The handler builds the file within `HTTP_REQUEST_TIMEOUT`. When the memory guard bounds request bodies (`HTTP_BODY_MEMORY`), the size of the file is taken from that budget while the file is written. The room that the body of the same request holds counts toward the file, so a `POST` that answers with a file needs room only for the larger of the two. When the budget is full, the client gets `503 overloaded` with `Retry-After`. The whole response must be written within `HTTP_WRITE_TIMEOUT` (35 seconds), which also counts the time of the handler. At 1 MB per second, 16 MiB take about 17 seconds. For larger files or slow clients, keep the file in object storage and answer with a `303` redirect, as above.
 - **Requests.** A `HEAD` request gets the headers without the bytes. `Range` is ignored: the client always gets the whole file with `200`. `Accept` is ignored, as for JSON. To let the client choose a format, use an input field, such as ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. When `Data` is already compressed, the handler may set `Content-Encoding`. `Content-Length` is then the size of the compressed bytes.
 - **Documentation.** OpenAPI and the docs describe the success response by media type, as binary content, with its `Content-Disposition` header. The docs console and the simulations show the name, the type and the size of the file, not its bytes.
