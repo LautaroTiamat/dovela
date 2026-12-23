@@ -97,9 +97,14 @@ import (
 	"example.com/app/domain"
 
 	"github.com/LautaroTiamat/dovela/live"
+	"github.com/LautaroTiamat/dovela/page"
 )
 
 type CreateBook struct{ Title, ISBN string }
+
+type BookStore interface {
+	List(context.Context, page.Request) ([]domain.Book, int64, error)
+}
 
 type Catalog interface {
 	AddBook(context.Context, CreateBook) (*domain.Book, error)
@@ -326,6 +331,16 @@ var q *sql.DB
 var a page.After
 var books []Book
 var err error
+-- docs/CONVENTIONS.md: func pageOf[T, D any] --
+type Book struct{}
+type ListBooksInput struct{ Page, Size int }
+type BookHandler struct {
+	catalog interface {
+		Books(context.Context, page.Request) (page.Result[domain.Book], error)
+	}
+}
+
+func toBook(domain.Book) Book { return Book{} }
 -- docs/DATABASES.md: queries.New( --
 type BookStore struct{ db *sql.DB }
 -- docs/DATABASES.md: sqldovela.WithinTx(ctx, u.db, fn) --

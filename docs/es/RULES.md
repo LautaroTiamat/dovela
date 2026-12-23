@@ -63,7 +63,7 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 
 **DOV001 — Archivo de proyecto inválido.** El archivo `dovela.json` no existe o está mal formado, o tiene campos desconocidos o valores inválidos. El mensaje indica el campo. [CONVENTIONS.md](CONVENTIONS.md#dovelajson) enumera los valores aceptados.
 
-**DOV002 — El paquete no compila.** Un paquete de una capa no se pudo cargar o no pasó la comprobación de tipos. Corrige primero el error del compilador. El analizador solo lee código que compila. Algunos mensajes traen una sugerencia. Un tipo genérico usado sin sus argumentos de tipo, como en `type Page = page.Page`, necesita un alias genérico: `type Page[T any] = page.Page[T]`. Cuando un paquete no se puede importar, el mensaje da el motivo, por ejemplo un requisito de módulo que falta.
+**DOV002 — El paquete no compila.** Un paquete de una capa no se pudo cargar o no pasó la comprobación de tipos. Corrige primero el error del compilador. El analizador solo lee código que compila. Algunos mensajes traen una sugerencia. Un tipo genérico usado sin sus argumentos de tipo, como en `type Page = page.Result`, necesita un alias genérico: `type Page[T any] = page.Result[T]`. Cuando un paquete no se puede importar, el mensaje da el motivo, por ejemplo un requisito de módulo que falta.
 
 **DOV003 — Capa vacía.** Un patrón de `layers` no coincide con ningún paquete. Corrige la ruta o crea el paquete.
 

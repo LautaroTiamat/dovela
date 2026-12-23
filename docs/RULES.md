@@ -63,7 +63,7 @@ When there are errors, the command prints the number of errors and warnings and 
 
 **DOV001 — Invalid project file.** The file `dovela.json` is missing or malformed, or it has unknown fields or invalid values. The message names the field. [CONVENTIONS.md](CONVENTIONS.md#dovelajson) lists the accepted values.
 
-**DOV002 — Package does not compile.** A package of a layer could not be loaded or did not pass type checking. Fix the compiler error first. The analyzer reads only code that compiles. Some messages come with a hint. A generic type used without its type arguments, as in `type Page = page.Page`, needs a generic alias: `type Page[T any] = page.Page[T]`. When a package cannot be imported, the message gives the reason, such as a missing module requirement.
+**DOV002 — Package does not compile.** A package of a layer could not be loaded or did not pass type checking. Fix the compiler error first. The analyzer reads only code that compiles. Some messages come with a hint. A generic type used without its type arguments, as in `type Page = page.Result`, needs a generic alias: `type Page[T any] = page.Result[T]`. When a package cannot be imported, the message gives the reason, such as a missing module requirement.
 
 **DOV003 — Empty layer.** A pattern in `layers` does not match any package. Correct the path or create the package.
 

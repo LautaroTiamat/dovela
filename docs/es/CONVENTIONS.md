@@ -112,7 +112,7 @@ Devuelve la variable tal cual, o una copia con más contexto. Estos métodos cre
 
 También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
 
-El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Una comparación, como `errors.Is(err, ErrBookNotFound)` o `err == ErrBookNotFound`, no cuenta como devolver el error, salvo que la rama devuelva el error comparado. El analizador también sigue las funciones guardadas en tablas y en campos de structs, y las llamadas a través de parámetros de tipo (ver [DOV403](RULES.md)). Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, se documenta con su estado cuando su código es constante, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud.
+El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Una comparación, como `errors.Is(err, ErrBookNotFound)` o `err == ErrBookNotFound`, no cuenta como devolver el error, salvo que la rama devuelva el error comparado. El analizador también sigue las funciones guardadas en tablas y en campos de structs, y las llamadas a través de parámetros de tipo (ver [DOV403](RULES.md)). Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, se documenta con su estado cuando su código es constante, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud. El análisis no depende de los valores. [Errores del código compartido](#errores-del-código-compartido) explica qué significa esto para el código que atiende a muchos recursos.
 
 ### Extensiones de error
 
@@ -293,7 +293,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:returns`, `//dovela:unreached` y `//dovela:noidempotency`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 
@@ -343,6 +343,8 @@ El cuerpo JSON debe enviarse con el tipo de contenido `application/json` u otro 
 ### Salida
 
 La salida puede ser cualquier tipo que se pueda codificar como JSON (DOV111). No se admiten los siguientes tipos: canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no sean cadenas, enteros o tipos que se codifican como texto. Los comentarios de los campos y las etiquetas `example` se convierten en el esquema de la respuesta en la documentación y en OpenAPI. Para responder con un archivo en lugar de JSON, consulta [Archivos](#archivos). Una salida que es un lector, como `io.Reader` o `*os.File`, la informa DOV114, porque JSON la escribe como `{}`.
+
+Los tipos genéricos funcionan como salidas y como cuerpos. El esquema toma su nombre del tipo y de sus argumentos de tipo. Por ejemplo, `Item[Book]` se convierte en `ItemOfBook`. Los alias de tipo genéricos también funcionan, como en `type Page[T any] = page.Result[T]`. El alias debe declarar los parámetros de tipo. Sin ellos, como en `type Page = page.Result`, el código no compila (DOV002). El esquema conserva el nombre del tipo que el alias representa (`ResultOfBook`), no el nombre del alias. `page.Result` no tiene etiquetas JSON, así que sus campos aparecen como `Items`, `Total` y `Page`. Para otros nombres, declara un tipo genérico propio (consulta [Muchos endpoints parecidos](#muchos-endpoints-parecidos)).
 
 ### Archivos
 
@@ -610,6 +612,162 @@ if len(books) > a.Size {
 Un cursor que no se puede leer, que tiene más de 8 KiB o que se creó para un orden distinto recibe `400 invalid_cursor`, en inglés o en español. `EncodeCursor` falla con una clave nula y cuando el cursor tendría más de 8 KiB. El analizador documenta `invalid_cursor` en cada endpoint que llama a `FindAfter` o `DecodeCursor`, o que devuelve `page.ErrInvalidCursor`. `FindPageByKeys` nunca lee un cursor, así que no agrega este error. Como en `FindPage` y `FindAfter`, su consulta debe empezar en `gormdovela.Conn` (DOV500), y sus tablas aparecen como leídas.
 
 Un cursor es texto base64 que contiene los valores de las claves de orden del último elemento. Los clientes pueden leerlo y falsificarlo. Un cursor falsificado solo mueve el inicio de la página, dentro de las filas que la consulta ya permite. Sin embargo, cualquiera puede leer los valores de un cursor. Ordena solo por columnas que el cliente tiene permitido ver, y nunca por un valor secreto.
+
+## Muchos endpoints parecidos
+
+Algunos servicios exponen muchos recursos con las mismas operaciones. Un ejemplo son los datos maestros de un sistema de gestión, con operaciones para listar, obtener, crear, modificar y dar de baja en cien tablas. Esta sección explica cómo escribir un servicio así con Dovela.
+
+### Handlers explícitos
+
+Cada endpoint es un método handler con su propia ruta. Es una decisión de diseño. Ninguna directiva declara varios endpoints a la vez. Así, cada endpoint conserva un ID estable, su propia seguridad y sus alcances, su propio tipo de entrada y su propia documentación. Un cambio en un recurso nunca cambia el contrato de otro recurso.
+
+El tipo del handler, el tipo del caso de uso y el puerto deben ser tipos concretos:
+
+- Un tipo de handler no puede tener parámetros de tipo, como `CRUD[T]`, y su constructor tampoco. El código generado los nombra sin argumentos de tipo. La compilación falla con DOV300.
+- Un tipo genérico de la capa de aplicación no cuenta como implementación de un puerto. La compilación falla con DOV200.
+- Una interfaz genérica no puede ser un puerto (DOV202).
+
+El código genérico funciona en los demás lugares, que se describen en la sección siguiente.
+
+### Código genérico
+
+Estas partes genéricas funcionan, y la documentación las describe:
+
+- Los tipos genéricos, como `Item[T]` o `page.Result[T]`, como salidas y cuerpos. Los alias de tipo genéricos también funcionan (consulta [Salida](#salida)).
+- Las funciones auxiliares genéricas. Los errores que devuelven se documentan en cada endpoint que las llama.
+- Los adaptadores de salida genéricos. Un constructor de la capa de salida devuelve una instancia, como `&Repo[domain.Book]{}`, como el puerto.
+- Un tipo concreto que incrusta una instancia de un struct genérico, como un caso de uso. La lógica compartida está en los métodos del struct.
+
+El handler sigue siendo explícito, y una función genérica hace el trabajo compartido:
+
+```go
+// Page es una página de resultados, con los nombres de campo de esta API.
+type Page[T any] struct {
+	// Items son los resultados de la página.
+	Items []T `json:"items"`
+	// Total es la cantidad de resultados de todas las páginas.
+	Total int64 `json:"total"`
+}
+
+// pageOf convierte una página del caso de uso en una página de la API.
+func pageOf[T, D any](r page.Result[T], conv func(T) D) Page[D] {
+	out := Page[D]{Items: make([]D, 0, len(r.Items)), Total: r.Total}
+	for _, v := range r.Items {
+		out.Items = append(out.Items, conv(v))
+	}
+	return out
+}
+
+// ListBooks devuelve una página de libros.
+//
+//dovela:route GET /api/v1/books
+//dovela:id books.list
+func (h *BookHandler) ListBooks(ctx context.Context, in ListBooksInput) (Page[Book], error) {
+	r, err := h.catalog.Books(ctx, page.Request{Number: in.Page, Size: in.Size})
+	if err != nil {
+		return Page[Book]{}, err
+	}
+	return pageOf(r, toBook), nil
+}
+```
+
+Un caso de uso incrusta el struct genérico y llama al puerto en su propio método:
+
+```go
+// lister contiene la lógica de paginación que comparten los casos de uso de todos los recursos.
+type lister[T any] struct{ defaultSize, maxSize int }
+
+// request ajusta la página que pidió el cliente.
+func (l lister[T]) request(p page.Request) page.Request {
+	return p.Normalize(l.defaultSize, l.maxSize)
+}
+
+// result arma la página de resultados.
+func (l lister[T]) result(p page.Request, rows []T, total int64) page.Result[T] {
+	return page.Result[T]{Items: rows, Page: p, Total: total}
+}
+
+// BookService implementa los casos de uso de los libros.
+type BookService struct {
+	lister[domain.Book]
+	store ports.BookStore
+}
+
+// Books devuelve una página de libros.
+func (s *BookService) Books(ctx context.Context, p page.Request) (page.Result[domain.Book], error) {
+	p = s.request(p)
+	rows, total, err := s.store.List(ctx, p) // el puerto se llama en código concreto
+	if err != nil {
+		return page.Result[domain.Book]{}, err
+	}
+	return s.result(p, rows, total), nil
+}
+```
+
+Dos límites mantienen completa la documentación:
+
+- **Dentro del código genérico, llega a un puerto a través de un parámetro de tipo.** El analizador sigue una llamada a través de un parámetro de tipo en cada instancia. Con `type getter[T any, S finder[T]] struct{ store S }`, donde `finder` es una interfaz genérica de la capa de aplicación, la instancia `getter[domain.Book, ports.BookStore]` documenta los errores del almacén de libros. Un campo cuyo tipo es una interfaz genérica con parámetros de tipo como argumentos, como en `store finder[T]`, puede contener cualquier implementación. El analizador no sigue una llamada a través de él, y DOV403 informa la llamada. Una llamada al puerto desde código concreto, como arriba, siempre se sigue.
+- **No guardes errores en campos de structs.** Devuelve la variable del error, o pásala como argumento, como hace `gormdovela.Get`. Un error guardado en un campo, como en `return nil, r.notFound`, llega al cliente, pero ningún endpoint lo documenta. Cuando solo un constructor nombra un error así, DOV404 lo informa.
+
+### Un generador propio
+
+Una herramienta propia puede escribir los handlers, sus entradas y los casos de uso a partir de una definición, como un archivo JSON. Dovela lee los archivos que escribe como cualquier otro código. Sigue estas reglas:
+
+- **Escribe `//dovela:id` y `//dovela:tag` en cada handler.** El ID predeterminado sale de nombres en inglés. El recurso es el nombre del tipo del handler sin `Handler`, en snake case y con un plural del inglés. Por ejemplo, `ClienteHandler` da `clientes`, `ClientesHandler` da `clienteses` y `SucursalHandler` da `sucursals`. La acción quita el recurso solo cuando el nombre del método lo contiene en esa forma. Por eso, `SucursalHandler.ListarSucursales` recibe el ID `sucursals.listar_sucursales`. Un ID explícito tampoco cambia cuando la herramienta renombra un tipo.
+- **Escribe los comentarios de documentación** de los handlers, de las entradas y de sus campos (DOV108, DOV600). Se convierten en la documentación.
+- **Declara la seguridad de cada endpoint**, con `//dovela:security` y `//dovela:scope`. Los endpoints que modifican datos maestros conservan sus alcances. Escribe `//dovela:shared` solo para los recursos que cualquier llamador autenticado puede leer, y hazlo un ajuste de cada recurso en la definición. Nunca lo escribas para todos los recursos, porque silencia DOV700 en todos los endpoints que escribe la herramienta.
+- **Mantén constante el SQL.** Escribe una sentencia para cada recurso, con los valores en marcadores (`?` o `$1`). Si el código compartido arma el texto SQL a partir del nombre de una tabla o de una columna, toma el nombre solo de la definición, que así funciona como lista permitida, y marca la sentencia con `//dovela:trustedsql`. Los valores siguen yendo en marcadores.
+- **Ejecuta la herramienta antes de `dovela generate`.** `go generate` ejecuta las directivas de un archivo en el orden en que aparecen. Escribe las dos líneas en el archivo de `main`, o llama a los dos comandos desde un script:
+
+```go
+//go:generate go run ./tools/crudgen -in resources.json
+//go:generate go tool dovela generate
+
+func main() { ... }
+```
+
+- **Comprueba la salida de la herramienta en CI.** `dovela check` comprueba solo el paquete que genera Dovela. No comprueba los archivos que escribe tu herramienta. Ejecuta la herramienta en CI, y haz que falle cuando un archivo cambia o aparece un archivo nuevo:
+
+```sh
+go generate ./...
+test -z "$(git status --porcelain)" || { git status --short; exit 1; }
+```
+
+### Errores del código compartido
+
+La documentación de los errores no depende de los valores. El analizador reúne todos los errores que una función puede devolver, sean cuales sean sus argumentos. Esto tiene tres consecuencias para el código compartido:
+
+- **Un puerto compartido documenta los errores de todos los recursos.** Un puerto como `Masters.Create(ctx, resource, values)` atiende a todos los recursos. Cada endpoint que lo llama documenta los errores de todos los recursos. La documentación está completa, pero un endpoint puede listar errores que su recurso nunca devuelve.
+- **Una tabla de funciones documenta los errores de todas sus funciones.** El analizador sigue las funciones que las capas guardan en una variable de nivel de paquete o en un campo de un struct, como un `map[string]func(context.Context) error` con una función para cada recurso. Cada endpoint que lee la tabla documenta los errores de todas las funciones que contiene. DOV403 informa un valor de función que el analizador no puede seguir, como uno que fija `main`. Indica los errores de esa llamada con `//dovela:returns`. Un valor de función que no devuelve un error, como `conv` más arriba, nunca se informa.
+- **Para los errores exactos de cada recurso, da a cada recurso su propio camino por el código.** Escribe un método de puerto, o un método de caso de uso, para cada recurso. Un generador puede escribir estos métodos.
+
+Una violación de una clave única o de una clave foránea que el adaptador de salida no traduce se convierte en `500 internal_error`. Tradúcela a un error del dominio declarado como variable de nivel de paquete. Así, cada endpoint que llega al adaptador lo documenta. Con GORM, `gormdovela.Applied` traduce las claves duplicadas (consulta [Funciones auxiliares de repositorio](#funciones-auxiliares-de-repositorio)), y `gorm.ErrForeignKeyViolated` informa una violación de clave foránea. Con `database/sql`, lee el número de error del driver. Estos números son 2601 y 2627 (clave duplicada) y 547 (clave foránea o restricción check) en SQL Server, 23505 y 23503 en PostgreSQL, y 1062, 1451 y 1452 en MySQL.
+
+```go
+var (
+	// ErrDuplicate se devuelve cuando otro registro tiene la misma clave.
+	ErrDuplicate = fault.Conflict("duplicate_record", "Another record has the same key.")
+	// ErrConstraint se devuelve cuando un cambio rompe una referencia o una comprobación.
+	ErrConstraint = fault.Conflict("constraint_violated", "The change breaks a reference to another record or a check of the data.")
+)
+
+// constraintError traduce las violaciones de restricciones de SQL Server.
+func constraintError(err error) error {
+	var se interface{ SQLErrorNumber() int32 }
+	if !errors.As(err, &se) {
+		return err
+	}
+	switch se.SQLErrorNumber() {
+	case 2601, 2627:
+		return ErrDuplicate.Wrap(err)
+	case 547:
+		return ErrConstraint.Wrap(err)
+	}
+	return err
+}
+```
+
+`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando, y sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas de las sentencias constantes (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
 
 ## Paquete generado
 

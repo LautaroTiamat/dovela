@@ -744,7 +744,7 @@ func TestLoadErrorsDeduplicated(t *testing.T) {
 		f["internal/domain/gen.go"] = "package domain\n\n// G is generic.\ntype G[T any] struct{ V T }\n\n// A names G.\ntype A = G\n"
 		res := run(t, f)
 		got := diagsOf(res, "DOV002")
-		if len(got) != 1 || !strings.Contains(got[0].Message, "without instantiation") || !strings.Contains(got[0].Hint, "type Page[T any] = page.Page[T]") || got[0].Pos.Line != 7 {
+		if len(got) != 1 || !strings.Contains(got[0].Message, "without instantiation") || !strings.Contains(got[0].Hint, "type Page[T any] = page.Result[T]") || got[0].Pos.Line != 7 {
 			t.Fatalf("DOV002: %v", got)
 		}
 	})

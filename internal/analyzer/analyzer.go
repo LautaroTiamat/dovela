@@ -483,7 +483,7 @@ func (a *analysis) loadErrors(p *packages.Package) []Diagnostic {
 		}
 		switch {
 		case strings.Contains(d.Message, "without instantiation"):
-			d.Hint = "a generic type needs its type arguments wherever it is named; to give it another name, declare a generic alias with the same type parameters, as in type Page[T any] = page.Page[T]"
+			d.Hint = "a generic type needs its type arguments wherever it is named; to give it another name, declare a generic alias with the same type parameters, as in type Page[T any] = page.Result[T]"
 		case strings.Contains(d.Message, "generic type alias requires"):
 			d.Hint = "generic aliases need go 1.24 or later in go.mod and the gotypesalias setting on: remove gotypesalias=0 from GODEBUG and from the godebug lines of go.mod"
 		}

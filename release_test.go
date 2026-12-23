@@ -23,6 +23,9 @@ func TestModulesReleaseTogether(t *testing.T) {
 	paths, _ := filepath.Glob(filepath.Join("contrib", "*", "go.mod"))
 	examples, _ := filepath.Glob(filepath.Join("examples", "*", "go.mod"))
 	nested, _ := filepath.Glob(filepath.Join("messaging", "go.mod"))
+	// The site is never tagged, but it builds the docs with this module.
+	site, _ := filepath.Glob(filepath.Join("site", "go.mod"))
+	nested = append(nested, site...)
 	paths = append(append(paths, examples...), nested...)
 	if len(paths) == 0 {
 		t.Skip("not a checkout of the repository")
