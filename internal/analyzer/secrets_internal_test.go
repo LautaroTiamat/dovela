@@ -18,6 +18,8 @@ func TestSecretName(t *testing.T) {
 		"PasswordChangedAt": false, "TokenType": false, "next_page_token": false, "csrfToken": false,
 		"Tokens": false, "pinned": false, "shipping": false, "ID": false, "PublicKey": false, "": false,
 		"api_key_id": false, "secretQuestion": false, "ñandú": false,
+		"SessionCookie": true, "cookie": true, "Set-Cookie": true, "set_cookie": true, "setcookie": true,
+		"CookieName": false, "CookiePath": false, "Cookies": false,
 	} {
 		if got := secretName(name); got != want {
 			t.Errorf("secretName(%q) = %v, want %v", name, got, want)

@@ -213,6 +213,11 @@ func (h *handler) request(ctx context.Context, msg protoreflect.Message) (dovela
 	return call, nil
 }
 
+// extensionPrefix starts the ErrorInfo metadata keys of the extensions of a
+// problem ("ext_legacy_code"), so that an extension never takes request_id
+// or a key that a later release adds.
+const extensionPrefix = "ext_"
+
 // localPeer is the address of a peer that has none (a unix socket).
 const localPeer = "127.0.0.1:0"
 
@@ -288,8 +293,8 @@ func codeOf(status int) codes.Code {
 }
 
 // problemStatus turns a problem into a gRPC status with the standard error
-// details: ErrorInfo (the problem code and request ID), BadRequest (field
-// errors) and RetryInfo (Retry-After).
+// details: ErrorInfo (the problem code, the request ID and the extensions,
+// as ext_<name>), BadRequest (field errors) and RetryInfo (Retry-After).
 func problemStatus(p *dovela.Problem, domain string) error {
 	msg := p.Detail
 	if msg == "" {
@@ -299,6 +304,9 @@ func problemStatus(p *dovela.Problem, domain string) error {
 	info := &errdetails.ErrorInfo{Reason: p.Code, Domain: domain, Metadata: map[string]string{}}
 	if p.RequestID != "" {
 		info.Metadata["request_id"] = p.RequestID
+	}
+	for name, v := range p.Extensions {
+		info.Metadata[extensionPrefix+name] = v
 	}
 	details := []protoadapt.MessageV1{info}
 	if len(p.Errors) > 0 {

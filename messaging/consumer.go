@@ -265,6 +265,9 @@ func (c *Consumer) Serve(ctx context.Context, srv *dovela.Server) error {
 		if op.Stream {
 			return fmt.Errorf("messaging: topic %s routes to %s, which sends a stream of events", t, r.Operation)
 		}
+		if len(op.FileTypes) > 0 {
+			return fmt.Errorf("messaging: topic %s routes to %s, which answers with a file", t, r.Operation)
+		}
 	}
 	c.mu.Lock()
 	if c.closed || c.done != nil {
@@ -376,12 +379,17 @@ func (c *Consumer) attempt(ctx context.Context, srv *dovela.Server, d Delivery, 
 	return c.handle(ctx, srv, d, ran)
 }
 
-// retryable statuses leave the message for another attempt.
+// retryable statuses leave the message for another attempt. A 501 is not
+// one: the deployment does not offer the operation, so another attempt
+// would end the same, and the message goes to the dead letters, to be
+// requeued once it does.
 func retryable(status int) bool {
 	switch status {
 	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests,
 		499: // the broker canceled the delivery, as a shutdown does
 		return true
+	case http.StatusNotImplemented:
+		return false
 	}
 	return status >= 500
 }

@@ -22,7 +22,7 @@ import (
 func (a *analysis) checkResponseSecrets() {
 	reported := map[token.Pos]bool{}
 	for _, r := range a.routes {
-		if r.Output == nil {
+		if r.Output == nil || r.File { // the fields of dovela.File are not data of the application
 			continue
 		}
 		body := r.Output
@@ -201,6 +201,10 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 					what, at = key, call.Args[i+1]
 				} else if name := valueName(info, arg); name != "" && secretName(name) {
 					what = name
+				} else if cookie, ok := a.cookieFields[valueVar(info, arg)]; ok {
+					// Cookies usually carry credentials, whatever the
+					// name of the field that binds them.
+					what = "the cookie " + cookie
 				} else {
 					continue
 				}
@@ -260,6 +264,31 @@ func valueName(info *types.Info, e ast.Expr) string {
 			return ""
 		default:
 			return ""
+		}
+	}
+}
+
+// valueVar returns the variable or field e reads (in.Session, *in.Session,
+// string(in.Session)), or nil.
+func valueVar(info *types.Info, e ast.Expr) *types.Var {
+	for {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			v, _ := info.Uses[x].(*types.Var)
+			return v
+		case *ast.SelectorExpr:
+			v, _ := info.Uses[x.Sel].(*types.Var)
+			return v
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.CallExpr:
+			if tv, ok := info.Types[x.Fun]; ok && tv.IsType() && len(x.Args) == 1 {
+				e = x.Args[0]
+				continue
+			}
+			return nil
+		default:
+			return nil
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/LautaroTiamat/dovela/internal/kinds"
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -220,11 +221,17 @@ func (a *analysis) collectErrors() {
 						a.errVars[v] = def
 						a.errOrder = append(a.errOrder, def)
 						a.errPos[code] = name.Pos()
+						if hasDirective(vs.Doc, "unreached") || hasDirective(vs.Comment, "unreached") || len(gd.Specs) == 1 && hasDirective(gd.Doc, "unreached") {
+							a.unreachedOK[code] = true
+						}
 					}
 				}
 			}
 		}
 	}
+	// Errors that helpers declare are known after collectInlineErrors, so
+	// the variables derived from them are resolved after it.
+	a.collectInlineErrors(codes)
 	for range later { // each pass resolves at least one, whatever their order
 		for _, d := range later {
 			if def, ok := a.errVars[d.from]; ok {
@@ -232,8 +239,59 @@ func (a *analysis) collectErrors() {
 			}
 		}
 	}
-	a.checkInlineErrors(codes)
+	a.checkExtensions()
+	a.checkReturnsDirectives()
 }
+
+// checkExtensions reports the calls of (*fault.Error).WithExtension whose
+// constant name or value the runtime would leave out (DOV405). Arguments that
+// are not constants are not checked: the runtime leaves them out when they
+// break the rules, and logs their names at DEBUG.
+func (a *analysis) checkExtensions() {
+	for _, p := range a.pkgs {
+		for _, f := range p.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 2 {
+					return true
+				}
+				sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				s, ok := p.TypesInfo.Selections[sel]
+				if !ok || s.Kind() != types.MethodVal || s.Obj().Pkg() == nil || s.Obj().Pkg().Path() != faultPkg || s.Obj().Name() != "WithExtension" {
+					return true
+				}
+				name, constName := constString(p.TypesInfo, call.Args[0])
+				if constName && !validExtensionName(name) {
+					a.d.errorf(call.Args[0].Pos(), "DOV405", "extension names are snake_case, such as legacy_code: a lower-case letter, then lower-case letters, digits and _, at most 60 bytes",
+						"the extension name %q is not valid, so the error is sent without it", name)
+					return true
+				}
+				if v, ok := constString(p.TypesInfo, call.Args[1]); ok && (len(v) > maxExtensionValue || !utf8.ValidString(v)) {
+					const hint = "extension values are valid UTF-8 of at most 256 bytes"
+					if constName {
+						a.d.errorf(call.Args[1].Pos(), "DOV405", hint, "the value of extension %q is not valid, so the error is sent without it", name)
+					} else {
+						a.d.errorf(call.Args[1].Pos(), "DOV405", hint, "the value of the extension is not valid, so the error is sent without it")
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// The rules of (*fault.Error).WithExtension: a snake_case name of at most
+// maxExtensionName bytes, and a value of at most maxExtensionValue bytes.
+const (
+	maxExtensionName  = 60
+	maxExtensionValue = 256
+)
+
+// validExtensionName applies the name rule of (*fault.Error).WithExtension.
+func validExtensionName(s string) bool { return len(s) <= maxExtensionName && validCode(s) }
 
 // varOfCode returns the variable declared with an error code.
 func (a *analysis) varOfCode(code string) *types.Var {
@@ -281,31 +339,366 @@ func varOf(info *types.Info, e ast.Expr) *types.Var {
 	return v
 }
 
-// checkInlineErrors warns about the errors created inside functions: their
-// codes reach the client, but no endpoint documents them.
-func (a *analysis) checkInlineErrors(declared map[string]*model.ErrorDef) {
-	for _, fd := range a.funcs {
-		if fd.decl.Body == nil {
-			continue
-		}
-		info := fd.pkg.TypesInfo
-		ast.Inspect(fd.decl.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+// helperCode is a fault error that a function creates with the code it
+// receives as a parameter (an error helper, as in func invalid(code, msg
+// string) error): its calls name the codes.
+type helperCode struct {
+	code    int       // index of the code parameter
+	kind    string    // the constant kind, "" when kindArg names it
+	kindArg int       // index of the kind parameter of fault.New, or -1
+	msg     string    // the constant message
+	msgOK   bool      // msg is a constant
+	msgArg  int       // index of the message parameter, or -1
+	at      token.Pos // the code argument in the helper
+}
+
+// Hints of the errors created inside functions.
+const (
+	hintInlineError = "declare it as a package-level variable, var ErrX = fault.NotFound(\"code\", \"Message.\"), and return that: its code, kind and message are then defined in one place, and other code can compare it with errors.Is"
+	hintCodeConst   = "declare one error per problem, as in var ErrFieldEmpty = fault.Invalid(\"field_empty\", \"A required field is empty.\"), and name the field with .WithField(name, \"is required\")"
+	hintKindConst   = "use the constructor of the kind, such as fault.NotFound, or a fault.Kind constant such as fault.KindNotFound"
+	hintKindTwice   = "codes identify errors for clients; give each kind of problem its own code"
+)
+
+// collectInlineErrors documents the errors created inside functions, and
+// in package-level declarations that are not errors, such as a table of
+// functions: one with a constant code and kind becomes an entry of the
+// error catalog (without a variable), with a DOV400 warning, so the
+// endpoints that return it document its status. A code or a kind that is
+// not a constant is reported (DOV402). An error helper, whose code is a
+// parameter, is resolved at its calls.
+func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
+	d := a.dyn()
+	type creation struct {
+		call *ast.CallExpr
+		info *types.Info
+		pkg  *packages.Package
+		fd   *funcDecl // nil in package-level declarations
+	}
+	var list []creation
+	// The package-level variables whose whole value is a call that is not a
+	// fault constructor, as in var ErrLocked = conflict("note_locked",
+	// "Locked."): when it calls an error helper, the variable declares the
+	// error.
+	decls := map[*ast.CallExpr]helperDecl{}
+	collect := func(n ast.Node, info *types.Info, pkg *packages.Package, fd *funcDecl, skip ast.Node) {
+		ast.Inspect(n, func(x ast.Node) bool {
+			if call, ok := x.(*ast.CallExpr); ok && x != skip {
+				if _, ok := a.faultConstructor(info, call); ok {
+					list = append(list, creation{call, info, pkg, fd})
+				}
 			}
-			if _, ok := a.faultConstructor(info, call); !ok || len(call.Args) < 2 {
-				return true
-			}
-			code, ok := constString(info, call.Args[len(call.Args)-2])
-			if _, known := declared[code]; !ok || known || slices.Contains(builtinCodes, code) {
-				return true
-			}
-			a.d.warnf(call.Pos(), "DOV400", "declare it as a package-level variable, var ErrX = fault.NotFound(\"code\", \"Message.\"), and return that",
-				"error %q is created inside a function, so the documentation of the endpoints that return it leaves it out", code)
 			return true
 		})
 	}
+	for _, fn := range a.sortedFuncs() {
+		fd := a.funcs[fn]
+		collect(fd.decl.Body, fd.pkg.TypesInfo, fd.pkg, fd, nil)
+	}
+	for _, p := range a.pkgs {
+		for _, f := range p.Syntax {
+			for _, decl := range f.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok || gd.Tok != token.VAR {
+					continue
+				}
+				for _, s := range gd.Specs {
+					vs := s.(*ast.ValueSpec)
+					for i, x := range vs.Values {
+						var skip ast.Node
+						if root, _ := faultRoot(p.TypesInfo, x); root != nil {
+							if call, ok := root.(*ast.CallExpr); ok {
+								if _, ok := a.faultConstructor(p.TypesInfo, call); ok {
+									skip = call // an error declaration: collectErrors reads it
+								} else if len(vs.Values) == len(vs.Names) {
+									if v, ok := p.TypesInfo.Defs[vs.Names[i]].(*types.Var); ok {
+										decls[call] = helperDecl{v: v, name: vs.Names[i], spec: vs, decl: gd, pkg: p}
+									}
+								}
+							}
+						}
+						collect(x, p.TypesInfo, p, nil, skip)
+					}
+				}
+			}
+		}
+	}
+	// The errors created with a constant code are recorded after the errors
+	// that helpers declare, which they are compared with.
+	var pending []func()
+	for _, c := range list {
+		kindName, _ := a.faultConstructor(c.info, c.call)
+		args := c.call.Args
+		var kindArg ast.Expr
+		if kindName == "New" {
+			if len(args) != 3 {
+				continue
+			}
+			kindArg, kindName, args = args[0], kindFromExpr(c.info, args[0]), args[1:]
+		}
+		if len(args) != 2 {
+			continue
+		}
+		msg, msgOK := constString(c.info, args[1])
+		if code, ok := constString(c.info, args[0]); ok {
+			if kindName == "" {
+				a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of error %q %s, so no endpoint documents it", code, kindTrouble(c.info, kindArg))
+				continue
+			}
+			pending = append(pending, func() { a.inlineError(c.call.Pos(), code, kindName, msg, msgOK, c.pkg, c.fd, declared) })
+			continue
+		}
+		// An error helper: the code is a parameter of the declared function.
+		if id, ok := ast.Unparen(args[0]).(*ast.Ident); ok && c.fd != nil {
+			if v, ok := c.info.Uses[id].(*types.Var); ok && d.params[v] == c.fd {
+				fn := c.fd.fnObj()
+				h := helperCode{code: paramIndex(fn, v), kind: kindName, kindArg: -1, msg: msg, msgOK: msgOK, msgArg: -1, at: args[0].Pos()}
+				if kindName == "" {
+					if kv := paramOf(c.info, kindArg, c.fd); kv != nil {
+						h.kindArg = paramIndex(fn, kv)
+					} else {
+						a.d.warnf(kindArg.Pos(), "DOV402", hintKindConst, "the kind of this error %s, so no endpoint documents it", kindTrouble(c.info, kindArg))
+						continue
+					}
+				}
+				if mv := paramOf(c.info, args[1], c.fd); mv != nil {
+					h.msgArg = paramIndex(fn, mv)
+				}
+				a.helpers[fn] = append(a.helpers[fn], h)
+				continue
+			}
+		}
+		a.d.warnf(args[0].Pos(), "DOV402", hintCodeConst, "the code of this error is not a constant, so no endpoint documents it")
+	}
+	// The calls of each helper name its codes.
+	var helpers []*types.Func
+	for fn := range a.helpers {
+		helpers = append(helpers, fn)
+	}
+	sort.Slice(helpers, func(i, j int) bool { return a.before(a.funcs[helpers[i]].decl.Pos(), a.funcs[helpers[j]].decl.Pos()) })
+	// resolve reads the code, kind and message that a call of a helper
+	// passes, or reports why it cannot. at is the code argument.
+	resolve := func(fn *types.Func, h helperCode, s callSite) (code, kind, msg string, msgOK bool, at token.Pos, ok bool) {
+		args := paramArgs(s.pkg.TypesInfo, s.call)
+		if h.code >= len(args) {
+			return "", "", "", false, token.NoPos, false
+		}
+		arg := args[h.code]
+		if code, ok = constString(s.pkg.TypesInfo, arg); !ok {
+			a.d.warnf(arg.Pos(), "DOV402", hintCodeConst, "%s uses this argument as the code of an error, and it is not a constant, so no endpoint documents it", fn.Name())
+			return "", "", "", false, token.NoPos, false
+		}
+		kind = h.kind
+		if h.kindArg >= 0 && h.kindArg < len(args) {
+			if kind = kindFromExpr(s.pkg.TypesInfo, args[h.kindArg]); kind == "" {
+				a.d.warnf(args[h.kindArg].Pos(), "DOV402", hintKindConst, "the kind of error %q %s, so no endpoint documents it", code, kindTrouble(s.pkg.TypesInfo, args[h.kindArg]))
+				return "", "", "", false, token.NoPos, false
+			}
+		}
+		msg, msgOK = h.msg, h.msgOK
+		if h.msgArg >= 0 && h.msgArg < len(args) {
+			msg, msgOK = constString(s.pkg.TypesInfo, args[h.msgArg])
+		}
+		return code, kind, msg, msgOK, arg.Pos(), true
+	}
+	// recursive reports whether s is a call of the helper fn inside fn
+	// itself that passes on its own code parameter, as in return
+	// rec(code, n-1): the calls of fn from other functions name the codes.
+	recursive := func(fn *types.Func, h helperCode, s callSite) bool {
+		args := paramArgs(s.pkg.TypesInfo, s.call)
+		if s.fd == nil || s.fd.fnObj() != fn || h.code >= len(args) {
+			return false
+		}
+		id, ok := ast.Unparen(args[h.code]).(*ast.Ident)
+		return ok && s.pkg.TypesInfo.Uses[id] == fn.Type().(*types.Signature).Params().At(h.code)
+	}
+	// A package-level variable whose value is the call of a helper that
+	// creates one error declares that error.
+	declaredBy := map[*ast.CallExpr]bool{}
+	for _, fn := range helpers {
+		if len(a.helpers[fn]) != 1 {
+			continue
+		}
+		h := a.helpers[fn][0]
+		for _, s := range d.sites[fn] {
+			hd, ok := decls[s.call]
+			if s.fd != nil || !ok {
+				continue
+			}
+			declaredBy[s.call] = true
+			if code, kind, msg, msgOK, at, ok := resolve(fn, h, s); ok {
+				a.helperError(hd, at, code, kind, msg, msgOK, declared)
+			}
+		}
+	}
+	for _, f := range pending {
+		f()
+	}
+	for _, fn := range helpers {
+		for _, h := range a.helpers[fn] {
+			var sites []callSite
+			for _, s := range d.sites[fn] {
+				if !recursive(fn, h, s) {
+					sites = append(sites, s)
+				}
+			}
+			if len(sites) == 0 {
+				a.d.warnf(h.at, "DOV402", hintCodeConst, "the code of this error is a parameter of %s, which no function of the layers calls, so no endpoint documents it", fn.Name())
+			}
+			for _, s := range sites {
+				if declaredBy[s.call] {
+					continue
+				}
+				if code, kind, msg, msgOK, at, ok := resolve(fn, h, s); ok {
+					a.inlineError(at, code, kind, msg, msgOK, s.pkg, s.fd, declared)
+				}
+			}
+		}
+	}
+}
+
+// helperDecl is a package-level variable whose value is a call.
+type helperDecl struct {
+	v    *types.Var
+	name *ast.Ident
+	spec *ast.ValueSpec
+	decl *ast.GenDecl
+	pkg  *packages.Package
+}
+
+// helperError records the error that a package-level variable declares by
+// calling an error helper: var ErrLocked = conflict("note_locked", "Locked.").
+// The code is checked at pos, the argument of the call. A message that is not
+// a constant leaves the message empty.
+func (a *analysis) helperError(hd helperDecl, pos token.Pos, code, kind, msg string, msgOK bool, declared map[string]*model.ErrorDef) {
+	if !validCode(code) {
+		a.d.warnf(pos, "DOV400", "codes are stable snake_case identifiers such as book_not_found", "invalid error code %q", code)
+		return
+	}
+	if prev, dup := declared[code]; dup {
+		a.d.warnf(hd.name.Pos(), "DOV401", "codes identify errors for clients; give each error its own code", "error code %q is already declared by %s", code, prev.Var)
+		return
+	}
+	def := &model.ErrorDef{
+		Code: code, Kind: kind, Status: kinds.StatusByName(kind),
+		Var: hd.pkg.Name + "." + hd.name.Name, Package: a.relPkg(hd.pkg.PkgPath), Source: a.source(hd.name.Pos()),
+	}
+	if msgOK {
+		def.Message = msg
+	}
+	declared[code] = def
+	a.errVars[hd.v] = def
+	a.errOrder = append(a.errOrder, def)
+	a.errPos[code] = hd.name.Pos()
+	if hasDirective(hd.spec.Doc, "unreached") || hasDirective(hd.spec.Comment, "unreached") || len(hd.decl.Specs) == 1 && hasDirective(hd.decl.Doc, "unreached") {
+		a.unreachedOK[code] = true
+	}
+}
+
+// paramOf returns the parameter of fd that e names, or nil.
+func paramOf(info *types.Info, e ast.Expr, fd *funcDecl) *types.Var {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || paramIndex(fd.fnObj(), v) < 0 {
+		return nil
+	}
+	return v
+}
+
+// inlineError records an error created at pos with a constant code and kind,
+// inside the function fd, or in the initializer of a package-level variable
+// that is not an error declaration when fd is nil.
+func (a *analysis) inlineError(pos token.Pos, code, kind, msg string, msgOK bool, pkg *packages.Package, fd *funcDecl, declared map[string]*model.ErrorDef) {
+	if !validCode(code) {
+		a.d.warnf(pos, "DOV400", "codes are stable snake_case identifiers such as book_not_found", "invalid error code %q", code)
+		return
+	}
+	if slices.Contains(builtinCodes, code) {
+		return
+	}
+	if def, ok := declared[code]; ok {
+		if def.Kind != kind {
+			a.d.warnf(pos, "DOV401", hintKindTwice, "error code %q is created here with the kind %s, and declared by %s with the kind %s", code, kind, def.Var, def.Kind)
+		}
+		return
+	}
+	where := ""
+	if fd == nil {
+		where = initializerOf(pkg, pos)
+	}
+	if where != "" {
+		a.d.warnf(pos, "DOV400", hintInlineError, "error %q is created in the initializer of %s instead of in a package-level variable of its own", code, where)
+	} else {
+		a.d.warnf(pos, "DOV400", hintInlineError, "error %q is created inside a function instead of in a package-level variable", code)
+	}
+	if prev, ok := a.inlineByCode[code]; ok {
+		if prev.Kind != kind {
+			a.d.warnf(pos, "DOV401", hintKindTwice, "error code %q is created here with the kind %s, and with the kind %s at %s", code, kind, prev.Kind, prev.Source)
+		}
+		if prev.Message == "" && msgOK {
+			prev.Message = msg
+		}
+		return
+	}
+	def := &model.ErrorDef{Code: code, Kind: kind, Status: kinds.StatusByName(kind), Package: a.relPkg(pkg.PkgPath), Source: a.source(pos)}
+	if msgOK {
+		def.Message = msg
+	}
+	a.inline = append(a.inline, def)
+	a.inlineByCode[code] = def
+}
+
+// initializerOf returns the names of the package-level variables of pkg
+// whose initializer holds pos, as in "errTable", or "" when pos is in no
+// initializer or in a function literal of one.
+func initializerOf(pkg *packages.Package, pos token.Pos) string {
+	in := func(n ast.Node) bool { return n.Pos() <= pos && pos < n.End() }
+	for _, f := range pkg.Syntax {
+		if !in(f) {
+			continue
+		}
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR || !in(gd) {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				vs := sp.(*ast.ValueSpec)
+				if !in(vs) {
+					continue
+				}
+				// An error created in a function literal of the initializer
+				// is created each time the function runs, not by the
+				// initializer.
+				lit := false
+				ast.Inspect(vs, func(n ast.Node) bool {
+					if f, ok := n.(*ast.FuncLit); ok && in(f) {
+						lit = true
+					}
+					return !lit
+				})
+				if lit {
+					return ""
+				}
+				if len(vs.Values) == len(vs.Names) {
+					for i, x := range vs.Values {
+						if in(x) {
+							return vs.Names[i].Name
+						}
+					}
+				}
+				names := make([]string, len(vs.Names))
+				for i, id := range vs.Names {
+					names[i] = id.Name
+				}
+				return strings.Join(names, ", ")
+			}
+		}
+	}
+	return ""
 }
 
 func validCode(s string) bool {
@@ -340,16 +733,19 @@ func (a *analysis) faultConstructor(info *types.Info, call *ast.CallExpr) (strin
 	return "", false
 }
 
+// kindFromExpr returns the name of the kind that e names when e is a
+// constant of type fault.Kind, as in fault.KindNotFound, a constant of the
+// module declared from one (const myKind = fault.KindConflict) or a
+// conversion (fault.Kind(4)), or "".
 func kindFromExpr(info *types.Info, e ast.Expr) string {
-	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
-	if !ok {
+	tv, ok := info.Types[e]
+	if !ok || tv.Value == nil {
 		return ""
 	}
-	c, ok := info.Uses[sel.Sel].(*types.Const)
-	if !ok || c.Pkg() == nil || c.Pkg().Path() != faultPkg {
+	if n := namedOf(tv.Type); n == nil || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != faultPkg || n.Obj().Name() != "Kind" {
 		return ""
 	}
-	n, ok := constant.Uint64Val(c.Val())
+	n, ok := constant.Uint64Val(tv.Value)
 	if !ok {
 		return ""
 	}
@@ -360,6 +756,16 @@ func kindFromExpr(info *types.Info, e ast.Expr) string {
 		}
 	}
 	return ""
+}
+
+// kindTrouble says why kindFromExpr reads no kind from e: it is not a
+// constant, or it is a constant that names none of the kinds, as in
+// fault.Kind(200).
+func kindTrouble(info *types.Info, e ast.Expr) string {
+	if tv, ok := info.Types[e]; ok && tv.Value != nil {
+		return "is not one of the fault kinds"
+	}
+	return "is not a constant"
 }
 
 func constString(info *types.Info, e ast.Expr) (string, bool) {
@@ -456,43 +862,27 @@ func (r *reacher) visit(fn *types.Func) int {
 }
 
 // direct returns the fault codes written in the body of fn and the functions
-// it names: those it calls, and those it passes on as values, such as
-// uow.WithinTx(ctx, s.place).
+// it names: those it calls, those it passes on as values, such as
+// uow.WithinTx(ctx, s.place), the functions stored in the containers it
+// reads and the methods that the instances of generic code it uses call
+// (see scan). It also records whether the body runs database statements.
 func (a *analysis) direct(fn *types.Func) (map[string]bool, []*types.Func) {
-	out := map[string]bool{}
 	fd, ok := a.funcs[fn]
 	if !ok || fd.decl.Body == nil {
-		return out, nil
+		a.calleesMemo[fn] = nil
+		return map[string]bool{}, nil
 	}
-	var callees []*types.Func
-	info := fd.pkg.TypesInfo
-	ast.Inspect(fd.decl.Body, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.Ident:
-			if f, ok := info.Uses[x].(*types.Func); ok {
-				callees = append(callees, a.targets(f)...)
-			}
-			if v, ok := info.Uses[x].(*types.Var); ok {
-				if def, ok := a.errVars[v]; ok {
-					out[def.Code] = true
-				}
-				if v.Pkg() != nil && v.Pkg().Path() == pagePkg && v.Name() == "ErrInvalidCursor" {
-					out[invalidCursor.Code], a.usesCursor = true, true
-				}
-			}
-		case *ast.CallExpr:
-			if _, ok := a.faultConstructor(info, x); ok && len(x.Args) >= 2 {
-				if code, ok := constString(info, x.Args[len(x.Args)-2]); ok {
-					out[code] = true
-				}
-			}
-			if readsCursor(info, x) {
-				out[invalidCursor.Code], a.usesCursor = true, true
-			}
-		}
-		return true
-	})
-	return out, callees
+	acc := newAcc()
+	a.scan(fd.pkg.TypesInfo, fd.file, fd.decl.Body, acc)
+	for _, c := range a.returnsCodes(fd.decl.Doc) {
+		acc.codes[c] = true
+	}
+	for _, v := range acc.containers {
+		a.readContainer(v, acc)
+	}
+	a.dbDirect[fn] = acc.db
+	a.calleesMemo[fn] = acc.callees
+	return acc.codes, acc.callees
 }
 
 // readsCursor reports whether call reads a pagination cursor, which answers
@@ -551,6 +941,7 @@ func namedFunc(info *types.Info, e ast.Expr) *types.Func {
 // targets returns the functions that calling fn may run: fn itself or, for a
 // method of an interface, every implementation of it that Dovela knows.
 func (a *analysis) targets(fn *types.Func) []*types.Func {
+	inst := fn
 	fn = fn.Origin()
 	sig := fn.Type().(*types.Signature)
 	if sig.Recv() == nil {
@@ -559,6 +950,15 @@ func (a *analysis) targets(fn *types.Func) []*types.Func {
 	iface, isIface := types.Unalias(sig.Recv().Type()).Underlying().(*types.Interface)
 	if !isIface {
 		return []*types.Func{fn}
+	}
+	// A method of an instance of a generic interface, such as
+	// Validator[int64]: its implementations implement the instance.
+	if r := inst.Type().(*types.Signature).Recv(); r != nil {
+		if n := namedOf(r.Type()); n != nil && n.TypeArgs().Len() > 0 && !hasTypeParam(n) {
+			if ii, ok := n.Underlying().(*types.Interface); ok {
+				iface = ii
+			}
+		}
 	}
 	return a.implMethods(iface, fn.Name())
 }
@@ -588,6 +988,7 @@ func (a *analysis) implMethods(iface *types.Interface, name string) []*types.Fun
 		if m := implMethod(t, name); m != nil {
 			out = append(out, m)
 		}
+		out = append(out, a.implEdges(t, name)...)
 	}
 	return out
 }

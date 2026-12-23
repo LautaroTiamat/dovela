@@ -3,16 +3,16 @@ module github.com/LautaroTiamat/dovela/examples/bookstoresql
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.0.1
-	github.com/LautaroTiamat/dovela/contrib/redisdovela v1.0.1
-	github.com/LautaroTiamat/dovela/contrib/sqldovela v1.0.1
+	github.com/LautaroTiamat/dovela v1.1.0
+	github.com/LautaroTiamat/dovela/contrib/redisdovela v1.1.0
+	github.com/LautaroTiamat/dovela/contrib/sqldovela v1.1.0
 	modernc.org/sqlite v1.64.0
 )
 
 require github.com/redis/go-redis/v9 v9.24.1 // indirect
 
 require (
-	github.com/LautaroTiamat/dovela/messaging v1.0.1
+	github.com/LautaroTiamat/dovela/messaging v1.1.0
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

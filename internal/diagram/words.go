@@ -12,8 +12,16 @@ import (
 // doc comments, names) are drawn as written.
 type words string
 
+// condText returns a condition without the "if " that manifests of v1.0
+// wrote before the condition of a plain branch ("if x > 0 and if y"), so
+// that the diagrams do not draw "if if" or "when if".
+func condText(cond string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(cond, "if "), " and if ", " and ")
+}
+
 // when introduces the condition that a step runs under.
 func (w words) when(cond string) string {
+	cond = condText(cond)
 	const each = "for each message" // of a WebSocket; what follows it is inside
 	rest, ok := strings.CutPrefix(cond, each)
 	switch {

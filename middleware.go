@@ -21,12 +21,14 @@ import (
 
 	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/internal/clientkey"
+	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 	"github.com/LautaroTiamat/dovela/internal/jsonopt"
 	"github.com/LautaroTiamat/dovela/internal/kinds"
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/resil"
 	"github.com/LautaroTiamat/dovela/internal/respond"
+	"github.com/LautaroTiamat/dovela/internal/textclean"
 	"github.com/LautaroTiamat/dovela/internal/tracehook"
 	"github.com/LautaroTiamat/dovela/rt"
 	"github.com/LautaroTiamat/dovela/trace"
@@ -67,7 +69,11 @@ type requestInfo struct {
 	route   string // endpoint ID
 	pattern string // path pattern of the route
 	ip      string
+	ua      string // the User-Agent, cleaned (see userAgent)
 	code    string // problem code of an error response
+	// notImplemented is set when the error response is a 501 problem (a
+	// fault.KindNotImplemented error), which the access log reports at WARN.
+	notImplemented bool
 	// closed is set when the client went away before an error could be
 	// answered: nothing was sent, and logs and metrics report status 499.
 	closed bool
@@ -79,6 +85,9 @@ type requestInfo struct {
 
 	// release gives back the slot of HTTP_MAX_IN_FLIGHT; nil without one.
 	release func()
+	// body guards the body of the request; nil without one. A file response
+	// (ServeFile) counts the room it holds in the budget.
+	body *bodyGuard
 	// stream describes the event stream that was the response; nil otherwise.
 	stream *StreamEvent
 	// base is the context of the request before the observers added theirs,
@@ -117,6 +126,49 @@ func ClientIP(ctx context.Context) string {
 	return ""
 }
 
+// UserAgent returns the User-Agent of the request of ctx, as the client sent
+// it, without control or format characters or invalid UTF-8 and cut to at
+// most 512 bytes; "" without one. Calls made with Server.Invoke have the
+// User-Agent of Call.Header. grpcdovela and messaging fill it in only for an
+// operation that declares a User-Agent header parameter, from a field of the
+// gRPC request or from the message, and messaging also from the route's
+// headers. The messages of a WebSocket have the
+// one of the request that opened it, and a request sent or simulated from the
+// docs UI has the one of the reader's browser. Clients choose it freely:
+// record it, never trust it.
+func UserAgent(ctx context.Context) string {
+	if ri := info(ctx); ri != nil {
+		return ri.ua
+	}
+	return ""
+}
+
+// maxUserAgent is the longest User-Agent that UserAgent returns, in bytes.
+const maxUserAgent = 512
+
+// docsAgentKey carries the User-Agent of the docs reader into the requests
+// that the docs UI runs for them (send, simulate), so that a User-Agent the
+// reader types is never the one that UserAgent reports. The middleware uses
+// it once: it hides the key from the context of the request it serves.
+type docsAgentKey struct{}
+
+// userAgent returns the User-Agent that UserAgent reports for r: the first
+// User-Agent header, cleaned (see textclean), or the one of the docs reader,
+// with fromDocs set.
+func userAgent(r *http.Request) (ua string, fromDocs bool) {
+	if ua, ok := r.Context().Value(docsAgentKey{}).(string); ok {
+		return ua, true
+	}
+	return cleanUserAgent(firstHeader(r.Header, "User-Agent")), false
+}
+
+// cleanUserAgent removes the characters of ua that textclean hides, cuts it
+// to maxUserAgent bytes and trims its spaces. The printable ASCII that
+// browsers send is returned without allocating.
+func cleanUserAgent(ua string) string {
+	return strings.TrimSpace(textclean.Clean(strings.TrimSpace(ua), "", maxUserAgent))
+}
+
 // chain wraps the root handler with the full middleware stack.
 func (s *Server) chain(h http.Handler) http.Handler { return s.withMiddleware(h, true) }
 
@@ -138,8 +190,16 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 	checkHost := full && len(s.settings.allowedHosts) > 0
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r)}
-		ctx := lang.With(context.WithValue(r.Context(), infoKey, ri), s.settings.language)
+		ua, fromDocs := userAgent(r)
+		ri := &requestInfo{id: requestID(r), ip: s.clientIP(r), ua: ua}
+		parent := r.Context()
+		if fromDocs {
+			// The reader's User-Agent is for this request alone: a
+			// Server.Invoke made with its context has the one of its
+			// Call.Header.
+			parent = context.WithValue(parent, docsAgentKey{}, nil)
+		}
+		ctx := lang.With(context.WithValue(parent, infoKey, ri), s.settings.language)
 		if s.breakers != nil {
 			ctx = resil.With(ctx, s.breakers)
 		}
@@ -255,6 +315,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			}
 			g := s.guardBody(sw, r)
 			r.Body = g
+			ri.body = g
 			defer g.release()
 		}
 		h.ServeHTTP(sw, r)
@@ -468,7 +529,8 @@ func corsPreflight(r *http.Request) bool {
 // corsAllowHeaders lists the request headers browsers may send from another
 // origin: Content-Type, X-Request-ID, the API key header, Authorization when
 // some endpoint accepts bearer tokens, and the header parameters of the
-// endpoints (If-Match, X-Caller…), each once.
+// endpoints (If-Match, X-Caller…), each once. Headers that a page can never
+// set (forbiddenRequestHeader) are left out.
 func corsAllowHeaders(m *model.Manifest) string {
 	key := "X-API-Key"
 	if m != nil && m.Security.APIKeyHeader != "" {
@@ -494,11 +556,38 @@ func corsAllowHeaders(m *model.Manifest) string {
 		}
 	}
 	slices.Sort(params)
-	return strings.Join(append(list, params...), ", ")
+	return strings.Join(slices.DeleteFunc(append(list, params...), forbiddenRequestHeader), ", ")
+}
+
+// forbiddenRequestHeader reports whether k is a forbidden request-header name
+// of the Fetch standard. A page can never set such a header, so listing it in
+// Access-Control-Allow-Headers grants nothing and only misleads.
+func forbiddenRequestHeader(k string) bool {
+	k = http.CanonicalHeaderKey(k)
+	if strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Sec-") {
+		return true
+	}
+	switch k {
+	case "Accept-Charset", "Accept-Encoding", "Access-Control-Request-Headers", "Access-Control-Request-Method",
+		"Access-Control-Request-Private-Network", "Connection", "Content-Length", "Cookie", "Cookie2", "Date", "Dnt",
+		"Expect", "Host", "Keep-Alive", "Origin", "Referer", "Set-Cookie", "Te", "Trailer", "Transfer-Encoding",
+		"Upgrade", "Via":
+		return true
+	}
+	return false
+}
+
+// forbiddenResponseHeader reports whether k is a forbidden response-header
+// name of the Fetch standard. A page can never read Set-Cookie or
+// Set-Cookie2, so they are never listed in Access-Control-Expose-Headers.
+func forbiddenResponseHeader(k string) bool {
+	k = http.CanonicalHeaderKey(k)
+	return k == "Set-Cookie" || k == "Set-Cookie2"
 }
 
 // corsExposeHeaders lists the response headers that cross-origin browsers may
-// read: the ones Dovela sets and every header declared with //dovela:header.
+// read: the ones Dovela sets and every header declared with //dovela:header,
+// except those that a page can never read (forbiddenResponseHeader).
 func corsExposeHeaders(m *model.Manifest) string {
 	list := []string{"X-Request-ID", "Location", "Retry-After", "ETag"}
 	seen := map[string]bool{}
@@ -508,6 +597,11 @@ func corsExposeHeaders(m *model.Manifest) string {
 	var declared []string
 	if m != nil {
 		for _, ep := range m.Endpoints {
+			if len(ep.FileTypes) > 0 && !seen["Content-Disposition"] {
+				// A front end on another origin reads the name of a file.
+				seen["Content-Disposition"] = true
+				declared = append(declared, "Content-Disposition")
+			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
 					if c := http.CanonicalHeaderKey(h.Name); !seen[c] {
@@ -519,7 +613,7 @@ func corsExposeHeaders(m *model.Manifest) string {
 		}
 	}
 	slices.Sort(declared)
-	return strings.Join(append(list, declared...), ", ")
+	return strings.Join(slices.DeleteFunc(append(list, declared...), forbiddenResponseHeader), ", ")
 }
 
 func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d time.Duration) {
@@ -528,11 +622,14 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	switch {
 	case ri.closed:
 		// The client's choice, not a problem of the request.
-	case status >= 500 && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
+	case status >= 500 && !ri.notImplemented && ri.code != ErrOverloaded.Code() && ri.code != ErrDependencyUnavailable.Code() && ri.code != ErrAuthUnavailable.Code():
 		// Shed requests, calls refused by an open breaker and tokens that
 		// cannot be verified during an identity provider outage are
 		// expected under load or during an outage, whose cause is logged
-		// once (see quietError).
+		// once (see quietError). A fault.KindNotImplemented error is the
+		// application's answer for an operation that the deployment does
+		// not offer, like a 4xx. Other 501 responses (written by a handler
+		// or by the docs UI) are logged as before.
 		level = slog.LevelError
 	case status >= 400:
 		level = slog.LevelWarn
@@ -646,6 +743,9 @@ func (s *Server) clientIP(r *http.Request) string {
 		return host
 	}
 	if !s.trusted(remote) {
+		if _, fwd := r.Header["X-Forwarded-For"]; fwd {
+			s.noteUntrustedForwarding(r.Context(), remote)
+		}
 		if remote.Is4() {
 			return host // ParseAddr accepted it, so it is already canonical
 		}
@@ -655,6 +755,39 @@ func (s *Server) clientIP(r *http.Request) string {
 		return a.Unmap().String()
 	}
 	return remote.Unmap().String()
+}
+
+// sharedSpace is the shared address space of carrier-grade NAT (RFC 6598),
+// which some clusters give to their nodes and load balancers.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// fwdWarnEvery is how often noteUntrustedForwarding logs at most.
+const fwdWarnEvery = time.Hour
+
+// noteUntrustedForwarding logs that a peer with a private, loopback,
+// link-local or shared address sent X-Forwarded-For without being in
+// HTTP_TRUSTED_PROXIES. Such a peer is most likely a proxy in front of the
+// service, which then counts every client as the proxy: one rate-limit
+// bucket for all, one address in the logs and the audit log, and one scope
+// for the idempotency keys of anonymous callers. Public peers are left out:
+// clients behind a forward proxy send the header too, and anyone may forge
+// it. The first case is logged, then at most one an hour. The header itself
+// is never logged: it holds client addresses and text that a client chose.
+// Only the time of the last line is shared, and it is read, not written,
+// until the hour is over.
+func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
+	peer = peer.Unmap()
+	if !peer.IsPrivate() && !peer.IsLoopback() && !peer.IsLinkLocalUnicast() && !sharedSpace.Contains(peer) {
+		return
+	}
+	now, last := time.Now().UnixNano(), s.fwdWarned.Load()
+	if (last != 0 && now-last < int64(fwdWarnEvery)) || !s.fwdWarned.CompareAndSwap(last, now) {
+		return
+	}
+	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent X-Forwarded-For but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
+		"If the peer is your proxy, every client counts as the proxy: one rate limit, one address in the logs and one scope for the idempotency keys of anonymous callers. "+
+		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy overwrites or appends X-Forwarded-For",
+		"peer", peer.WithZone("").String())
 }
 
 // forwardedClient walks X-Forwarded-For from the right, as far as its
@@ -697,6 +830,8 @@ type problem struct {
 	Code      string             `json:"code"`
 	RequestID string             `json:"request_id,omitempty"`
 	Errors    []fault.FieldError `json:"errors,omitempty"`
+	// Extensions are the extension members of a fault (WithExtension).
+	Extensions map[string]string `json:"extensions,omitempty"`
 }
 
 // writeError renders err as problem+json. Internal errors are logged with
@@ -749,6 +884,10 @@ func (s *Server) describe(r *http.Request, err error) (p problem, retryAfter tim
 				p.Detail += " (" + fe.Detail() + ")"
 			}
 			p.Errors = fe.Fields()
+			p.Extensions = fe.Extensions()
+			if dropped := faultinfo.DroppedExtensions(fe); len(dropped) > 0 {
+				s.logDroppedExtensions(r.Context(), fe.Code(), dropped)
+			}
 			retryAfter = fe.RetryAfter()
 		} else {
 			p.Status, p.Code, p.Detail = http.StatusInternalServerError, errInternal.Code(), lang.Builtin(tag, errInternal.Code(), errInternal.Message())
@@ -764,6 +903,7 @@ func (s *Server) report(r *http.Request, p problem, err error) {
 	ri := info(r.Context())
 	if ri != nil {
 		ri.code = p.Code
+		ri.notImplemented = p.Status == http.StatusNotImplemented
 	}
 	if p.Status >= 500 {
 		route := ""
@@ -771,12 +911,30 @@ func (s *Server) report(r *http.Request, p problem, err error) {
 			route = ri.route
 		}
 		switch {
+		case p.Status == http.StatusNotImplemented:
+			// The application's answer, not a failure: its cause, if
+			// it wrapped one, only at DEBUG.
+			s.settings.logger.DebugContext(r.Context(), "dovela: operation not offered", "route", route, "code", p.Code, "error", err.Error(), "request_id", p.RequestID)
 		case quietError(err):
 			s.settings.logger.DebugContext(r.Context(), "dovela: request refused", "route", route, "code", p.Code, "request_id", p.RequestID)
 		default:
 			s.settings.logger.ErrorContext(r.Context(), "dovela: request failed", "route", route, "status", p.Status, "error", err.Error(), "request_id", p.RequestID)
 		}
 	}
+}
+
+// logDroppedExtensions logs, at DEBUG, the names of the extensions that
+// (*fault.Error).WithExtension left out of the error with the given code
+// because they broke its rules. Names are cleaned and cut, since a name that
+// is not constant may come from anywhere.
+func (s *Server) logDroppedExtensions(ctx context.Context, code string, names []string) {
+	if !s.settings.logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	for i, n := range names {
+		names[i] = textclean.Clean(n, "", 64)
+	}
+	s.settings.logger.DebugContext(ctx, "dovela: error extensions left out", "code", code, "names", names, "request_id", RequestID(ctx))
 }
 
 // live answers the liveness probe.

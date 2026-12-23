@@ -32,6 +32,9 @@ const testKey = "test-api-key-0123456789abcdef"
 
 var errItemNotFound = fault.NotFound("item_not_found", "The item does not exist.")
 
+// errItemsOff is the answer of a deployment that does not offer items.
+var errItemsOff = fault.NotImplemented("items_off", "Items are not offered here.")
+
 const manifest = `{
   "schema": 1,
   "generator": "dovela test",
@@ -59,6 +62,8 @@ func handle(w http.ResponseWriter, r *http.Request) error {
 		var err error
 		switch r.PathValue("id") {
 		case "1":
+		case "off":
+			err = errItemsOff
 		case "boom":
 			err = errors.New("connection reset")
 		default:
@@ -203,6 +208,33 @@ func TestTraceErrors(t *testing.T) {
 	}
 	if r := spans["ItemRepository.Get"]; r.Status().Code.String() != "Error" || r.Status().Description != "internal" {
 		t.Errorf("port span of an unexpected error: %v", r.Status())
+	}
+}
+
+// A 501 marks the request span as failed, as the HTTP conventions require,
+// with its code as error.type. The handler and port spans that returned the
+// fault.NotImplemented error are not failed: the application answered.
+func TestTraceNotImplemented(t *testing.T) {
+	f := newFixture(t, Config{})
+	if code := f.get("/items/off", nil); code != 501 {
+		t.Fatalf("status %d", code)
+	}
+	spans := byName(f.spans.Ended())
+	s := spans["GET /items/{id}"]
+	if s == nil {
+		t.Fatalf("spans: %v", keys(spans))
+	}
+	if s.Status().Code.String() != "Error" || attr(s, "error.type") != "items_off" || attr(s, "http.response.status_code") != "501" || attr(s, "dovela.error.code") != "items_off" {
+		t.Errorf("request span of a 501: %v error.type=%q", s.Status(), attr(s, "error.type"))
+	}
+	for _, name := range []string{"ItemHandler.Get", "ItemRepository.Get"} {
+		sp := spans[name]
+		if sp == nil {
+			t.Fatalf("no span %s", name)
+		}
+		if sp.Status().Code.String() == "Error" || attr(sp, "error.type") != "" || attr(sp, "dovela.error.code") != "items_off" {
+			t.Errorf("%s span of a 501: %v error.type=%q", name, sp.Status(), attr(sp, "error.type"))
+		}
 	}
 }
 

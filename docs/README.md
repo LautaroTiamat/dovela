@@ -6,7 +6,7 @@ Read the [README](../README.md) first. It describes what Dovela is, lists its re
 
 ## Writing an application
 
-- [Conventions](CONVENTIONS.md): the layers, handlers, use cases, ports and adapters that Dovela recognizes, the `//dovela:` directives, `dovela.json` and the generated code.
+- [Conventions](CONVENTIONS.md): the layers, handlers, use cases, ports and adapters that Dovela recognizes, the `//dovela:` directives, `dovela.json`, the generated code, and a recipe for many similar endpoints.
 - [Rules](RULES.md): every rule that `dovela check` enforces, with its ID, its purpose and how to fix a violation.
 - [Validation](VALIDATION.md): the `validate` tag, nested types and error responses.
 - [Authentication](AUTHENTICATION.md): API keys, scopes, OpenID Connect tokens, the documentation sign-in and the audit log.

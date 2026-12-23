@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -268,6 +269,32 @@ func TestResultProblemWithoutDocument(t *testing.T) {
 	}
 	if (&Result{Status: 304}).Problem() != nil {
 		t.Fatal("304 is not a problem")
+	}
+}
+
+// A problem document that a handler writes itself keeps its code, detail and
+// field errors when its extensions member holds values other than strings.
+func TestResultProblemForeignExtensions(t *testing.T) {
+	for _, tc := range []struct {
+		ext  string
+		want map[string]string
+	}{
+		{`{"left":3,"ok":"x","nested":{"a":"b"}}`, map[string]string{"ok": "x"}},
+		{`{"left":3}`, nil},
+		{`[1,2]`, nil},
+		{`7`, nil},
+		{`null`, nil},
+		{`{"a":"b"}`, map[string]string{"a": "b"}},
+	} {
+		body := `{"type":"about:blank","title":"Conflict","status":409,"code":"stock_conflict","detail":"none left","request_id":"r9",` +
+			`"errors":[{"field":"qty","rule":"max","message":"too many"}],"extensions":` + tc.ext + "}"
+		p := (&Result{Status: 409, Header: http.Header{}, Body: []byte(body)}).Problem()
+		if p.Code != "stock_conflict" || p.Detail != "none left" || p.RequestID != "r9" || len(p.Errors) != 1 || p.Errors[0].Field != "qty" {
+			t.Errorf("%s: %+v", tc.ext, p)
+		}
+		if !reflect.DeepEqual(p.Extensions, tc.want) {
+			t.Errorf("%s: extensions %v, want %v", tc.ext, p.Extensions, tc.want)
+		}
 	}
 }
 

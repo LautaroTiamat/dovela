@@ -49,7 +49,8 @@ type Operation struct {
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them.
 	Scopes []string
-	// Params are the path, query and header parameters.
+	// Params are the path, query and header parameters. Cookie parameters
+	// (cookie:"name") are left out: Invoke never carries cookies.
 	Params []Parameter
 	// Body is the schema of the request body; nil when there is none.
 	Body *Schema
@@ -70,6 +71,10 @@ type Operation struct {
 	// Message is the schema of the messages that the client sends; nil unless
 	// the stream is a WebSocket.
 	Message *Schema
+	// FileTypes are the media types of the file that the operation answers
+	// with instead of a JSON body (//dovela:file), in the order declared.
+	// Output is then nil. Only HTTP carries files: Invoke refuses the call.
+	FileTypes []string
 }
 
 // Parameter is a path, query or header parameter of an operation.
@@ -126,7 +131,9 @@ type Call struct {
 	Query url.Values
 	// Header holds request headers: credentials (the API key header or
 	// Authorization), parameters in headers, If-Match, Accept-Language,
-	// X-Request-Id… Connection-level headers and cookies are ignored.
+	// X-Request-Id… Connection-level headers and cookies are ignored. A
+	// User-Agent here is what dovela.UserAgent reports to the operation;
+	// leave it out unless the transport knows the end user's one.
 	Header http.Header
 	// Body is the JSON request body; it is ignored by operations without one.
 	Body []byte
@@ -170,6 +177,9 @@ type Problem struct {
 	RetryAfter time.Duration
 	// RequestID identifies the request in the logs.
 	RequestID string
+	// Extensions are the extension members of the problem (see
+	// fault.Error.WithExtension), or nil.
+	Extensions map[string]string
 }
 
 // Error returns the code and, when there is one, the detail.
@@ -185,16 +195,44 @@ func (r *Result) Problem() *Problem {
 	if r.OK() {
 		return nil
 	}
-	var p problem
-	if err := json.Unmarshal(r.Body, &p); err != nil || p.Code == "" {
-		p = problem{Code: "http_" + strconv.Itoa(r.Status), Title: http.StatusText(r.Status)}
+	// The extensions are read apart: a document that a handler writes itself
+	// may hold other values there, which must not cost the rest of it.
+	var doc struct {
+		problem
+		Extensions json.RawMessage `json:"extensions"`
 	}
-	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID}
+	p := &doc.problem
+	if err := json.Unmarshal(r.Body, &doc); err != nil || p.Code == "" {
+		*p = problem{Code: "http_" + strconv.Itoa(r.Status), Title: http.StatusText(r.Status)}
+		doc.Extensions = nil
+	}
+	out := &Problem{Status: r.Status, Code: p.Code, Title: p.Title, Detail: p.Detail, Errors: p.Errors, RequestID: p.RequestID, Extensions: stringMembers(doc.Extensions)}
 	if out.RequestID == "" {
 		out.RequestID = r.Header.Get("X-Request-Id")
 	}
 	if s, err := strconv.Atoi(r.Header.Get("Retry-After")); err == nil && s > 0 {
 		out.RetryAfter = time.Duration(s) * time.Second
+	}
+	return out
+}
+
+// stringMembers returns the members of a JSON object whose values are
+// strings, or nil when there are none or raw is not an object.
+func stringMembers(raw json.RawMessage) map[string]string {
+	var all map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &all) != nil {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range all {
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(all))
+		}
+		out[k] = s
 	}
 	return out
 }
@@ -271,12 +309,16 @@ func (s *Server) buildOperations() {
 			Method: ep.Method, Path: ep.Path, Security: ep.Security, Scopes: append([]string(nil), ep.Scopes...),
 			Body: ref(ep.Body), Output: ref(ep.Output), Status: ep.Status, Errors: append([]string(nil), ep.Errors...),
 			Deprecated: ep.Deprecated, Stream: ep.Stream, Message: ref(ep.Message),
+			FileTypes: append([]string(nil), ep.FileTypes...),
 		}
 		switch ep.Method {
 		case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
 			op.Idempotent = true
 		}
 		for _, p := range ep.Params {
+			if p.In == "cookie" {
+				continue // Invoke never carries cookies
+			}
 			op.Params = append(op.Params, Parameter{Name: p.Name, In: p.In, Description: p.Description, Required: p.Required, Schema: conv(&p.Schema)})
 		}
 		s.opIndex[op.ID] = len(s.ops)
@@ -352,9 +394,11 @@ func invocationOf(ctx context.Context) *invocation {
 // Invoke runs an operation as if it had arrived over HTTP, through the
 // complete middleware chain, and returns its response. It does not use the
 // network. The error is non-nil only for a call that cannot be made: an
-// unknown operation, a path parameter that is missing or is "." or "..", or
-// path values that would give a path the router cleans before routing (an
-// empty, "." or ".." segment, or a trailing slash, as in "a/" or "a//b"):
+// unknown operation, a stream of events (ErrStreamOperation), an operation
+// that answers with a file (ErrFileOperation), a path parameter that is
+// missing or is "." or "..", or path values that would give a path the
+// router cleans before routing (an empty, "." or ".." segment, or a trailing
+// slash, as in "a/" or "a//b"):
 // no URL can carry those to the operation. Anything the operation answers,
 // failures included, is a Result.
 //
@@ -366,6 +410,9 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	}
 	if op.Stream {
 		return nil, fmt.Errorf("%w: %s", ErrStreamOperation, op.ID)
+	}
+	if len(op.FileTypes) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrFileOperation, op.ID)
 	}
 	var values map[string]string
 	for _, p := range op.Params {

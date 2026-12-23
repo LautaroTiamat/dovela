@@ -11,12 +11,12 @@ HTTP_IDEMPOTENCY=true      # turns it on
 HTTP_IDEMPOTENCY_TTL=24h   # how long a response is replayed (at least 1s)
 ```
 
-Settings built in code turn it on in the same way, with the fields `HTTP.Idempotency` and `HTTP.IdempotencyTTL`. To use a different store, pass it in code with `dovela.WithIdempotency(store, ttl)`, as `contrib/redisdovela` does. A nil store keeps the keys in memory. A ttl of `0` means 24 hours, and a negative ttl is an error. `GET`, `HEAD`, `PUT` and `DELETE` are idempotent by definition, so they ignore the header. `POST` endpoints that return an event stream also ignore it.
+Settings built in code turn it on in the same way, with the fields `HTTP.Idempotency` and `HTTP.IdempotencyTTL`. To use a different store, pass it in code with `dovela.WithIdempotency(store, ttl)`, as `contrib/redisdovela` does. A nil store keeps the keys in memory. A ttl of `0` means 24 hours, and a negative ttl is an error. `GET`, `HEAD`, `PUT` and `DELETE` are idempotent by definition, so they ignore the header. `POST` endpoints that return an event stream also ignore it, and so do the endpoints marked with [`//dovela:noidempotency`](#endpoints-without-idempotency-keys).
 
 ## The client contract
 
 1. Generate a new key, such as a UUID v4, for each operation that must run only once: `Idempotency-Key: 6f1c1c64-1b4e-4a53-9f0b-8b5a2f9e5d10`. A key has 1 to 255 printable ASCII characters (from space to `~`) and is sent in a single `Idempotency-Key` header. Any other value gets `400 invalid_idempotency_key`.
-2. Send the request with the key. If you get no answer, a `5xx` or a `429`, send **the same request with the same key** again.
+2. Send the request with the key. If you get no answer, a `5xx` other than `501`, or a `429`, send **the same request with the same key** again.
 3. Use a new key for each new operation, even if the body is the same. For example, two orders for the same book need two keys.
 
 The server answers as follows:
@@ -34,10 +34,16 @@ Each key is scoped to a caller and an operation. If two API keys or two token su
 The following rules decide which responses are stored:
 
 - **Success and client errors** (`2xx`, `3xx`, and `4xx` except `429`) are stored and replayed. If a request failed validation, a retry fails in the same way. Fix the request and send it with a new key.
-- **`5xx` and `429`** are not stored. The key is released, and a retry runs the operation again. The same happens when the handler panicked or when the client disconnected before the response.
+- **`5xx` and `429`** are not stored. The key is released, and a retry runs the operation again. The same happens when the handler panicked or when the client disconnected before the response. This includes `501`. Do not retry a `501`, because the deployment does not offer the operation.
 - **Large responses.** A response body larger than 1 MiB is sent but not stored, and the key is released. For responses other than `2xx`, the limit is 64 KiB. Errors are cheap to trigger, and it is acceptable for a rejected request to run again.
 
 A replayed response includes `Content-Type`, `Content-Language`, `Content-Encoding`, `Content-Location`, `Location`, `ETag`, `Last-Modified`, `Link`, `Preference-Applied` and the headers that the endpoint documents with `//dovela:header`. It never includes `Set-Cookie`. Its `X-Request-ID` belongs to the retry. Inside a replayed problem document, the `request_id` is the one from the original request.
+
+Keep these points in mind:
+
+- **The response is stored as it is.** For `HTTP_IDEMPOTENCY_TTL`, the store keeps the whole body, including any token or personal data that it holds. A shared store (Redis) must be protected like the database. Use `//dovela:noidempotency` on endpoints whose response carries a credential.
+- **A constant key freezes the endpoint.** A client that always sends the same key, such as `Idempotency-Key: refresh`, receives the first stored response for the whole TTL. Anonymous callers behind the same address share it.
+- **Cookies.** On endpoints that read cookies with `cookie:"name"`, the values of those cookies are part of the key, so two callers with different cookies never share a stored response. A replay never carries `Set-Cookie`. An endpoint that sets a cookie therefore needs `//dovela:noidempotency`, or the client keeps an old cookie after a replay.
 
 With CORS (`HTTP_CORS_ORIGINS`), browsers can send `Idempotency-Key` and read `Idempotent-Replayed`.
 
@@ -45,7 +51,7 @@ With CORS (`HTTP_CORS_ORIGINS`), browsers can send `Idempotency-Key` and read `I
 
 The check runs right before the handler. It runs after authentication, because the key depends on the caller. It also runs after the rate limits and the body size limit. When a request carries a key, its whole body is read first, up to `HTTP_MAX_BODY_BYTES`, to compute its fingerprint. Requests made with `Server.Invoke` (gRPC, consumers…) also go through this check. For these requests, pass the key in `Call.Header`. A gRPC client sends the key as the `idempotency-key` metadata and receives `idempotent-replayed` in the response. Simulations from the docs never use idempotency keys.
 
-The fingerprint of a request is the SHA-256 hash of its path, query and body. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. The store holds neither credentials nor the keys themselves.
+The fingerprint of a request is the SHA-256 hash of its path, query and body. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. On endpoints that read cookies, the digest also covers the values of those cookies. The scope never does, because a client chooses its cookies freely. The store holds neither credentials nor the keys themselves.
 
 A key is claimed for the duration of the write timeout (`HTTP_WRITE_TIMEOUT`, 35 seconds by default), or for `HTTP_IDEMPOTENCY_TTL` if that is shorter. When the request completes, the stored response replaces the claim and is kept for `HTTP_IDEMPOTENCY_TTL`.
 
@@ -67,8 +73,22 @@ type IdempotencyStore interface {
 
 `Begin` must claim the key atomically, setting it only if it does not exist. If the key is already taken, `Begin` returns what the key holds. This is either a request still in progress (`Response` nil) or a completed request. `Complete` and `Release` act only while the claim of `entry.Owner` (or `owner`) still holds the key. A claim expires after `lockTTL`, so a replica that fails in the middle of a request does not block the key for long. The store must be safe for concurrent use. If `Begin` returns an error, the server answers `503 dependency_unavailable` with `Retry-After: 1`. If `Complete` or `Release` returns an error, the error is logged and the response is still sent.
 
+## Endpoints without idempotency keys
+
+Mark a `POST` or `PATCH` handler with `//dovela:noidempotency` when a replay would be wrong, for example a renewal that rotates a cookie. On such an endpoint, the `Idempotency-Key` header is ignored, as on `GET` and `PUT`, and every request runs. An invalid key is not rejected either. The directive accepts an optional reason after its name. On other methods, it has no effect, and `dovela check` reports a warning (DOV100). The docs UI shows the endpoint as *Ignores Idempotency-Key*.
+
+```go
+// Refresh renews the session.
+//
+//dovela:route POST /api/v1/auth/refresh
+//dovela:noidempotency a replay would not carry the new cookie
+func (h *AuthHandler) Refresh(ctx context.Context, in RefreshInput) (dovela.Response[Tokens], error)
+```
+
 ## Limits
 
 - An operation that takes longer than the claim (the write timeout, 35 seconds by default) could run again if a retry arrives after the claim has expired. Handlers are limited by the request timeout, which is shorter.
 - The guarantee covers what the handler does within one request. Some side effects start in the handler and continue after it ends, such as a message published after the response. You must make those side effects idempotent yourself, for example with the outbox of `messaging`.
+- A `POST` or `PATCH` endpoint that answers with a [file](CONVENTIONS.md#files) follows the same rules. A file over 1 MiB is sent but not stored, so a retry runs the operation again. A stored file is replayed with its `Content-Type`, its `Content-Disposition` and, for an active type, its sandboxed `Content-Security-Policy` and `X-Frame-Options`. The store then holds a copy of the file until the key expires. For files with personal data, consider `//dovela:noidempotency`.
 - The OpenAPI document is generated at build time and does not list the header. Clients learn about this contract from this page.
+- Behind a proxy, list it in `HTTP_TRUSTED_PROXIES`. Otherwise, every anonymous caller has the proxy's address and shares one scope of keys (see [Behind a reverse proxy](CONFIGURATION.md#behind-a-reverse-proxy)).

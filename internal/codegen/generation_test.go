@@ -99,12 +99,13 @@ func TestGeneratedAPIRecorded(t *testing.T) {
 	t.Parallel()
 	used := map[string]bool{}
 	// The code generated for the test application, with and without the
-	// features that change it, and the committed code of the examples.
+	// features that change it (breakers, file responses), and the committed
+	// code of the examples.
 	base := testmod.Base()
 	breakers := testmod.Base()
 	breakers.Replace(t, "dovela.json", `"security":`, `"resilience": {"breakers": true},
   "security":`)
-	for _, f := range []testmod.Files{base, breakers} {
+	for _, f := range []testmod.Files{base, breakers, filesApp()} {
 		for _, file := range generate(t, testmod.Write(t, f)).Files {
 			if strings.HasSuffix(file.Name, ".go") {
 				collectAPI(t, file.Name, file.Data, used)

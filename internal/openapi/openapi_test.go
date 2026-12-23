@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/LautaroTiamat/dovela/internal/analyzer"
+	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/openapi"
 	"github.com/LautaroTiamat/dovela/internal/testmod"
 )
@@ -141,5 +142,118 @@ func TestDeclaredResponses(t *testing.T) {
 	}
 	if g := doc.Paths["/notes/{id}"]["get"].Responses["200"]; len(g.Headers) != 0 {
 		t.Error("an endpoint without //dovela:header has no headers")
+	}
+}
+
+// TestProblemExtensionsAndNotImplemented: DovelaProblem describes the
+// optional extensions object, and a 501 error is documented as such.
+func TestProblemExtensionsAndNotImplemented(t *testing.T) {
+	f := testmod.Base()
+	f.Replace(t, "internal/domain/note.go", "\n// Note is a short text.", "\n// ErrNotesOff is returned where this deployment offers no notes.\nvar ErrNotesOff = fault.NotImplemented(\"notes_off\", \"Notes are not offered here.\")\n\n// Note is a short text.")
+	f.Replace(t, "internal/memory/store.go", "\tn, ok := s.notes[id]\n", "\tif s.notes == nil {\n\t\treturn nil, domain.ErrNotesOff\n\t}\n\tn, ok := s.notes[id]\n")
+	res, err := analyzer.Run(analyzer.Options{Dir: testmod.Write(t, f), Version: "test"})
+	if err != nil || len(res.Diagnostics) > 0 {
+		t.Fatalf("%v %v", err, res.Diagnostics)
+	}
+	a, err := openapi.Generate(res.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Description string
+				Content     map[string]struct {
+					Schema map[string]any
+				}
+			}
+		}
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]map[string]any
+				Required   []string
+			}
+		}
+	}
+	if err := json.Unmarshal(a, &doc); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := doc.Paths["/notes/{id}"]["get"].Responses["501"]
+	if !ok || r.Description != "Notes are not offered here." || r.Content["application/problem+json"].Schema["$ref"] != "#/components/schemas/DovelaProblem" {
+		t.Errorf("501: %+v", r)
+	}
+	p := doc.Components.Schemas["DovelaProblem"]
+	ext, ok := p.Properties["extensions"]
+	if !ok || ext["type"] != "object" || ext["maxProperties"] != float64(16) {
+		t.Fatalf("extensions: %v", ext)
+	}
+	if ap, _ := ext["additionalProperties"].(map[string]any); ap["type"] != "string" || ap["maxLength"] != float64(256) {
+		t.Errorf("extension values: %v", ext["additionalProperties"])
+	}
+	if pn, _ := ext["propertyNames"].(map[string]any); pn["pattern"] != "^[a-z][a-z0-9_]{0,59}$" {
+		t.Errorf("extension names: %v", ext["propertyNames"])
+	}
+	for _, req := range p.Required {
+		if req == "extensions" {
+			t.Error("extensions is required")
+		}
+	}
+}
+
+// TestCookieParams: a cookie input is a parameter "in": "cookie", required
+// only when the manifest says so, and never carries style or explode.
+func TestCookieParams(t *testing.T) {
+	res, err := analyzer.Run(analyzer.Options{Dir: testmod.Write(t, testmod.Base()), Version: "test"})
+	if err != nil || len(res.Diagnostics) > 0 {
+		t.Fatalf("%v %v", err, res.Diagnostics)
+	}
+	found := false
+	for i := range res.Manifest.Endpoints {
+		ep := &res.Manifest.Endpoints[i]
+		if ep.ID != "notes.get" {
+			continue
+		}
+		found = true
+		ep.Params = append(ep.Params,
+			model.Param{Name: "__Host-session", In: "cookie", Field: "Session", Required: true, Description: "The session.", Schema: model.Schema{Type: "string"}},
+			model.Param{Name: "theme", In: "cookie", Field: "Theme", Schema: model.Schema{Type: "array", Items: &model.Schema{Type: "string"}}},
+		)
+	}
+	if !found {
+		t.Fatal("notes.get missing")
+	}
+	a, err := openapi.Generate(res.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Parameters []map[string]any
+		}
+	}
+	if err := json.Unmarshal(a, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string]any{}
+	for _, p := range doc.Paths["/notes/{id}"]["get"].Parameters {
+		if p["in"] == "cookie" {
+			got[p["name"].(string)] = p
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("cookie parameters: %v", doc.Paths["/notes/{id}"]["get"].Parameters)
+	}
+	if s := got["__Host-session"]; s["required"] != true || s["description"] != "The session." {
+		t.Errorf("required cookie: %v", s)
+	}
+	if _, ok := got["theme"]["required"]; ok {
+		t.Errorf("optional cookie is required: %v", got["theme"])
+	}
+	for name, p := range got {
+		for _, k := range []string{"style", "explode"} {
+			if _, ok := p[k]; ok {
+				t.Errorf("cookie %s has %s: %v", name, k, p)
+			}
+		}
 	}
 }

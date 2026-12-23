@@ -112,7 +112,7 @@ func sequence(m *model.Manifest, ep *model.Endpoint, w words) ([]seqActor, []seq
 			}
 		case model.StepGuard:
 			label := errorStatus(m, st.Error) + st.Error
-			msgs = append(msgs, seqMsg{from: caller, to: 0, label: label, class: "st-edge-err", note: st.Condition})
+			msgs = append(msgs, seqMsg{from: caller, to: 0, label: label, class: "st-edge-err", note: condText(st.Condition)})
 		case model.StepReturn:
 			msgs = append(msgs, seqMsg{from: handler, to: 0, label: fmt.Sprintf("%d %s", ep.Status, w.status(ep.Status)), class: "st-edge-return"})
 		}

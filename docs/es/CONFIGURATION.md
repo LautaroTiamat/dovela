@@ -8,7 +8,7 @@
 //go:generate go tool dovela generate
 
 type Config struct {
-	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG
+	dovela.Settings                      // APP_*, API_KEYS*, HTTP_*, MEMORY_*, BREAKER_*, DOCS_*, LOG_*, AUDIT_LOG, AUDIT_USER_AGENT
 	DB   sqlserver.Settings              // DB_HOST, DB_NAME, DB_USER, DB_PASSWORD…
 	Pool gormdovela.Settings             // DB_MAX_OPEN_CONNS, DB_SLOW_QUERY_THRESHOLD…
 	RequireIfMatch bool `env:"HTTP_REQUIRE_IF_MATCH"` // tus propias variables
@@ -96,7 +96,8 @@ Todas estas variables son opcionales. Los valores predeterminados los define el 
 | `HTTP_REQUEST_TIMEOUT` | `30s` | El tiempo límite de cada solicitud, incluidas sus consultas a la base de datos. Debe ser menor que `HTTP_WRITE_TIMEOUT`, para que la respuesta de tiempo agotado todavía pueda escribirse. |
 | `HTTP_SHUTDOWN_TIMEOUT` | `20s` | Cuánto tiempo tienen las solicitudes en curso para terminar después de una señal de parada. Al menos `1ms`. Las conexiones que siguen ocupadas después de ese tiempo se cierran. Una segunda señal detiene el servicio de inmediato. |
 | `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | El cuerpo de solicitud más grande permitido. Al menos `1`. Un cuerpo mayor recibe `413 body_too_large`. |
-| `HTTP_TRUSTED_PROXIES` | | Direcciones o rangos CIDR de los proxies de confianza, separados por comas. Los encabezados `X-Forwarded-For` y `X-Forwarded-Proto` solo se usan cuando vienen de estos proxies. El valor `unix` confía en los pares de un socket unix. |
+| `HTTP_MAX_FILE_BYTES` | `16777216` (16 MiB) | El archivo más grande con el que puede responder un handler (`dovela.File`, consulta [Archivos](CONVENTIONS.md#archivos)). Al menos `1`. Un archivo mayor no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. |
+| `HTTP_TRUSTED_PROXIES` | | Direcciones o rangos CIDR de los proxies de confianza, separados por comas. Los encabezados `X-Forwarded-For` y `X-Forwarded-Proto` solo se usan cuando vienen de estos proxies. El valor `unix` confía en los pares de un socket unix. Consulta [Detrás de un proxy inverso](#detrás-de-un-proxy-inverso). |
 | `HTTP_CORS_ORIGINS` | | Orígenes de navegador separados por comas (`https://app.example.com`). El valor `*` solo se permite fuera de producción. |
 | `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | El límite para cada IP de cliente. Un RPS de `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
 | `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | El límite para cada llamador autenticado (clave de API o sujeto del token), sin importar su IP. `0` desactiva el límite. Cuando el límite está activo, la ráfaga debe ser al menos 1. |
@@ -108,7 +109,7 @@ Todas estas variables son opcionales. Los valores predeterminados los define el 
 | `HTTP_ALLOWED_HOSTS` | cualquier host | Los valores de `Host` que el servidor atiende, separados por comas. Los demás hosts reciben `421`. Consulta [más abajo](#https-hosts-y-conexiones). |
 | `HTTP_TLS_CERT_FILE`, `HTTP_TLS_KEY_FILE` | | La cadena de certificados y la clave en formato PEM. Define ambas para servir HTTPS. Los archivos se recargan cuando cambian. |
 | `HTTP_MAX_CONNECTIONS` | `0` | La cantidad de conexiones abiertas al mismo tiempo. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el tope es una conexión por cada 2 MiB del límite (al menos 32). En otro caso no hay tope. |
-| `HTTP_BODY_MEMORY` | `0` | La cantidad de bytes de cuerpos de solicitud que se leen al mismo tiempo. Una solicitud por encima de esa cantidad espera hasta `HTTP_QUEUE_TIMEOUT` a que haya espacio, y después recibe `503 overloaded`. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el límite es un octavo del límite de memoria (al menos `HTTP_MAX_BODY_BYTES`). En otro caso no hay límite. Un valor fijado a mano debe ser al menos `HTTP_MAX_BODY_BYTES`. |
+| `HTTP_BODY_MEMORY` | `0` | La cantidad de bytes de cuerpos de solicitud que se leen al mismo tiempo. Una solicitud por encima de esa cantidad espera hasta `HTTP_QUEUE_TIMEOUT` a que haya espacio, y después recibe `503 overloaded`. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el límite es un octavo del límite de memoria (al menos `HTTP_MAX_BODY_BYTES`). En otro caso no hay límite. Un valor fijado a mano debe ser al menos `HTTP_MAX_BODY_BYTES`. Los archivos con los que responden los handlers ocupan espacio de ese mismo límite mientras se escriben. |
 | `HTTP_SOCKET_BUFFER` | `0` | El tamaño en bytes de los búferes de recepción y envío que el sistema operativo mantiene para cada conexión. Al menos `4096`. Con `0`, si la protección de memoria está activa y hay un límite de memoria, el tamaño es de 64 KiB. En otro caso se usan los valores del sistema, y esos búferes pueden crecer hasta varios MiB. |
 | `MEMORY_GUARD` | `true` | Mantiene el servicio dentro de su límite de memoria. El límite de memoria de Go, las conexiones, sus búferes y los cuerpos de solicitud reciben cada uno una parte de ese límite. Mientras la memoria está casi agotada, las solicitudes nuevas reciben `503 overloaded`. Sin un límite de memoria, este ajuste no tiene efecto. Consulta [Resiliencia](RESILIENCE.md#memoria). |
 | `MEMORY_LIMIT` | `0` | La memoria que puede usar el servicio, en bytes. Al menos `16777216` (16 MiB). Con `0`, se aplica el límite del contenedor, si lo tiene. |
@@ -126,6 +127,7 @@ Todas estas variables son opcionales. Los valores predeterminados los define el 
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
 | `LOG_FORMAT` | `json` | `json` o `text`. |
 | `AUDIT_LOG` | `false` | Escribe un registro `audit` por cada solicitud que cambia el estado y por cada respuesta `401`/`403`. Consulta [Observabilidad](OBSERVABILITY.md#log-de-auditoría). |
+| `AUDIT_USER_AGENT` | `false` | Agrega el `User-Agent` del cliente a los registros de auditoría. Necesita `AUDIT_LOG` o `WithAuditSink`; sin ellos, se registra una advertencia al arrancar. Consulta [Observabilidad](OBSERVABILITY.md#tus-propios-registros-de-auditoría). |
 
 `contrib/redisdovela` agrega dos variables más. `REDIS_DOCS_STATE` comparte las sesiones de la documentación entre réplicas. `REDIS_APIKEY_REVOCATION` revoca claves de API con nombre en todas las réplicas. Consulta [más abajo](#límites-de-solicitudes-compartidos-redisdovela).
 
@@ -166,6 +168,8 @@ Algunos ajustes funcionan, pero requieren atención. El servicio los registra co
 - Roles de la documentación (`DOCS_READ_ROLES`, `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES`, `DOCS_DEAD_LETTER_ROLES`, `DOCS_TASK_ROLES`) sin inicio de sesión único.
 - La página de mensajes muertos (`WithDeadLetters`) sin `DOCS_DEAD_LETTER_ROLES`, o la página de tareas programadas (`WithTasks`) sin `DOCS_TASK_ROLES`, en producción o con inicio de sesión único.
 - Endpoints de streams de eventos mientras `HTTP_MAX_CONNECTIONS` está definida y `HTTP_MAX_STREAMS` es `0` o no está por debajo de ella. En este caso, los streams podrían ocupar todas las conexiones. Cuando la protección de memoria fija el tope, el límite de streams se reduce solo, así que no hace falta la advertencia.
+- `AUDIT_USER_AGENT` mientras el registro de auditoría está apagado (`AUDIT_LOG` o `WithAuditSink`).
+- `HTTP_MAX_FILE_BYTES` por encima de un octavo del límite de memoria, cuando un endpoint responde con un archivo. Unos pocos archivos grandes a la vez podrían agotar la memoria.
 
 ## HTTPS, hosts y conexiones
 
@@ -178,6 +182,38 @@ Algunos ajustes funcionan, pero requieren atención. El servicio los registra co
 **Límites del protocolo** (siempre activos). Los encabezados de la solicitud se limitan a 32 KiB. Una conexión HTTP/2 lleva como máximo 100 solicitudes al mismo tiempo. `OPTIONS *` pasa por el middleware (encabezados de seguridad, logs, límites de solicitudes), y el servidor lo responde con `204` y un encabezado `Allow`. Un cuerpo de solicitud con un `Content-Encoding` distinto de `identity` se rechaza con `415 unsupported_content_encoding`. Go nunca descomprime los cuerpos de solicitud, así que sin esta regla un cuerpo comprimido llegaría al decodificador JSON. `Server.Invoke` rechaza esos cuerpos de la misma manera.
 
 **Tu propio listener.** `srv.Serve(ctx, listener)` funciona como `ListenAndServe`, pero usa un listener que abriste tú. Algunos ejemplos son la activación por socket de systemd, un socket unix o el puerto `0` en pruebas. Aplica el mismo TLS, los mismos límites y la misma parada ordenada. Las conexiones de un socket unix no llevan dirección de cliente. Si un proxy se conecta por un socket unix, agrega `unix` a `HTTP_TRUSTED_PROXIES` para que se usen sus encabezados `X-Forwarded-For` y `X-Forwarded-Proto`. Si no lo haces, todos los clientes comparten un mismo límite de solicitudes y se registran como `@`, y el servidor registra una advertencia al iniciar.
+
+## Detrás de un proxy inverso
+
+Sin `HTTP_TRUSTED_PROXIES`, el servicio ve la dirección del proxy como el cliente de cada solicitud. Entonces todos los clientes comparten un mismo límite de solicitudes, los logs y los registros de auditoría muestran solo el proxy, y los llamadores anónimos comparten un único scope de [claves de idempotencia](IDEMPOTENCY.md). Lista la dirección o la subred del proxy en `HTTP_TRUSTED_PROXIES`, pero solo si ese proxy sobrescribe o agrega `X-Forwarded-For`. El servidor usa `X-Forwarded-For` y `X-Forwarded-Proto` solo cuando vienen de esas direcciones. Cuando un par con una dirección privada, de loopback, link-local o compartida (`100.64.0.0/10`) envía `X-Forwarded-For` y no está listado, el servidor registra una advertencia, como mucho una vez por hora. La advertencia nombra al par y nunca al encabezado.
+
+El servidor lee `X-Forwarded-For` desde la derecha y se detiene en la primera dirección que no es de confianza. Por eso, un valor que el propio cliente envió delante de la entrada del proxy no puede cambiar el resultado. `X-Real-IP` y `Forwarded` no se leen.
+
+En Docker Compose, asigna a la red una subred fija y lístala. Deja en esa red solo el proxy y el servicio, porque cada miembro de la subred es de confianza.
+
+```nginx
+location /api/ {
+    proxy_pass         http://api:8080;
+    proxy_set_header   Host              $host;
+    proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header   X-Forwarded-Proto $scheme;
+}
+```
+
+```yaml
+services:
+  api:
+    environment:
+      HTTP_TRUSTED_PROXIES: 172.30.0.0/24
+    networks: [edge]
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+Cuando el proxy sirve las páginas y la API en el mismo origen, los navegadores no hacen llamadas entre orígenes. Deja `HTTP_CORS_ORIGINS` vacía.
 
 ## Bases de datos: gormdovela
 
@@ -267,7 +303,7 @@ Para la mensajería, carga los siguientes settings junto con el resto de la conf
 
 | Variables | Settings | Documentadas en |
 |---|---|---|
-| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (salvo `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG` | `dovela.Settings` | [Variables estándar](#variables-estándar) |
+| `APP_*`, `API_KEYS*`, `HTTP_*`, `MEMORY_*`, `BREAKER_*`, `DOCS_*` (salvo `DOCS_OIDC_*`), `LOG_*`, `AUDIT_LOG`, `AUDIT_USER_AGENT` | `dovela.Settings` | [Variables estándar](#variables-estándar) |
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Bases de datos: gormdovela](#bases-de-datos-gormdovela) |
 | `DB_*` de SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` de PostgreSQL y MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` y sus equivalentes de `gormdovela` | [Bases de datos](DATABASES.md#dialectos) |

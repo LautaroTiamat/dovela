@@ -46,7 +46,7 @@ func (a *analysis) collectUseCases() {
 					uc.Steps = w.block(fd.decl.Body.List, 0, "")
 					uc.Transactional = w.tx
 				}
-				uc.Errors = sortedCodes(a.reach(fn.Origin()))
+				uc.Errors = sortedCodes(a.reachImpl(impl, m.Name()))
 			}
 			a.useCases[id] = uc
 			a.ucOrder = append(a.ucOrder, id)
@@ -89,6 +89,9 @@ func (a *analysis) buildFlows() {
 		if ep.Message != nil {
 			last = "Receive messages and send events until one of the two ends"
 		}
+		if len(ep.FileTypes) > 0 && !bodiless(ep.Status) {
+			last += " with a file"
+		}
 		flow = append(flow, model.Step{Kind: model.StepReturn, Text: last, Layer: model.LayerInbound})
 		ep.Flow = flow
 		seen := map[string]bool{}
@@ -99,6 +102,7 @@ func (a *analysis) buildFlows() {
 			}
 		}
 		ep.Errors = sortedCodes(a.reach(r.Method))
+		r.db = a.reachesDB(r.Method)
 	}
 }
 
@@ -187,7 +191,7 @@ func (w *flowWalker) stmt(s ast.Stmt, depth int, cond string) []model.Step {
 		} else if !w.propagates(x) {
 			branch := note
 			if branch == "" {
-				branch = "if " + condText
+				branch = condText
 			}
 			out = append(out, w.block(x.Body.List, depth, joinCond(cond, branch))...)
 		}
@@ -357,10 +361,8 @@ func (w *flowWalker) call(c *ast.CallExpr, depth int, cond string) []model.Step 
 		codes := map[string]bool{}
 		for _, t := range p.impls {
 			impls = append(impls, typeName(t)+"."+m.Name())
-			if fn := implMethod(t, m.Name()); fn != nil {
-				for c := range w.a.reach(fn.Origin()) {
-					codes[c] = true
-				}
+			for c := range w.a.reachImpl(t, m.Name()) {
+				codes[c] = true
 			}
 			if p.direction == model.PortOutbound {
 				tables = mergeAccess(tables, w.a.tableAccess(implMethod(t, m.Name())))

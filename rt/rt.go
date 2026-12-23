@@ -429,7 +429,8 @@ func WriteEmpty(w http.ResponseWriter, status int) error {
 //
 // Each header the handler sets replaces the one Dovela set before it (such as
 // Cache-Control), except Vary, whose values are added so that the ones Dovela
-// needs (Origin, for CORS) stay. Status 204, 205 and 304 never carry a body,
+// needs (Origin, for CORS) stay, and Content-Type and Content-Length, which
+// always describe the JSON body. Status 204, 205 and 304 never carry a body,
 // nor does a redirect (3xx) whose body is the zero value; a 1xx status is not
 // a final response and is an error.
 func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http.Header, body any) error {
@@ -463,6 +464,9 @@ func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http
 	if empty {
 		return WriteEmpty(w, status)
 	}
+	// The body sets its own length: a different one from the handler would
+	// make the write fail, or the client wait for bytes that never come.
+	delete(h, "Content-Length")
 	return encoded.Write(w, status, jsonType)
 }
 
@@ -579,4 +583,29 @@ func Pattern(v *Violations, field, s string, re *regexp.Regexp) {
 	if !re.MatchString(s) {
 		v.Add(field, "pattern", v.msg(lang.Pattern, re.String()))
 	}
+}
+
+// Cookie returns the value of the cookie name of r, and whether the request
+// carries it with a non-empty value. A browser sends every cookie whose
+// domain and path match the request, so a cookie of the same name set by a
+// sibling subdomain, or by a page served over plain HTTP, may arrive next to
+// the one the application set, and in either order. When r carries name
+// more than once with different values, Cookie records a violation of field
+// name (rule "duplicate") and returns false: the handler never runs with a
+// value that someone else may have chosen. Identical copies are accepted.
+// Values are read as net/http reads them (http.Request.CookiesNamed):
+// surrounding quotes are removed and invalid values are skipped.
+func Cookie(v *Violations, r *http.Request, name string) (string, bool) {
+	cs := r.CookiesNamed(name)
+	if len(cs) == 0 {
+		return "", false
+	}
+	value := cs[0].Value
+	for _, c := range cs[1:] {
+		if c.Value != value {
+			v.Add(name, "duplicate", v.msg(lang.CookieDuplicate))
+			return "", false
+		}
+	}
+	return value, value != ""
 }

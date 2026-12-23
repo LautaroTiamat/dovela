@@ -23,10 +23,11 @@ Dovela escribe sus logs con `log/slog`. `dovela.Run` crea el logger a partir de 
 | `LOG_LEVEL` | `Log.Level` | `info` | El nivel más bajo que se escribe: `debug`, `info`, `warn` o `error`. `debug` no está permitido en producción. |
 | `LOG_FORMAT` | `Log.Format` | `json` | `json` (un objeto JSON por línea) o `text` (pares `key=value`). |
 | `AUDIT_LOG` | `Log.Audit` | `false` | Activa el [log de auditoría](#log-de-auditoría). |
+| `AUDIT_USER_AGENT` | `Log.AuditUserAgent` | `false` | Agrega el `User-Agent` del cliente a los registros de auditoría (`user_agent`). |
 
 Cada registro incluye `service` (`APP_NAME`, cuando está definido), `version` (`APP_VERSION`, `dev` por defecto) y `env` (`APP_ENV`). Mientras las [trazas](#activar-trazas-y-métricas) están activas, los registros escritos durante una solicitud también incluyen `trace_id` y `span_id`.
 
-El framework nunca escribe en el log cuerpos de solicitudes o respuestas, encabezados, query strings, claves de API ni tokens.
+El framework nunca escribe en el log cuerpos de solicitudes o respuestas, encabezados, query strings, claves de API ni tokens. La única excepción es el `User-Agent` en los registros de auditoría, y solo con `AUDIT_USER_AGENT=true`.
 
 ### El log de acceso
 
@@ -55,8 +56,8 @@ Se escribe un registro por cada solicitud cuando termina su respuesta. El regist
 El nivel del registro indica cómo terminó la solicitud:
 
 - `INFO`: las solicitudes exitosas, las redirecciones y `499`. Un `499` significa que el cliente se desconectó, lo cual no es un problema de la solicitud.
-- `WARN`: las respuestas `4xx`. También incluye tres tipos de respuesta `503`. Son las solicitudes descartadas por carga (`overloaded`), las solicitudes rechazadas por un circuit breaker abierto (`dependency_unavailable`) y los tokens que no se pueden verificar mientras el proveedor de identidad no está disponible (`auth_unavailable`). Estas respuestas son esperables mientras dura la situación.
-- `ERROR`: cualquier otro `5xx`.
+- `WARN`: las respuestas `4xx`, y las respuestas `501` de un error `fault.NotImplemented` (una operación que el despliegue no ofrece). También incluye tres tipos de respuesta `503`. Son las solicitudes descartadas por carga (`overloaded`), las solicitudes rechazadas por un circuit breaker abierto (`dependency_unavailable`) y los tokens que no se pueden verificar mientras el proveedor de identidad no está disponible (`auth_unavailable`). Estas respuestas son esperables mientras dura la situación.
+- `ERROR`: cualquier otro `5xx`, incluido un `501` que un handler escribe por su cuenta.
 
 Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de salud (`/healthz`, `/readyz`) y las simulaciones de la documentación nunca se registran.
 
@@ -65,6 +66,8 @@ Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de sa
 | Mensaje | Nivel | |
 |---|---|---|
 | `dovela: request failed` | `ERROR` | Una respuesta `5xx`, con `route`, `status`, `error` y `request_id`. El campo `error` contiene la causa interna, que el cliente nunca ve. Los errores `overloaded`, `dependency_unavailable` y `auth_unavailable` se registran en su lugar como `dovela: request refused`, en nivel `DEBUG`. |
+| `dovela: operation not offered` | `DEBUG` | Un error `fault.NotImplemented` (`501`), con `route`, `code`, `error` (la causa, si el fault envuelve una) y `request_id`. |
+| `dovela: error extensions left out` | `DEBUG` | Un error cuyas [extensiones](CONVENTIONS.md#extensiones-de-error) no cumplían las reglas, con `code`, `names` y `request_id`. |
 | `dovela: panic` | `ERROR` | Un handler entró en pánico. El registro incluye `panic`, `request_id`, `route` y `stack`. El cliente recibe `500 internal_error`. |
 | `dovela: client canceled the request` | `DEBUG` | El cliente se desconectó antes de que se pudiera enviar una respuesta de error. |
 | `dovela: readiness check failed` | `WARN` | Falló una [comprobación de disponibilidad](#salud-y-disponibilidad). El registro incluye `check` y `error`. |
@@ -197,7 +200,7 @@ GET /api/v1/books/{id}            server   http.route, http.response.status_code
 | Ejecución de una tarea programada, con `ScheduleHooks` | internal | `schedule <task>`, en una traza aparte | `dovela.task`, `dovela.task.trigger`, `dovela.task.run_id`, `dovela.task.attempt`, `outcome` |
 
 - El span de servidor continúa la traza de quien llama cuando la solicitud tiene un encabezado W3C `traceparent`. Un mensaje consumido continúa la traza indicada en su encabezado `traceparent`.
-- Un error de dominio (`book_not_found`) es un resultado esperado. El span recibe `dovela.error.code`, pero no se marca como fallido. Los errores inesperados, los timeouts y las fallas `5xx` se marcan como fallidos, con `error.type`. Un mensaje consumido se marca como fallido salvo que se haya confirmado (acknowledged). Una ejecución de tarea se marca como fallida salvo que haya tenido éxito.
+- Un error de dominio (`book_not_found`) es un resultado esperado. El span recibe `dovela.error.code`, pero no se marca como fallido. Los errores inesperados, los timeouts y las fallas `5xx` se marcan como fallidos, con `error.type`. Un `501` marca como fallido el span de la solicitud, como exigen las convenciones HTTP, pero no los spans del handler y de los puertos. Si una funcionalidad está desactivada a propósito, deja `http.response.status_code=501` fuera de las alertas de solicitudes fallidas. Un mensaje consumido se marca como fallido salvo que se haya confirmado (acknowledged). Una ejecución de tarea se marca como fallida salvo que haya tenido éxito.
 - Cuando un circuit breaker cambia de estado, agrega el evento `circuit_breaker.state_change` al span de la llamada que provocó el cambio.
 - Para crear tus propios spans, llama a `ctx, span := trace.Start(ctx, trace.LayerDomain, "Pricing.Quote")` del paquete `github.com/LautaroTiamat/dovela/trace`. Luego llama a `span.Set(key, value)` para agregar un atributo, y a `span.End(err)` para terminar el span. Los valores de los atributos se formatean con `fmt` y se recortan a 512 bytes. Cuando nada registra los spans, cada uno cuesta una sola búsqueda en el contexto.
 - Las sondas de salud, la documentación y las simulaciones no se trazan.
@@ -343,8 +346,34 @@ En el logger, el registro de auditoría es un registro de nivel Info con el mens
 | `reason` (`Reason`) | El motivo por el que falló un inicio de sesión en la documentación: `invalid_key`, `sso_failed` o `no_read_role`. No aparece en otros casos. |
 | `topic`, `ids`, `count` (`Topic`, `IDs`, `Count`) | Para mensajes muertos reencolados o descartados desde la documentación: el tema, los IDs pedidos (como máximo 50) y la cantidad de mensajes muertos reencolados o descartados. No aparecen en otros casos. También se registran los intentos rechazados o fallidos, con su `status` (`400`, `403`, `404`, `503`) y la cantidad alcanzada, que normalmente es `0`. |
 | `task` (`Task`) | Para una tarea programada que se ejecutó, pausó o reanudó desde la documentación (estado `303`): el nombre de la tarea. No aparece en otros casos. También se registran los intentos rechazados o fallidos, con su `status`, como `409` para una tarea que ya estaba en ejecución. |
+| `user_agent` (`UserAgent`) | El `User-Agent` del cliente, tal como lo devuelve [`dovela.UserAgent`](#tus-propios-registros-de-auditoría). Aparece solo con `AUDIT_USER_AGENT=true`, y queda vacío en otros casos. Para las acciones de la documentación, es el navegador del lector. |
 | (`Time`) | La hora en que llegó la solicitud. Es el `time` del registro. |
 
-El log de auditoría nunca contiene cuerpos de solicitudes o respuestas, encabezados, la query string, tokens ni claves de API. Registra el patrón de la ruta en lugar del path, así que los identificadores de las URL también quedan fuera.
+El log de auditoría nunca contiene cuerpos de solicitudes o respuestas, encabezados, la query string, tokens ni claves de API. La única excepción es el `User-Agent`, y solo con `AUDIT_USER_AGENT=true`. El log de auditoría registra el patrón de la ruta en lugar del path, así que los identificadores de las URL también quedan fuera.
 
 Un sink se ejecuta en la goroutine de la solicitud después de que se escribe la respuesta. Mantenlo rápido, y pasa el trabajo lento a una cola propia. El sink también debe ser seguro para el uso concurrente.
+
+### Tus propios registros de auditoría
+
+Una aplicación puede escribir sus propias filas de auditoría, como una fila por cada cambio en una venta. Estas funciones del paquete `dovela` leen la solicitud de `ctx`:
+
+```go
+func (s *AuditStore) Record(ctx context.Context, action string) error {
+	p, _ := dovela.PrincipalFrom(ctx)
+	_, err := sqldovela.Conn(ctx, s.db).ExecContext(ctx,
+		"INSERT INTO audit (action, actor, request_id, ip, user_agent) VALUES (@p1, @p2, @p3, @p4, @p5)",
+		action, p.Subject, dovela.RequestID(ctx), dovela.ClientIP(ctx), dovela.UserAgent(ctx))
+	return err
+}
+```
+
+`dovela.UserAgent(ctx)` devuelve el `User-Agent` de la solicitud, o `""` cuando no tiene uno:
+
+- Solo cuenta el primer encabezado `User-Agent`. Se quitan los caracteres de control, los caracteres de formato (como los bidireccionales y los de ancho cero), los separadores de línea y de párrafo y el UTF-8 inválido. Se quitan los espacios de ambos extremos. El valor se corta a 512 bytes como máximo, nunca en medio de un carácter. Una columna `VARCHAR(512)` en UTF-8, o `NVARCHAR(512)` en SQL Server, siempre lo contiene.
+- Los mensajes de un [WebSocket](REALTIME.md#websockets) tienen el `User-Agent` de la solicitud que lo abrió.
+- Una solicitud enviada o simulada desde la documentación tiene el `User-Agent` del navegador del lector, nunca uno que el lector escribió. Una entrada declarada con `header:"User-Agent"` igual recibe el valor escrito.
+- Una llamada hecha con `Server.Invoke` tiene el `User-Agent` de `Call.Header`, también cuando se hace con el contexto de una solicitud enviada desde la documentación. Una llamada gRPC tiene uno solo cuando la operación declara un parámetro `header:"User-Agent"`. Su valor es entonces un campo del mensaje de la solicitud, que eligió el cliente. `grpcdovela` nunca pasa los metadatos `user-agent` del cliente. Una llamada de `messaging` tiene uno solo cuando la ruta lo define en `Route.Header` o `Route.Credentials`, o cuando la operación declara un parámetro `header:"User-Agent"`. En el último caso, el valor es el encabezado `User-Agent` del mensaje, que eligió quien lo publicó. Las tareas programadas y los trabajos de la cola no tienen uno.
+
+Un sink de `WithAuditSink` recibe el contexto de la solicitud, así que también puede llamar a estas funciones, sea cual sea el valor de `AUDIT_USER_AGENT`.
+
+Los clientes eligen el `User-Agent` libremente. Regístralo, pero nunca confíes en él ni bases una decisión en él. Un `User-Agent` puede ayudar a identificar el dispositivo de una persona, así que leyes de privacidad como el RGPD o la Ley 25.326 de Argentina pueden alcanzarlo. Regístralo solo cuando lo necesites, indícalo en tu aviso de privacidad, y no lo conserves más tiempo que el resto de los datos de auditoría. Lo mismo vale para `AUDIT_USER_AGENT`.

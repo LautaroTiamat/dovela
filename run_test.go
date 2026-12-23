@@ -52,7 +52,7 @@ func TestSettingsDefaults(t *testing.T) {
 	}
 	d := defaultSettings()
 	if h.ReadHeaderTimeout != d.timeouts.ReadHeader || h.WriteTimeout != d.timeouts.Write || h.RequestTimeout != d.timeouts.Handler ||
-		h.ShutdownTimeout != d.timeouts.Shutdown || h.MaxBodyBytes != d.maxBodyBytes || h.RateLimitRPS != d.rateLimit || h.RateLimitBurst != d.rateBurst {
+		h.ShutdownTimeout != d.timeouts.Shutdown || h.MaxBodyBytes != d.maxBodyBytes || h.MaxFileBytes != d.maxFileBytes || h.RateLimitRPS != d.rateLimit || h.RateLimitBurst != d.rateBurst {
 		t.Errorf("the defaults of Settings must be Dovela's own: %+v", h)
 	}
 	if !s.DocsEnabled() || !s.SimulationEnabled() {

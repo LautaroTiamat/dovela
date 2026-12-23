@@ -97,9 +97,14 @@ import (
 	"example.com/app/domain"
 
 	"github.com/LautaroTiamat/dovela/live"
+	"github.com/LautaroTiamat/dovela/page"
 )
 
 type CreateBook struct{ Title, ISBN string }
+
+type BookStore interface {
+	List(context.Context, page.Request) ([]domain.Book, int64, error)
+}
 
 type Catalog interface {
 	AddBook(context.Context, CreateBook) (*domain.Book, error)
@@ -190,6 +195,17 @@ type OrderHandler struct{ orders ports.Orders }
 type OrderStore struct{ db *sql.DB }
 
 func toOrder(*domain.Order) Order { return Order{} }
+-- docs/AUTHENTICATION.md: h.sessions.Refresh(ctx, in.Session) --
+type AuthHandler struct{ sessions Sessions }
+
+type Sessions interface {
+	Refresh(ctx context.Context, token string) (Renewed, error)
+}
+
+type Renewed struct {
+	Access, Refresh       string
+	AccessTTL, RefreshTTL time.Duration
+}
 -- docs/CONFIGURATION.md: func (c Config) Validate() error --
 type Config struct {
 	dovela.Settings
@@ -226,6 +242,42 @@ type Book struct{}
 var in UpdateBookInput
 
 func toBook(domain.Book) Book { return Book{} }
+-- docs/CONVENTIONS.md: h.catalog.Books(ctx, in.Author) --
+type BookHandler struct{ catalog BookExports }
+
+type BookExports interface {
+	Books(ctx context.Context, author string) ([]BookLine, error)
+}
+
+type BookLine struct {
+	ID            int64
+	Title, Author string
+}
+
+type ExportBooksInput struct{ Author string }
+-- docs/CONVENTIONS.md: h.invoices.Invoice(ctx, in.ID) --
+type InvoiceHandler struct {
+	invoices Invoices
+	storage  Storage
+}
+
+type Invoices interface {
+	Invoice(ctx context.Context, id int64) (Invoice, error)
+}
+
+type Storage interface {
+	SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
+
+type Invoice struct {
+	ID      int64
+	Large   bool
+	FileKey string
+	Version uint64
+	PDF     []byte
+}
+
+type GetInvoiceInput struct{ ID int64 }
 -- docs/CONVENTIONS.md: gormdovela.FindPage(q, f.Page --
 type Book struct{}
 type BookStore struct{ db *gorm.DB }
@@ -279,6 +331,16 @@ var q *sql.DB
 var a page.After
 var books []Book
 var err error
+-- docs/CONVENTIONS.md: func pageOf[T, D any] --
+type Book struct{}
+type ListBooksInput struct{ Page, Size int }
+type BookHandler struct {
+	catalog interface {
+		Books(context.Context, page.Request) (page.Result[domain.Book], error)
+	}
+}
+
+func toBook(domain.Book) Book { return Book{} }
 -- docs/DATABASES.md: queries.New( --
 type BookStore struct{ db *sql.DB }
 -- docs/DATABASES.md: sqldovela.WithinTx(ctx, u.db, fn) --
@@ -291,6 +353,10 @@ type IdempotencyEntry = dovela.IdempotencyEntry
 // The interface shown is the one Dovela has.
 var _ dovela.IdempotencyStore = IdempotencyStore(nil)
 var _ IdempotencyStore = dovela.IdempotencyStore(nil)
+-- docs/IDEMPOTENCY.md: func (h *AuthHandler) Refresh( --
+type AuthHandler struct{}
+type RefreshInput struct{}
+type Tokens struct{}
 -- docs/JOBS.md: app.NewInvoiceService( --
 var mail app.Mail
 -- docs/JOBS.md: type Jobs interface --
@@ -312,6 +378,8 @@ var s *schedule.Scheduler
 var reminders interface{ PublishAll(context.Context) error }
 -- docs/JOBS.md: tel.ObserveQueue(jobs) --
 var jobs *queue.Queue
+-- docs/OBSERVABILITY.md: func (s *AuditStore) Record( --
+type AuditStore struct{ db *sql.DB }
 -- docs/REALTIME.md: type StockChange struct --
 type BookHandler struct{ catalog ports.Catalog }
 
@@ -358,6 +426,11 @@ type Config struct{ Redis redisdovela.Settings }
 -- docs/RULES.md: ORDER BY "+column --
 var q *sql.DB
 var column string
+-- docs/RULES.md: //dovela:returns cuit_invalid --
+var s struct {
+	OnSave func(context.Context, any) error
+}
+var c any
 -- docs/SCHEDULING.md: "close-month" --
 var s *schedule.Scheduler
 var billing interface{ CloseMonth(context.Context) error }

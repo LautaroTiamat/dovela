@@ -28,10 +28,14 @@ type Route struct {
 	Input        *Input
 	Output       types.Type // nil when the handler only returns error
 	Response     bool       // Output is dovela.Response[T]
+	File         bool       // Output is dovela.File, or dovela.Response[dovela.File]
 	Stream       bool       // Output is live.Events[T] or live.Socket[In, T], and ResponseBody T
 	ResponseBody types.Type
 	Message      *types.Named // In, when Output is live.Socket[In, T]
 	decl         *funcDecl
+	// db is set when the endpoint reaches code that runs database
+	// statements, whether or not the analyzer can tell their tables.
+	db bool
 
 	// extra are the other statuses declared with //dovela:response and headers
 	// the response headers declared with //dovela:header.
@@ -50,8 +54,12 @@ const (
 	InPath   = "path"
 	InQuery  = "query"
 	InHeader = "header"
+	InCookie = "cookie"
 	InBody   = "body"
 )
+
+// cookieNameRe matches a cookie name: an RFC 9110 token, as RFC 6265 requires.
+var cookieNameRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 // InputField is one bound field of an input struct.
 type InputField struct {
@@ -307,7 +315,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		ep.Summary = humanize(snake(fn.Name()))
 	}
 	ep.Simulable = true
-	var replyDs, headerDs, scopeDs []directive
+	var replyDs, headerDs, scopeDs, fileDs []directive
 	for _, d := range ds {
 		switch d.name {
 		case "security":
@@ -341,10 +349,18 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 			replyDs = append(replyDs, d)
 		case "header":
 			headerDs = append(headerDs, d)
+		case "file":
+			fileDs = append(fileDs, d)
 		case "deprecated":
 			ep.Deprecated = true
 		case "nosimulate":
 			ep.Simulable = false
+		case "noidempotency":
+			if method != http.MethodPost && method != http.MethodPatch {
+				a.d.warnf(d.pos, "DOV100", "remove it: idempotency keys apply only to POST and PATCH endpoints", "//dovela:noidempotency has no effect on a %s endpoint", method)
+				break
+			}
+			ep.NoIdempotency = true
 		}
 	}
 
@@ -433,12 +449,22 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		if r.Response || r.Stream {
 			body = r.ResponseBody
 		}
-		if why := notJSON(body, map[types.Type]bool{}); why != "" {
-			a.d.errorf(fd.decl.Name.Pos(), "DOV111", "return structs, slices, maps or basic types", "%s: output type %s is not JSON-encodable (%s)", ep.Handler, typeName(body), why)
+		switch {
+		case !r.Stream && isFilePointer(body):
+			a.d.errorf(fd.decl.Name.Pos(), "DOV113", "return dovela.File by value", "%s returns *dovela.File", ep.Handler)
 			return nil
+		case !r.Stream && isFile(body):
+			// The bytes of a file, not JSON: no schema.
+			r.File, r.Output = true, out
+		default:
+			if why := notJSON(body, map[types.Type]bool{}); why != "" {
+				a.d.errorf(fd.decl.Name.Pos(), "DOV111", "return structs, slices, maps or basic types", "%s: output type %s is not JSON-encodable (%s)", ep.Handler, typeName(body), why)
+				return nil
+			}
+			a.checkJSONOutput(r, body)
+			r.Output = out
+			ep.Output = a.schemas.ref(body)
 		}
-		r.Output = out
-		ep.Output = a.schemas.ref(body)
 	}
 	if ep.Status == 0 {
 		switch {
@@ -450,6 +476,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 			ep.Status = http.StatusOK
 		}
 	}
+	a.fileDirectives(r, fileDs)
 	a.replyDirectives(r, replyDs, headerDs)
 	if r.Input != nil {
 		a.checkPathParams(rd, ep, r.Input)
@@ -543,7 +570,14 @@ func (a *analysis) replyDirectives(r *Route, replies, headers []directive) {
 			a.d.errorf(d.pos, "DOV100", "write it as //dovela:header ETag Version of the resource", "invalid header name %q", name)
 		case names[key]:
 			a.d.errorf(d.pos, "DOV100", "declare each header once", "header %s is declared twice", name)
+		case r.File && ownedFileHeader(name):
+			a.d.errorf(d.pos, "DOV113", "Dovela writes Content-Type, Content-Length and Content-Disposition from the File: set File.ContentType and File.Name", "//dovela:header %s on %s, which answers with a file", name, ep.Handler)
 		default:
+			if !r.File && jsonBodyHeader(name) {
+				// Still declared: removing it would change the OpenAPI
+				// document of an application that builds today.
+				a.d.warnf(d.pos, "DOV115", "remove the directive; to send another media type, return dovela.File with //dovela:file", "%s declares the header %s, which Dovela sets for the JSON body: the handler's value is replaced", ep.Handler, name)
+			}
 			names[key] = true
 			r.headers = append(r.headers, model.Header{Name: name, Description: unwrap(desc)})
 		}
@@ -685,8 +719,19 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 					sources = append(sources, s)
 				}
 			}
+			// The cookie tag came in v1.1.0. Before, it bound nothing, and a
+			// field could carry it next to another tag or on a field that is
+			// skipped. There it still binds nothing, with a warning, so that
+			// code that built keeps building and keeps its meaning.
+			_, cookie := tag.Lookup(InCookie)
+			ignoreCookie := func(why string) {
+				if cookie {
+					a.d.warnf(f.Pos(), "DOV106", "remove the cookie tag, or make it the field's only binding tag", "the cookie tag of input field %s.%s is ignored: %s", n.Obj().Name(), f.Name(), why)
+				}
+			}
 			if f.Embedded() && len(sources) == 0 {
 				if es, ok := f.Type().Underlying().(*types.Struct); ok {
+					ignoreCookie("the field is an embedded struct, whose fields are bound")
 					if f.Exported() {
 						walk(es, gopath, a.fieldDocs(namedOf(f.Type())), f.Type(), false)
 					} else {
@@ -699,6 +744,8 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				if obj, _, _ := types.LookupFieldOrMethod(self, false, f.Pkg(), f.Name()); obj != f {
 					if len(sources) > 0 {
 						a.d.errorf(f.Pos(), "DOV106", "rename the field so it is selected unambiguously", "input field %s.%s is shadowed or promoted from more than one embedded struct", n.Obj().Name(), f.Name())
+					} else {
+						ignoreCookie("the field is shadowed or promoted from more than one embedded struct")
 					}
 					continue
 				}
@@ -706,11 +753,18 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 			if !f.Exported() {
 				if len(sources) > 0 {
 					a.d.errorf(f.Pos(), "DOV106", "export the field so generated code can set it", "input field %s.%s is unexported", n.Obj().Name(), f.Name())
+				} else {
+					ignoreCookie("the field is unexported")
 				}
 				continue
 			}
+			if len(sources) > 0 {
+				ignoreCookie("the field has another binding tag")
+			} else if cookie {
+				sources = []string{InCookie}
+			}
 			if len(sources) != 1 {
-				a.d.errorf(f.Pos(), "DOV106", "tag it with exactly one of path:\"name\", query:\"name\", header:\"Name\" or body:\"\"", "input field %s.%s needs exactly one binding tag", n.Obj().Name(), f.Name())
+				a.d.errorf(f.Pos(), "DOV106", "tag it with exactly one of path:\"name\", query:\"name\", header:\"Name\", cookie:\"name\" or body:\"\"", "input field %s.%s needs exactly one binding tag", n.Obj().Name(), f.Name())
 				continue
 			}
 			src := sources[0]
@@ -753,9 +807,17 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 					a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%v", err)
 				}
 			default:
-				if param == "" || (src != InHeader && !identRe.MatchString(strings.ReplaceAll(param, "-", "_"))) {
+				if src == InCookie {
+					if !cookieNameRe.MatchString(param) {
+						a.d.errorf(f.Pos(), "DOV106", "a cookie name is a token: letters, digits and !#$%&'*+-.^_`|~, as in cookie:\"session\"", "input field %s.%s has an empty or invalid cookie name %q", n.Obj().Name(), f.Name(), param)
+						continue
+					}
+				} else if param == "" || (src != InHeader && !identRe.MatchString(strings.ReplaceAll(param, "-", "_"))) {
 					a.d.errorf(f.Pos(), "DOV106", "name the parameter: query:\"page\"", "input field %s.%s has an empty or invalid %s name", n.Obj().Name(), f.Name(), src)
 					continue
+				}
+				if src == InHeader && strings.EqualFold(strings.TrimSpace(param), "Cookie") {
+					a.d.warnf(f.Pos(), "DOV116", "bind each cookie with cookie:\"name\": it reads one cookie, refuses one sent twice with different values, and documents it as a cookie parameter", "input field %s.%s reads the whole Cookie header", n.Obj().Name(), f.Name())
 				}
 				if !paramTypeOK(src, f.Type()) {
 					a.d.errorf(f.Pos(), "DOV106", "parameters support strings, booleans, numbers and time.Time (query also pointers and slices of them; path no pointers)", "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
@@ -778,7 +840,7 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				}
 				if field.Default != "" {
 					if _, isPtr := types.Unalias(f.Type()).(*types.Pointer); isPtr || src == InPath {
-						a.d.errorf(f.Pos(), "DOV106", "defaults apply to non-pointer query and header parameters", "%s.%s cannot have a default", n.Obj().Name(), f.Name())
+						a.d.errorf(f.Pos(), "DOV106", "defaults apply to non-pointer query, header and cookie parameters", "%s.%s cannot have a default", n.Obj().Name(), f.Name())
 						continue
 					}
 					if err := checkLiteral(scalarOf(f.Type()), field.Default); err != nil {
@@ -789,6 +851,9 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				p := model.Param{Name: param, In: src, Field: gopath, Description: field.Doc, Required: src == InPath || hasRule(rules, "required")}
 				p.Schema = a.schemas.paramSchema(f.Type(), rules, field.Example, field.Default)
 				ep.Params = append(ep.Params, p)
+				if src == InCookie {
+					a.cookieFields[f] = param // DOV703
+				}
 			}
 			in.Fields = append(in.Fields, field)
 		}

@@ -72,7 +72,7 @@ return func(yield func(live.Event[Progress], error) bool) {
 }, nil
 ```
 
-- If the iterator yields an error, the stream ends with a `dovela.problem` event. Its data is the problem document that a normal response would have contained. Internal causes are written to the log and are not sent to the client. A handler that returns nil events and no error is a bug, and the client receives a `500`.
+- If the iterator yields an error, the stream ends with a `dovela.problem` event. Its data is the problem document that a normal response would have contained, with its [extensions](CONVENTIONS.md#error-extensions) if it has any. Internal causes are written to the log and are not sent to the client. A handler that returns nil events and no error is a bug, and the client receives a `500`.
 - The `live` package does not import the server (the `dovela` package) or any third-party library. Ports and use cases can therefore return `live.Events` of their domain types, and the handler converts them with `live.Map`. The [bookstore](../examples/bookstore) example works this way.
 
 ## The hub
@@ -341,7 +341,7 @@ func (h *BookHandler) Till(ctx context.Context, in TillInput) (live.Socket[Sale,
 - The route is always `GET` (DOV101). Everything that happens before the connection opens works as in any other endpoint. If the handler returns an error, the client receives a normal problem response. A request that is not a WebSocket handshake receives `426 upgrade_required` with `Upgrade: websocket`. The handshake must use HTTP/1.1 and must not have a body.
 - A server with a WebSocket route does not start without `wsdovela.Setup` (or `dovela.WithWebSockets`). The startup error names the route.
 - **Each message is handled as a separate request.** It is validated with the `validate` tags of its type. `Receive` has the handler timeout and uses one slot of `HTTP_MAX_IN_FLIGHT`. Each message produces a line in the access log, a trace and an audit record. These records contain the request ID of the connection followed by a number (`5f3c…-12`), and the transport `websocket`. `PrincipalFrom` returns the caller.
-- Messages are handled one at a time and in order, and each one receives an answer. An error is returned as the same problem document that a request would have received. The conversation then continues.
+- Messages are handled one at a time and in order, and each one receives an answer. An error is returned as the same problem document that a request would have received, [extensions](CONVENTIONS.md#error-extensions) included. The conversation then continues.
 - Write `Receive` in the handler, or as a method, so that the documentation and the rules can follow what it does.
 - `Receive` is required. Without it, the client receives a `500`. `Events` may be nil when there is nothing to send apart from the answers. In that case, the conversation lasts until the client disconnects. To answer with data, publish an event.
 - The `ctx` of `Receive` belongs to the message. It is canceled if the client disconnects, but not when the service stops. During shutdown, the server waits for the message in progress, up to `HTTP_SHUTDOWN_TIMEOUT`.
@@ -442,7 +442,7 @@ try {
 
 - **A message without an answer may or may not have been handled.** The connection broke before the server could answer. Do not send the same message again if handling it twice would cause a problem. Instead, include an operation ID in the data and have the use case ignore an operation that it already performed. You can also use a `POST` with `Idempotency-Key`.
 - **Credentials.** Browsers cannot send headers here either, so `connect` sends the credentials as subprotocols. Each one is `dovela.bearer.` or `dovela.apikey.` followed by the credential in base64url. They are sent together with `dovela.v1`, which is the subprotocol that the server selects. The credentials travel in the `Sec-WebSocket-Protocol` header, not in the URL. The server removes them before your code sees the request. If a proxy logs all headers, exclude this header, as you would exclude `Authorization`. Clients that can send headers use the usual ones.
-- **Cookies do not authenticate anything** in Dovela, so a page on another site cannot open a WebSocket on behalf of the user. The server still checks the origin. The page must be on the same host or listed in `HTTP_CORS_ORIGINS`. Otherwise, it receives `403 cors_origin_not_allowed`. The proxy must forward the original `Host` header.
+- **Dovela does not authenticate with cookies**, so a page on another site cannot open a WebSocket on behalf of the user with Dovela's credentials. The server still checks the origin. The page must be on the same host or listed in `HTTP_CORS_ORIGINS`. Otherwise, it receives `403 cors_origin_not_allowed`. The proxy must forward the original `Host` header. When the handshake input reads the application's own cookie (`cookie:"name"`), `*` in `HTTP_CORS_ORIGINS` does not apply to that socket, and only the same host and the origins listed by name pass. Every listed origin can still open the socket with the user's cookie and read its messages. `SameSite` does not stop a listed sibling subdomain, because it belongs to the same site.
 
 ## Limits and settings
 

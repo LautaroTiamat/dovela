@@ -240,6 +240,7 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			desc = statusText(r.Status)
 		}
 		ro.set("description", desc)
+		file := ep.FileReply(&r)
 		switch {
 		case r.Problem:
 			ro.set("content", newObj().set("application/problem+json", newObj().
@@ -247,6 +248,13 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			if len(r.Codes) > 0 {
 				ro.set("x-dovela-codes", r.Codes)
 			}
+		case file:
+			// The bytes of a file, in one of the declared types.
+			content := newObj()
+			for _, t := range ep.FileTypes {
+				content.set(t, newObj().set("schema", newObj().set("type", "string").set("format", "binary")))
+			}
+			ro.set("content", content)
 		case ep.Message != nil && r.Status == ep.Status:
 			// OpenAPI does not describe WebSockets.
 			ro.set("x-dovela-message-data", typeRef(ep.Message))
@@ -265,8 +273,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		case r.Body != nil:
 			ro.set("content", newObj().set("application/json", newObj().set("schema", typeRef(r.Body))))
 		}
-		if len(r.Headers) > 0 {
+		if len(r.Headers) > 0 || file {
 			hs := newObj()
+			if file {
+				hs.set("Content-Disposition", newObj().set("description", fileDisposition).set("schema", newObj().set("type", "string")))
+			}
 			for _, h := range r.Headers {
 				ho := newObj()
 				if h.Description != "" {
@@ -314,6 +325,8 @@ func statusText(code int) string {
 		return http.StatusText(code) + "."
 	case code >= 400 && code < 500:
 		return "Client error."
+	case code == http.StatusNotImplemented:
+		return "Not implemented."
 	default:
 		return "Server error."
 	}
@@ -469,7 +482,12 @@ func problemSchema() *obj {
 		set("instance", str("Request path.")).
 		set("code", str("Stable, machine-readable error code.")).
 		set("request_id", str("Request identifier, also sent in the X-Request-ID header.")).
-		set("errors", newObj().set("type", "array").set("items", fieldErr))
+		set("errors", newObj().set("type", "array").set("items", fieldErr)).
+		set("extensions", newObj().set("type", "object").
+			set("description", "Extension members of this error, which the application sets: snake_case names with string values.").
+			set("propertyNames", newObj().set("pattern", "^[a-z][a-z0-9_]{0,59}$")).
+			set("additionalProperties", newObj().set("type", "string").set("maxLength", 256)).
+			set("maxProperties", 16))
 	return newObj().set("type", "object").
 		set("description", "An RFC 9457 problem detail.").
 		set("properties", props).
@@ -488,3 +506,6 @@ func Tags(m *model.Manifest) []string {
 	}
 	return out
 }
+
+// fileDisposition documents the Content-Disposition of a file response.
+const fileDisposition = "attachment, or inline for types that browsers show safely, with the file name."

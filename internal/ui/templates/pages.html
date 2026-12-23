@@ -128,15 +128,17 @@
       {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
       <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
+      {{if .FileTypes}}<li class="chip">{{$.Icon "download"}}<span>{{$.T "ep.file"}} ·{{range .FileTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
+      {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
     </ul>
   </header>
 
   <section id="request" class="section">
     <h2 class="h-section"><a class="anchor" href="#request">{{$.T "ep.request"}}</a></h2>
     {{$any := false}}
-    {{range $in := (list "path" "query" "header")}}{{$ps := params $.Endpoint $in}}{{if $ps}}{{$any = true}}
+    {{range $in := (list "path" "query" "header" "cookie")}}{{$ps := params $.Endpoint $in}}{{if $ps}}{{$any = true}}
     <h3 class="h-sub">{{$.T (printf "ep.in.%s" $in)}}</h3>
     <div class="table-wrap">
     <table class="tbl">
@@ -185,14 +187,16 @@
             {{end}}
           </ul>
           {{end}}
-          {{if .Headers}}
+          {{$file := fileReply $.Endpoint .}}
+          {{if or .Headers $file}}
           <p class="muted small resp-label">{{$.T "ep.resHeaders"}}</p>
           <ul class="codes" role="list">
+            {{if $file}}<li><code>Content-Disposition</code><span>{{$.T "ep.file.disposition"}}</span></li>{{end}}
             {{range .Headers}}<li><code>{{.Name}}</code>{{if .Description}}<span>{{.Description}}</span>{{end}}</li>{{end}}
           </ul>
           {{end}}
           {{if and $.Endpoint.Stream (eq .Status $.Endpoint.Status)}}<p class="muted small">{{if $.Endpoint.Message}}{{$.T "ep.socket.text"}}{{else}}{{$.T "ep.stream.text"}}{{end}}</p>{{end}}
-          {{if and .Body (not .Problem)}}<div class="schema">{{$.TypeRef .Body}}</div>{{else if not .Codes}}<p class="muted small">{{$.T "ep.noBody"}}</p>{{end}}
+          {{if $file}}<p class="muted small">{{$.T "ep.file.text"}}{{range $.Endpoint.FileTypes}} <code>{{.}}</code>{{end}}</p>{{else if and .Body (not .Problem)}}<div class="schema">{{$.TypeRef .Body}}</div>{{else if not .Codes}}<p class="muted small">{{$.T "ep.noBody"}}</p>{{end}}
           {{if .Problem}}<p class="muted small">{{$.T "ep.problem"}} <code>application/problem+json</code>.</p>{{end}}
         </div>
       </details>
@@ -235,12 +239,13 @@
           <span class="method {{methodClass .Method}}">{{.Method}}</span>
           <output id="console-url" class="console-url-text">{{.Path}}</output>
         </div>
-        {{range .Params}}
+        {{range .Params}}{{if ne .In "cookie"}}
         <div class="field">
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
-        {{end}}
+        {{end}}{{end}}
+        {{if params . "cookie"}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>
@@ -483,7 +488,7 @@
     <tbody data-list="errors" data-page-size="25" data-empty="{{.T "err.noMatch"}}">
     {{range userErrors}}
     <tr id="err-{{.Code}}" data-item>
-      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{.Package}}.{{.Var}}</span></div></td>
+      <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{if .Var}}{{.Package}}.{{.Var}}{{else}}{{.Source}}{{end}}</span></div></td>
       <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
       <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
       <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .Code}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>

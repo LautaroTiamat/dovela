@@ -56,7 +56,7 @@ func TestRecordQueryResult(t *testing.T) {
 }
 
 func TestSensitiveColumns(t *testing.T) {
-	for _, c := range []string{"password", "PasswordHash", "client_secret", "refresh-token", "APIKey", "salt"} {
+	for _, c := range []string{"password", "PasswordHash", "client_secret", "refresh-token", "APIKey", "salt", "session_id", "SessionCookie", "set-cookie"} {
 		if !sensitive(c) {
 			t.Errorf("%q should be redacted", c)
 		}

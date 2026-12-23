@@ -14,6 +14,7 @@ Each endpoint declares how its callers authenticate. Dovela checks the credentia
 - [Responses](#responses)
 - [Providers](#providers)
 - [Your own verifier](#your-own-verifier)
+- [Session renewal with a cookie](#session-renewal-with-a-cookie)
 - [Signing in to the docs](#signing-in-to-the-docs)
 - [Security notes](#security-notes)
 
@@ -267,6 +268,70 @@ Before the verifier runs, the token must be at most 8 KiB and follow the syntax 
 
 The verifier's context has a deadline. This deadline is the handler timeout (`HTTP_REQUEST_TIMEOUT`), which in other cases starts only after authentication. If the verifier fails after that deadline has passed, the request receives `503 auth_unavailable`, with `auth_error` "the token verifier did not answer in time". During a provider outage, every request fails in the same way. For this reason, these requests are not logged as errors. The access log records each one at `WARN`, and `ErrAuthUnavailable` is logged as `dovela: request refused` at Debug level only. Log the cause once in the verifier, as `oidcdovela` does.
 
+## Session renewal with a cookie
+
+Some browser applications keep a short-lived access token in memory and a long-lived refresh token in an HttpOnly cookie. Dovela never authenticates with cookies, but an endpoint can read one with the `cookie` tag and check it in the use case. Prefer a backend for frontend (BFF) when you can (see [SECURITY.md](SECURITY.md)). Every other endpoint of the API keeps using `Authorization: Bearer`.
+
+The recipe assumes that the page and the API share one origin, for example behind one proxy, so that browsers send `Sec-Fetch-Site: same-origin`. The renewal endpoint is public (`//dovela:security none`), because the cookie is the credential:
+
+```go
+// RefreshInput is the input of Refresh.
+type RefreshInput struct {
+	// Session is the refresh token.
+	Session string `cookie:"__Host-refresh" validate:"required,max=256"`
+	// RequestedWith proves that the request comes from the application:
+	// a page on another origin cannot send it.
+	RequestedWith string `header:"X-Requested-With" validate:"required,oneof=app"`
+	// FetchSite is set by browsers.
+	FetchSite string `header:"Sec-Fetch-Site" validate:"oneof=same-origin"`
+}
+
+// Tokens is a new access token.
+type Tokens struct {
+	// AccessToken is the new access token.
+	AccessToken string `json:"access_token"` //dovela:public
+	// ExpiresIn is its lifetime, in seconds.
+	ExpiresIn int `json:"expires_in"`
+}
+
+// Refresh exchanges the refresh cookie for a new access token and rotates the cookie.
+//
+//dovela:route POST /api/v1/auth/refresh
+//dovela:security none
+//dovela:header Set-Cookie The new refresh token.
+//dovela:noidempotency a replay would not carry the new cookie
+//dovela:nosimulate the rotation revokes tokens
+func (h *AuthHandler) Refresh(ctx context.Context, in RefreshInput) (dovela.Response[Tokens], error) {
+	s, err := h.sessions.Refresh(ctx, in.Session)
+	if err != nil {
+		return dovela.Response[Tokens]{}, err
+	}
+	c := &http.Cookie{
+		Name: "__Host-refresh", Value: s.Refresh, Path: "/",
+		MaxAge: int(s.RefreshTTL / time.Second), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
+	}
+	return dovela.Response[Tokens]{
+		Header: http.Header{"Set-Cookie": {c.String()}},
+		Body:   Tokens{AccessToken: s.Access, ExpiresIn: int(s.AccessTTL / time.Second)},
+	}, nil
+}
+```
+
+Notes:
+
+- **The cookie tag** reads one cookie. A request that carries it twice with different values receives `400 invalid_input` (rule `duplicate`).
+- **The `__Host-` prefix.** The browser accepts a `__Host-` cookie only with `Secure`, `Path=/` and no `Domain`. In current browsers, no other host, not even a sibling subdomain, can then set a cookie with that name. The cookie is sent with every request to the origin, and the other endpoints ignore it. A `__Secure-` cookie with a narrower path is a weaker choice: a sibling subdomain can still set it with `Domain` set to the parent domain. Duplicate rejection then protects the user only while the browser holds the real cookie.
+- **`X-Requested-With`** is required. It forces a preflight on other origins, and Dovela refuses the preflight unless the origin is in `HTTP_CORS_ORIGINS`. Never list `*` there for such an API.
+- **`Sec-Fetch-Site`** is optional, because clients that are not browsers do not send it. When it is sent, only `same-origin` passes. Browsers never let a page set it.
+- **`Set-Cookie`** comes from `dovela.Response`, documented with `//dovela:header Set-Cookie`. Every response already has `Cache-Control: no-store`.
+- **`//dovela:noidempotency`.** A replayed response never carries `Set-Cookie`. The client would keep a refresh token that the server has already rotated, and the next renewal would look like a reuse. Every endpoint that sets a cookie in a `POST` or `PATCH` response has this risk, so mark them all.
+- **`//dovela:nosimulate`.** A simulation would rotate and revoke real tokens if the store is not the simulated database.
+- **Rate limit.** Renewal is anonymous, so limit it in the proxy as well, by address and by path.
+- **Storage.** Keep only a digest (SHA-256) of each refresh token. Rotate it on every use. When a token that was already rotated comes back, revoke the whole family. Allow a short grace window in which the previous token returns the same successor, so that two tabs that renew at the same moment do not end the session. A thief who holds the previous token within that window also obtains the successor, so keep the window to a few seconds.
+- **Sign-out** clears the cookie with the same `Name`, `Path` and `Domain` and `MaxAge: -1`. The deletion must also carry the attributes that the name's prefix requires. Otherwise the browser ignores it, keeps the cookie and reports nothing. For `__Host-refresh`, that means `Secure: true`, `Path: "/"` and no `Domain`. Keep `HttpOnly` and `SameSite` as in the cookie that the renewal sets. Make its cookie input optional, so that a client without the cookie can still sign out.
+- **Clearing a duplicate.** A failed binding stops the request before the handler, so an endpoint that declares the cookie cannot clear it. When a renewal fails with rule `duplicate`, the client calls an endpoint without cookie inputs that clears the cookie. A deletion removes a cookie only when its name, domain and path match. That endpoint therefore sends one deletion for each path prefix of the endpoints that read the cookie (`/`, `/api`, `/api/v1`, `/api/v1/auth`), once without `Domain` and once with `Domain` set to each parent domain up to the registrable domain. This set is finite, because a browser sends a cookie only when its path is a prefix of the request path. For a `__Secure-` name, every deletion in the set needs `Secure`, or the browser ignores it. With `__Host-refresh`, the set shrinks to the one deletion of the sign-out, because current browsers accept no cookie with that name that has another path or a `Domain`.
+- **Other transports.** gRPC, messaging and `Server.Invoke` never carry cookies, so these endpoints work only over HTTP.
+
 ## Signing in to the docs
 
 The docs UI (`/_dovela/`) is protected by `DOCS_ACCESS_KEY`. This is a single key shared by everyone who reads the docs. It must have at least 32 characters. To read it from a file instead, use `DOCS_ACCESS_KEY_FILE`. For a team, you can instead let readers sign in with their own accounts at your identity provider (single sign-on). Each reader is then a known person. The reader has a name in the top bar, a subject in the audit log and roles that decide what the reader may do.
@@ -313,3 +378,4 @@ The provider must include the roles in the **ID token**. In Keycloak, turn on *A
 - HMAC algorithms are rejected, so a public key cannot be used as a shared secret ("algorithm confusion"). Keys published as private keys are used only as public keys.
 - Responses from the provider are limited to 1 MiB.
 - Browsers on other origins may send `Authorization` when an endpoint accepts bearer tokens and `HTTP_CORS_ORIGINS` allows the origin.
+- Dovela never authenticates with cookies. An endpoint that reads one is public as far as Dovela knows (see [Session renewal with a cookie](#session-renewal-with-a-cookie)).

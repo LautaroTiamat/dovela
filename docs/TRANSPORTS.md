@@ -39,12 +39,14 @@ if p := res.Problem(); p != nil {  // the operation answered with a problem
 ```
 
 - The call goes through the whole handler chain, but it runs only the operation it names. Health checks, the readiness check and the documentation cannot be invoked.
-- Request headers are passed as they are. The exception is headers that only make sense on a network connection, such as `Host`, `Cookie`, `Origin`, `Forwarded` and `X-Forwarded-Proto`. `X-Forwarded-For` is kept. As over HTTP, it counts only when `RemoteAddr` is a trusted proxy (`HTTP_TRUSTED_PROXIES`).
+- Request headers are passed as they are. The exception is headers that only make sense on a network connection, such as `Host`, `Cookie`, `Origin`, `Forwarded` and `X-Forwarded-Proto`. `X-Forwarded-For` is kept. As over HTTP, it counts only when `RemoteAddr` is a trusted proxy (`HTTP_TRUSTED_PROXIES`). Cookie parameters (`cookie:"name"`) are therefore always empty through `Invoke`, and `Operations` leaves them out, so a gRPC request has no field for them. An operation that requires a cookie answers `400 invalid_input`. A `header:"Cookie"` input is a header parameter, but its value is dropped all the same.
+- The `User-Agent` of `Call.Header` is what [`dovela.UserAgent`](OBSERVABILITY.md#your-own-audit-records) reports to the operation. Leave it out unless the transport knows the one of the end user. `grpcdovela` passes one only when the operation declares a `User-Agent` header parameter, from the field of the request message. `messaging` passes one only when the route sets it, or when the operation declares a `User-Agent` header parameter (see [Consuming](#consuming)).
 - A path value that the router would rewrite is refused with an error. Examples are `a//b`, `./a` and a value with a trailing slash. Empty values, `.` and `..` are refused in the same way.
 - An operation that has a body always receives one. If it is called without `Body`, it answers `400 body_required`, as over HTTP.
 - `Result.Header` holds the response headers without `Content-Length`. The whole body is in `Result.Body`.
 - A body sent with a `Content-Encoding` header other than `identity` is refused with `415 unsupported_content_encoding`, as over HTTP. Send the body uncompressed. `HTTP_ALLOWED_HOSTS` does not apply, because a call has no host.
 - An operation that streams events or that is a WebSocket (`Operation.Stream`, see [Real time](REALTIME.md)) cannot be called. The call returns `ErrStreamOperation`. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup.
+- An operation that answers with a [file](CONVENTIONS.md#files) (`Operation.FileTypes` lists its media types) cannot be called either. The call returns `ErrFileOperation`, and nothing runs. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup. Upgrade `grpcdovela` and `messaging` together with the root module. An older `grpcdovela` lists such an operation, and every call to it fails with `InvalidArgument`. An older `messaging` accepts the route, and its messages go to the dead letters.
 - When the audit log is on (`AUDIT_LOG`), calls are recorded like HTTP requests, together with their `transport`.
 - When `RemoteAddr` is empty, as for a caller in the same process, the IP rate limit does not apply. The per-caller limit still applies.
 - `Transport` names the transport that carried the call. It appears in the access log (`transport`), in `RequestEvent.Transport` for observers, and as the `dovela.transport` attribute of `oteldovela` spans and metrics. HTTP requests leave it empty.
@@ -97,7 +99,7 @@ The server also limits what any connection can use, whoever opens it. Request me
 
 ### The contract
 
-Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events or that are WebSockets are left out. A deprecated operation becomes a method with `option deprecated = true`.
+Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events, that are WebSockets or that answer with files are left out. A deprecated operation becomes a method with `option deprecated = true`.
 
 - **Request message.** `<Method>Request` contains the path, query and header parameters as fields. The JSON body goes in a field named `body`. A parameter whose schema is an object or a map becomes a `string` field.
 - **Response message.** The response message is the named type of the output. For an unnamed object, it is `<Method>Response`. An array output is wrapped in a message with an `items` field. Any other output is wrapped in a message with a `value` field. An operation with no output returns `google.protobuf.Empty`. When an operation answers `null` and its output allows it, the operation returns the message without fields.
@@ -128,7 +130,7 @@ The standard health service (`grpc.health.v1.Health`) answers with the result of
 - **Request metadata.** Request metadata becomes the request headers, for example `authorization`, the API key header, `x-request-id`, `accept-language`, `if-match` and `traceparent`. gRPC's own keys are dropped. These are the keys that start with `:`, `grpc-*`, `content-type`, `te` and `user-agent`. Binary values (`-bin`) are also dropped, and so is `if-none-match`, because gRPC has no "not modified" response.
 - **Response headers.** The headers `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` and `idempotent-replayed` are returned as header metadata.
 - **Problems.** A problem becomes a gRPC status. The status message is the problem's detail, or its title when it has no detail. The status carries these standard error details:
-  - `ErrorInfo`, with the problem code as the reason, the application name as the domain, and the request ID.
+  - `ErrorInfo`, with the problem code as the reason, the application name as the domain, and the request ID. Each [extension](CONVENTIONS.md#error-extensions) of the problem is added to its metadata as `ext_<name>`, such as `ext_legacy_code`. The prefix keeps an extension from replacing `request_id`.
   - `BadRequest`, with the field errors.
   - `RetryInfo`, built from `Retry-After`.
 
@@ -280,7 +282,7 @@ This is how a message becomes a call:
 
 - **Group.** Each message reaches one replica of the group. Name the group after the application that consumes the messages.
 - **Body.** The message payload is the operation's body.
-- **Parameters.** Path, query and header parameters take their values from the message headers with the same name.
+- **Parameters.** Path, query and header parameters take their values from the message headers with the same name. A `User-Agent` header parameter therefore takes the header of the message. [`dovela.UserAgent`](OBSERVABILITY.md#your-own-audit-records) then reports it, so audit records hold the value that the publisher chose.
 - **Headers.** `Route.Header` adds request headers to every call, for example the API key of a secured operation. `Route.Credentials` is a function that returns additional headers for each message. These headers replace the `Route.Header` headers that have the same name. This lets credentials that rotate, such as an API key read from a file or a token that expires, take effect without a restart. If the function fails, the message is retried. If the error is `messaging.Permanent`, the message is moved to the dead letters instead. Other message headers reach the operation only when they are used for tracing or localization (`X-Request-Id`, `traceparent`, `tracestate`, `Accept-Language`). A message never brings its own `Authorization` header, API key or cookie.
 
 The operation's answer decides what happens to the message. The table uses the Valkey and Redis variables. With RabbitMQ, the variables start with `RABBITMQ_` instead of `STREAMS_`. With Kafka, they start with `KAFKA_`.
@@ -288,13 +290,16 @@ The operation's answer decides what happens to the message. The table uses the V
 | Answer | Message |
 |---|---|
 | Success | Acknowledged. |
-| 408, 425, 429, 499, 5xx (a dependency is down, or the server is overloaded or stopping) | Retried after `STREAMS_RETRY_DELAY` by any replica. |
+| 408, 425, 429, 499, 5xx except 501 (a dependency is down, or the server is overloaded or stopping) | Retried after `STREAMS_RETRY_DELAY` by any replica. |
+| 501 (the deployment does not offer the operation) | Moved to the dead letters immediately. Requeue them once the deployment offers it. |
 | Any other problem (invalid payload, not found, conflict) | Moved to the dead letters immediately. |
 | Delivered `STREAMS_MAX_ATTEMPTS` times | Moved to the dead letters. |
 | A panic in the operation or around it | Handled like a 5xx answer. The message is retried and then moved to the dead letters. The process keeps running. |
 | The process dies while handling it | Another replica retries it. After `STREAMS_MAX_ATTEMPTS` deliveries plus three more, it is moved to the dead letters without running. This prevents a message that crashes the process from doing so forever. Messages that were handled together with it each time may also be moved. Requeue them. |
 
-`NewConsumer` needs a group and at least one route. Each route needs a topic and exactly one of `Operation` and `Handle`. A topic can have only one route. `Header` and `Credentials` apply only to operations, and `NewConsumer` refuses a route with `Handle` that sets them. At startup, `Serve` checks that every route names an existing operation that is not a stream. A message whose headers cannot form a call goes to the dead letters, for example when a path parameter is missing or is `.` or `..`. The same happens to a message whose topic has no route.
+A consumer of `messaging` v1.0.x retries a `501` like any other `5xx`, until the attempts run out. Upgrade `messaging` together with the root module.
+
+`NewConsumer` needs a group and at least one route. Each route needs a topic and exactly one of `Operation` and `Handle`. A topic can have only one route. `Header` and `Credentials` apply only to operations, and `NewConsumer` refuses a route with `Handle` that sets them. At startup, `Serve` checks that every route names an existing operation that is not a stream and does not answer with a file. A message whose headers cannot form a call goes to the dead letters, for example when a path parameter is missing or is `.` or `..`. The same happens to a message whose topic has no route.
 
 The consumer is the transport named `messaging`. Its calls carry that name in logs, metrics and the audit log. `messaging.WithConsumerLogger` sets its logger. Without it, the consumer uses `slog.Default`.
 
@@ -304,7 +309,7 @@ The consumer is the transport named `messaging`. Its calls carry that name in lo
 {Topic: "books.sold", Handle: messaging.HandleJSON(stats.BookSold)}, // func(ctx context.Context, e BookSold) error
 ```
 
-`HandleJSON` decodes the payload. A `Handle` function that you write yourself receives the whole `messaging.Message`. There is no request around the function, so there are no credentials, rate limits or validation. Check what you receive. The function's error is handled like the answer of an operation. These errors send the message to the dead letters: a `fault` that blames the message (invalid, not found, conflict), a `messaging.Permanent` error, and a payload that is not the expected JSON. Any other error is retried, and so is a `fault` with `WithRetryAfter`. The inbox works in the same way, with the topic in place of the operation.
+`HandleJSON` decodes the payload. A `Handle` function that you write yourself receives the whole `messaging.Message`. There is no request around the function, so there are no credentials, rate limits or validation. Check what you receive. The function's error is handled like the answer of an operation. These errors send the message to the dead letters: a `fault` that blames the message (invalid, not found, conflict), a `fault.NotImplemented`, a `messaging.Permanent` error, and a payload that is not the expected JSON. Any other error is retried, and so is a `fault` with `WithRetryAfter`. The inbox works in the same way, with the topic in place of the operation.
 
 **The inbox.** Delivery is at least once. A message may arrive twice, for example after a timeout or a replica restart. With `WithInbox(store)`, the consumer records each message it processed. The record is written in the same transaction as the operation's changes. Both are committed together, and a repeated message is skipped. Without an inbox, make the operations idempotent.
 

@@ -3,8 +3,8 @@ module github.com/LautaroTiamat/dovela/contrib/kafkadovela
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.0.1
-	github.com/LautaroTiamat/dovela/messaging v1.0.1
+	github.com/LautaroTiamat/dovela v1.1.0
+	github.com/LautaroTiamat/dovela/messaging v1.1.0
 	github.com/twmb/franz-go v1.22.4
 	github.com/twmb/franz-go/pkg/kadm v1.20.1
 	github.com/twmb/franz-go/pkg/kmsg v1.15.3

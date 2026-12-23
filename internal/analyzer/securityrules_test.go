@@ -231,3 +231,183 @@ func TestLogSecrets(t *testing.T) {
 		})
 	}
 }
+
+// TestDirectiveAboveIfHeader: a directive on the line above an if, a switch
+// or a for covers the calls in its header, and only those.
+func TestDirectiveAboveIfHeader(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, rule, body string
+		want             int
+	}{
+		{"trustedsql above if", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tif _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil {\n\t\treturn\n\t}", 0},
+		{"trustedsql above a multi-line if", "DOV701", "//dovela:trustedsql the columns come from an allowlist\n\tif _, err := s.db.QueryContext(ctx,\n\t\t\"SELECT \"+col+\" FROM notes ORDER BY \"+col,\n\t); err != nil {\n\t\treturn\n\t}", 0},
+		{"trustedsql above switch", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tswitch _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); {\n\tcase err != nil:\n\t\treturn\n\t}", 0},
+		{"trustedsql above for", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tfor _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil; {\n\t\treturn\n\t}", 0},
+		{"without the directive", "DOV701", "if _, err := s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col); err != nil {\n\t\treturn\n\t}", 1},
+		{"logsafe above if", "DOV703", "//dovela:logsafe it is a fingerprint\n\tif token := text; token != \"\" {\n\t\tslog.Info(\"login\", \"token\", token)\n\t}", 1},
+		{"logsafe above if header", "DOV703", "//dovela:logsafe it is a fingerprint\n\tif slog.Info(\"login\", \"token\", text); text != \"\" {\n\t\treturn\n\t}", 0},
+		{"body not covered", "DOV701", "//dovela:trustedsql the column comes from an allowlist\n\tif col != \"\" {\n\t\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+col)\n\t}", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"log/slog\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n}")
+			f[memory] += "\nvar _ = slog.Info\n\nfunc (s *Store) search(ctx context.Context, text, col string) {\n\t" + c.body + "\n}\n"
+			expectRule(t, f, c.rule, c.want)
+		})
+	}
+}
+
+// TestSQLHelperIsFollowed: a helper of the layers that returns SQL text is
+// followed as if its body were written at the call: what it concatenates
+// must be safe at the call.
+func TestSQLHelperIsFollowed(t *testing.T) {
+	t.Parallel()
+	const helpers = `
+func where(c string) string { return "WHERE " + c }
+
+func same(c string) string { return c }
+
+func constant(desc bool) string {
+	if desc {
+		return "ORDER BY id DESC"
+	}
+	return "ORDER BY id"
+}
+
+func (s *Store) from() string { return "SELECT * FROM " + s.table }
+
+// trusted builds the text from an allowlist.
+//
+//dovela:trustedsql the column is one of sortColumns
+func trusted(c string) string { return "ORDER BY " + c }
+
+func filter(c string) (string, []any) { return "WHERE " + c + " = ?", nil }
+
+func returnTrusted(c string) string {
+	return "ORDER BY " + c //dovela:trustedsql the column is checked by the caller
+}
+
+func named(c string) (q string) {
+	q = "WHERE " + c
+	return
+}
+
+func namedOrder(desc bool) (q string, args []any) {
+	q = "ORDER BY id"
+	if desc {
+		q += " DESC"
+	}
+	return
+}
+
+func namedTrusted(c string) (q string) {
+	q = "ORDER BY " + c
+	return //dovela:trustedsql the column is checked by the caller
+}
+
+func addFilter(q, c string) string {
+	q += " AND " + c + " = ?"
+	return q
+}
+
+func order(c string) string {
+	c = "ORDER BY " + c
+	return c
+}
+
+func limit(q string) string {
+	q += " LIMIT 10"
+	return q
+}
+
+func limitAssign(q string) string {
+	q = q + " LIMIT 10"
+	return q
+}
+
+func limitSprintf(q string, n int) string {
+	q = fmt.Sprintf("%s LIMIT %d", q, n)
+	return q
+}
+
+func wrap(q string) string {
+	q = "SELECT * FROM (" + q + ") sub"
+	return q
+}
+
+func addAssign(q, c string) string {
+	q = q + " AND " + c + " = ?"
+	return q
+}
+
+func (s *Store) orderBy(c string) string { return "ORDER BY " + c }
+
+func (s *Store) orderRe(c string) string {
+	c = "ORDER BY " + c
+	return c
+}
+`
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"plain argument", "q := where(col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"argument inline", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+where(col))`, 1},
+		{"constant argument", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+where(\"id = 1\"))", 0},
+		{"constant result", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+constant(text != \"\"))", 0},
+		{"field in the helper", "_, _ = s.db.QueryContext(ctx, s.from())", 1},
+		{"trusted helper", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+trusted(col))", 0},
+		{"trusted return", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+returnTrusted(col))", 0},
+		{"argument built in the caller", "_, _ = s.db.QueryContext(ctx, same(\"SELECT * FROM \"+col))", 1},
+		{"received text through a helper", "_, _ = s.db.QueryContext(ctx, same(text))", 0},
+		{"first of two results", "q, args := filter(col)\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 1},
+		{"first of two results, constant", "q, args := filter(\"id\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q, args...)", 0},
+		{"directive at the call", "//dovela:trustedsql the column comes from an allowlist\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+where(col))", 0},
+		{"bare return", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+named(col))`, 1},
+		{"bare return, constant argument", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+named("id = 1"))`, 0},
+		{"bare return, constant parts", "q, _ := namedOrder(text != \"\")\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+q)", 0},
+		{"bare return, trusted", `_, _ = s.db.QueryContext(ctx, "SELECT * FROM notes "+namedTrusted(col))`, 0},
+		{"parameter added to", "_, _ = s.db.QueryContext(ctx, addFilter(\"SELECT * FROM notes WHERE 1=1\", col))", 1},
+		{"parameter added to, assigned", "q := addFilter(\"SELECT * FROM notes WHERE 1=1\", col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter added to, constant", "q := addFilter(\"SELECT * FROM notes WHERE 1=1\", \"title\")\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"parameter reassigned", "q := order(col)\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter reassigned, constant", "q := order(\"id\")\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"received text with a constant added", "_, _ = s.db.QueryContext(ctx, limit(text))", 0},
+		{"parameter of the caller added to", "text += \" AND \" + col\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller reassigned", "text = \"SELECT * FROM notes WHERE c = '\" + col + \"'\"\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller, constant added", "text += \" AND id = ?\"\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, constant assigned after it", "text = text + \" LIMIT 100\"\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, formatted with a number", "text = fmt.Sprintf(\"%s LIMIT %d\", text, len(col))\n\t_, _ = s.db.QueryContext(ctx, text)", 0},
+		{"parameter of the caller, column assigned after it", "text = text + \" AND \" + col\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"parameter of the caller, column formatted after it", "text = fmt.Sprintf(\"%s AND %s = ?\", text, col)\n\t_, _ = s.db.QueryContext(ctx, text)", 1},
+		{"received text, constant assigned after it in a helper", "_, _ = s.db.QueryContext(ctx, limitAssign(text))", 0},
+		{"received text, formatted with a number in a helper", "_, _ = s.db.QueryContext(ctx, limitSprintf(text, 3))", 0},
+		{"received text wrapped in a helper", "_, _ = s.db.QueryContext(ctx, wrap(text))", 1},
+		{"local variable, constant assigned after it", "q := text\n\tq = q + \" LIMIT 10\"\n\t_, _ = s.db.QueryContext(ctx, q)", 0},
+		{"local variable, column assigned after it", "q := \"SELECT * FROM notes WHERE 1=1\"\n\tq = q + \" AND \" + col + \" = ?\"\n\t_, _ = s.db.QueryContext(ctx, q)", 1},
+		{"parameter of the caller, constant assigned before it", "col = \"SELECT * FROM notes ORDER BY \" + col\n\t_, _ = s.db.QueryContext(ctx, col)", 1},
+		{"built text wrapped in a helper", "_, _ = s.db.QueryContext(ctx, wrap(\"SELECT * FROM notes WHERE c = '\"+col+\"'\"))", 1},
+		{"parameter assigned with a column in a helper", "_, _ = s.db.QueryContext(ctx, addAssign(text, col))", 1},
+		{"parameter assigned with a constant in a helper", "_, _ = s.db.QueryContext(ctx, addAssign(text, \"title\"))", 0},
+		{"method expression, constant", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+(*Store).orderBy(s, \"id\"))", 0},
+		{"method expression, column", "_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes \"+(*Store).orderBy(s, col))", 1},
+		{"method expression, reassigned, constant", "_, _ = s.db.QueryContext(ctx, (*Store).orderRe(s, \"id\"))", 0},
+		{"method expression, reassigned, column", "_, _ = s.db.QueryContext(ctx, (*Store).orderRe(s, col))", 1},
+		{"method value, reassigned, constant", "_, _ = s.db.QueryContext(ctx, s.orderRe(\"id\"))", 0},
+		{"comma ok from a constant table", "sorts := map[string]string{\"id\": \"id\", \"title\": \"title\"}\n\tc, ok := sorts[col]\n\tif !ok {\n\t\treturn\n\t}\n\t_, _ = s.db.QueryContext(ctx, \"SELECT * FROM notes ORDER BY \"+c)", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\ttable string\n}")
+			f[memory] += helpers + "\nfunc (s *Store) search(ctx context.Context, text, col string) {\n\t" + c.body + "\n}\n"
+			expectRule(t, f, "DOV701", c.want)
+		})
+	}
+}

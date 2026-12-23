@@ -8,16 +8,30 @@
 // UI, flow diagrams) and, at run time, maps their Kind to a transport status
 // (for HTTP: 404 for KindNotFound, 409 for KindConflict, and so on).
 //
-// The package has no dependencies besides the standard library, so importing it
-// from the innermost layer of a hexagonal architecture does not couple the
-// domain to HTTP or to Dovela's runtime.
+// The package depends only on the standard library (and on a small internal
+// package of Dovela that has no dependencies), so importing it from the
+// innermost layer of a hexagonal architecture does not couple the domain to
+// HTTP or to Dovela's runtime.
 package fault
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 )
+
+func init() {
+	faultinfo.DroppedExtensions = func(err error) []string {
+		if e, ok := err.(*Error); ok {
+			return append([]string(nil), e.dropped...)
+		}
+		return nil
+	}
+}
 
 // Kind classifies an error by what the caller can do about it. The set of kinds
 // is closed: new kinds may be added in minor versions, existing ones never change
@@ -38,6 +52,7 @@ const (
 	KindUnavailable                      // A dependency is temporarily unavailable (503).
 	KindPreconditionFailed               // A condition of the request (If-Match) does not hold (412).
 	KindPreconditionRequired             // The request must be conditional and is not (428).
+	KindNotImplemented                   // The operation is not offered by this deployment (501).
 )
 
 var kindNames = [...]string{
@@ -54,6 +69,7 @@ var kindNames = [...]string{
 
 	KindPreconditionFailed:   "precondition_failed",
 	KindPreconditionRequired: "precondition_required",
+	KindNotImplemented:       "not_implemented",
 }
 
 // String returns the stable snake_case name of the kind ("not_found").
@@ -86,8 +102,9 @@ type FieldError struct {
 
 // Error is an application error with a stable machine-readable code.
 //
-// Errors are immutable: WithDetail, WithField and Wrap return copies, and
-// errors.Is matches a copy against the variable it was derived from (by code).
+// Errors are immutable: WithDetail, WithField, WithExtension and Wrap return
+// copies, and errors.Is matches a copy against the variable it was derived
+// from (by code).
 type Error struct {
 	kind    Kind
 	code    string
@@ -96,7 +113,21 @@ type Error struct {
 	fields  []FieldError
 	cause   error
 	retry   time.Duration
+	ext     []extension
+	// dropped names the extensions that WithExtension left out, for the
+	// debug log of the runtime (see package faultinfo).
+	dropped []string
 }
+
+// extension is one extension member set with WithExtension.
+type extension struct{ name, value string }
+
+// Limits of the extension members of an error.
+const (
+	maxExtensions         = 16
+	maxExtensionName      = 60
+	maxExtensionValueSize = 256
+)
 
 // New returns an error of the given kind. Code must be a stable snake_case
 // identifier ("book_not_found"); message is a human-readable sentence.
@@ -142,6 +173,12 @@ func PreconditionFailed(code, message string) *Error {
 func PreconditionRequired(code, message string) *Error {
 	return New(KindPreconditionRequired, code, message)
 }
+
+// NotImplemented returns a KindNotImplemented error, for an operation that
+// this deployment does not offer at all, whoever calls it: a feature turned
+// off, or one whose tables the database lacks. Clients should not retry it.
+// For a dependency that is down for now, use Unavailable.
+func NotImplemented(code, message string) *Error { return New(KindNotImplemented, code, message) }
 
 // Internal returns a KindInternal error.
 func Internal(code, message string) *Error { return New(KindInternal, code, message) }
@@ -192,6 +229,8 @@ func (e *Error) Is(target error) bool {
 func (e *Error) clone() *Error {
 	c := *e
 	c.fields = append([]FieldError(nil), e.fields...)
+	c.ext = append([]extension(nil), e.ext...)
+	c.dropped = append([]string(nil), e.dropped...)
 	return &c
 }
 
@@ -232,6 +271,87 @@ func (e *Error) WithRetryAfter(d time.Duration) *Error {
 	c := e.clone()
 	c.retry = max(d, 0)
 	return c
+}
+
+// WithExtension returns a copy with one more extension member (RFC 9457): a
+// value that clients read by name from the "extensions" object of the problem
+// document, such as the code of a legacy system ("legacy_code": "204").
+// Setting a name again replaces its value. Extensions are shown to clients:
+// never put secrets, err.Error() or the text of a driver in them.
+//
+// The name must be snake_case (a lower-case letter, then lower-case letters,
+// digits and '_'), at most 60 bytes; the value valid UTF-8 of at most 256
+// bytes; and an error holds at most 16 extensions. A name or value that breaks
+// these rules, and a 17th name, are left out: the copy has the extensions of
+// e, and the runtime logs the names it left out at DEBUG level. The analyzer
+// reports constant names and values that break the rules (DOV405).
+func (e *Error) WithExtension(name, value string) *Error {
+	c := e.clone()
+	if !validExtensionName(name) || len(value) > maxExtensionValueSize || !utf8.ValidString(value) {
+		c.drop(name)
+		return c
+	}
+	for i := range c.ext {
+		if c.ext[i].name == name {
+			c.ext[i].value = value
+			c.kept(name)
+			return c
+		}
+	}
+	if len(c.ext) == maxExtensions {
+		c.drop(name)
+		return c
+	}
+	c.ext = append(c.ext, extension{name, value})
+	c.kept(name)
+	return c
+}
+
+// kept forgets that the extension name was left out before: a later valid
+// value of the same name is sent, so the debug log must not list it.
+func (e *Error) kept(name string) {
+	if len(e.dropped) == 0 {
+		return
+	}
+	e.dropped = slices.DeleteFunc(e.dropped, func(n string) bool { return n == name })
+	if len(e.dropped) == 0 {
+		e.dropped = nil
+	}
+}
+
+// drop records that the extension name was left out, up to maxExtensions
+// names.
+func (e *Error) drop(name string) {
+	if len(e.dropped) < maxExtensions {
+		e.dropped = append(e.dropped, name)
+	}
+}
+
+// Extensions returns a copy of the extension members set with WithExtension,
+// by name, or nil when there are none.
+func (e *Error) Extensions() map[string]string {
+	if len(e.ext) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(e.ext))
+	for _, x := range e.ext {
+		m[x.name] = x.value
+	}
+	return m
+}
+
+// validExtensionName reports whether s is a snake_case name of at most
+// maxExtensionName bytes.
+func validExtensionName(s string) bool {
+	if s == "" || len(s) > maxExtensionName || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // RetryAfter returns the delay set with WithRetryAfter, or 0.

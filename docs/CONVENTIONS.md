@@ -94,21 +94,54 @@ The code and the message must be constant strings (DOV400). Codes must be unique
 | `fault.Unprocessable` | 422 |
 | `fault.PreconditionRequired` | 428 |
 | `fault.RateLimited` | 429 |
+| `fault.NotImplemented` | 501 |
 | `fault.Unavailable` | 503 |
 | `fault.Internal` | 500 |
 
 `fault.New(kind, code, message)` does the same with a `fault.Kind` constant, such as `fault.KindNotFound`.
 
+Use `fault.NotImplemented` when this deployment does not offer the operation at all, for every caller. Examples are a feature that is turned off and a feature whose tables the database lacks. Clients should not retry a `501`. Do not use it for an outage: a dependency that is down for now is `fault.Unavailable`. Mark a feature as not offered only from a definite answer, such as "the table does not exist". A check that fails, such as a timeout or a login error, must fail `/readyz` instead. Otherwise a short outage at startup turns the feature off for the life of the replica. A `501` is logged at `WARN` level, like a `4xx`, and is never stored by [idempotency](IDEMPOTENCY.md) or counted by [circuit breakers](RESILIENCE.md). A consumer of [messaging](TRANSPORTS.md#consuming) moves the message to the dead letters instead of retrying it.
+
 Return the variable itself, or a copy with more context. These methods create such a copy:
 
 - `ErrBookNotFound.WithDetail("book 42")` adds a detail that the client sees after the message.
 - `.WithField("isbn", "is taken")` adds an error for one field. `.WithFieldErrors(...)` adds several.
-- `.Wrap(err)` adds a cause. The cause is never sent to the client. It stays in the error chain and is logged when the response is a 5xx.
+- `.Wrap(err)` adds a cause. The cause is never sent to the client. It stays in the error chain and is logged when the response is a 5xx. For a `501`, it is logged only at `DEBUG` level.
 - `.WithRetryAfter(5 * time.Second)` sends a `Retry-After` header, rounded up to whole seconds. It is intended for `fault.Unavailable` and `fault.RateLimited`. A duration of zero or less removes the header.
+- `.WithExtension("legacy_code", "204")` adds a member to the `extensions` object of the problem document. See [error extensions](#error-extensions).
 
 You can also build a variable from another one, as in `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. The new variable shares the code of the original one. `errors.Is(err, ErrBookNotFound)` matches all of these copies, because it compares codes. For tests and logs, `fault.CodeOf(err)` returns the code of the first fault error in the chain, or `""` if there is none. `fault.KindOf(err)` returns its kind, or `fault.KindInternal` if there is none. `fault.As(err)` returns that fault error itself, and `false` if there is none.
 
-The analyzer follows the calls from each handler into the use cases, the ports and the domain. It records which errors each endpoint can return. These errors appear in the responses of the endpoint, in OpenAPI (`x-dovela-errors`) and as exits in the flow diagram. An error created inside a function, as in `return fault.NotFound("x", "…")`, still reaches the client. However, no endpoint documents it, and a DOV400 warning is reported. Any other error becomes a `500 internal_error`. The response shows only a generic message, and the error is logged with the request ID.
+The analyzer follows the calls from each handler into the use cases, the ports and the domain. It records which errors each endpoint can return. These errors appear in the responses of the endpoint, in OpenAPI (`x-dovela-errors`) and as exits in the flow diagram. A comparison, as in `errors.Is(err, ErrBookNotFound)` or `err == ErrBookNotFound`, does not count as returning the error, unless the branch returns the compared error. The analyzer also follows functions stored in tables and in struct fields, and calls through type parameters (see [DOV403](RULES.md)). An error created inside a function, as in `return fault.NotFound("x", "…")`, is documented with its status when its code is a constant, and a DOV400 warning is reported. Any other error becomes a `500 internal_error`. The response shows only a generic message, and the error is logged with the request ID. The analysis does not depend on values. [Errors of shared code](#errors-of-shared-code) explains what this means for code that serves many resources.
+
+### Error extensions
+
+An extension carries a value that clients read by name, such as the code of a legacy system. `WithExtension(name, value)` returns a copy of the error with one more member in the `extensions` object of the problem document (RFC 9457). Setting a name again replaces its value. `Extensions()` returns a copy of the members.
+
+```go
+// ErrRuleFailed is returned when the legacy system refuses an operation.
+var ErrRuleFailed = fault.Unprocessable("rule_failed", "A business rule of the legacy system failed.")
+
+func legacyError(code int) error {
+	return ErrRuleFailed.WithExtension("legacy_code", strconv.Itoa(code))
+}
+```
+
+The client receives this document:
+
+```json
+{"type":"about:blank","title":"Unprocessable Entity","status":422,"detail":"A business rule of the legacy system failed.","instance":"/api/v1/orders","code":"rule_failed","request_id":"8f2c…","extensions":{"legacy_code":"204"}}
+```
+
+These rules apply:
+
+- A name is in snake_case and has at most 60 bytes, as in `legacy_code`. A value is valid UTF-8 and has at most 256 bytes. Values are strings, so send a number as text, as in `"204"`.
+- An error holds at most 16 extensions.
+- A name or a value that breaks these rules is left out, and so is a 17th name. The error is still sent, and the runtime logs the names that it left out at `DEBUG` level. The analyzer reports constant names and values that break the rules (DOV405).
+- An extension does not change the identity of the error. `errors.Is` still compares codes, and the endpoint documents the code of the variable.
+- A document without extensions has no `extensions` member.
+
+Extensions are shown to clients. They are a channel that the application controls, like the detail. Never put secrets, `err.Error()` or the text of a database driver in them. Event streams, WebSockets and idempotent replays send the same document. `dovela.Problem.Extensions` gives the members to transports, and `grpcdovela` adds them to `ErrorInfo` as `ext_<name>` ([transports](TRANSPORTS.md#calls)). The `DovelaProblem` schema of OpenAPI describes the `extensions` object.
 
 ## Ports
 
@@ -217,8 +250,10 @@ func (h *H) M(ctx context.Context) (Out, error)
 func (h *H) M(ctx context.Context, in In) error
 func (h *H) M(ctx context.Context, in In) (Out, error)
 func (h *H) M(ctx context.Context, in In) (dovela.Response[Out], error)
-func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)      // an event stream, see REALTIME.md
-func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error) // a WebSocket, see REALTIME.md
+func (h *H) M(ctx context.Context, in In) (dovela.File, error)                  // a file, see Files
+func (h *H) M(ctx context.Context, in In) (dovela.Response[dovela.File], error) // a file with its status and headers
+func (h *H) M(ctx context.Context, in In) (live.Events[Out], error)             // an event stream, see REALTIME.md
+func (h *H) M(ctx context.Context, in In) (live.Socket[Msg, Out], error)        // a WebSocket, see REALTIME.md
 ```
 
 The input is a named struct type, passed by value. The handler type, the input type and the message type of a WebSocket must be exported. This allows the generated package to refer to them.
@@ -226,7 +261,7 @@ The input is a named struct type, passed by value. The handler type, the input t
 - The **method** is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`. Letter case does not matter.
 - The **path** uses `net/http` patterns. These include `{id}`, `{path...}` (only as the last segment) and `{$}` (only at the end). A wildcard must be a whole segment, and its name must be a Go identifier. Spaces, `?` and `#` are not allowed.
 - The **first sentence** of the doc comment becomes the summary, without the method name at the start. For example, `GetBook returns one book.` gives `Returns one book.` The rest of the comment becomes the description. Blank lines separate paragraphs.
-- The **default status** is 204 when the handler has no output, 201 for `POST` methods named `Create…`, and 200 in all other cases. An event stream always responds with 200, and a WebSocket with 101. You can change the default with `//dovela:status 202`. With 204 or 205, the output is not sent. To set the status or the headers for each request, return a `dovela.Response[Out]`. For example, you can use it to send a `Location` header. A zero `Status` keeps the default. Each header that the handler sets replaces the header that the framework would send, such as `Cache-Control`. The exception is `Vary`. Its values are added to the framework's own values, so the values that it needs are kept. Statuses 204, 205 and 304 are sent without a body. A 3xx whose `Body` is the zero value is also sent without a body. Document what such a handler sets with two directives. `//dovela:response` declares another status, such as `304`. `//dovela:header` declares a response header, such as `ETag`. Both appear in the documentation and in OpenAPI. The declared headers are also exposed to browsers that make cross-origin requests.
+- The **default status** is 204 when the handler has no output, 201 for `POST` methods named `Create…`, and 200 in all other cases. An event stream always responds with 200, and a WebSocket with 101. You can change the default with `//dovela:status 202`. With 204 or 205, the output is not sent. To set the status or the headers for each request, return a `dovela.Response[Out]`. For example, you can use it to send a `Location` header. A zero `Status` keeps the default. Each header that the handler sets replaces the header that the framework would send, such as `Cache-Control`. There are two exceptions. The values of `Vary` are added to the framework's own values, so the values that it needs are kept. `Content-Type` and `Content-Length` always describe the JSON body, so the values that the handler sets are replaced (DOV115). To send another media type, return a [file](#files). Statuses 204, 205 and 304 are sent without a body. A 3xx whose `Body` is the zero value is also sent without a body. Document what such a handler sets with two directives. `//dovela:response` declares another status, such as `304`. `//dovela:header` declares a response header, such as `ETag`. Both appear in the documentation and in OpenAPI. The declared headers are also exposed to browsers that make cross-origin requests.
 - **IDs and tags.** The endpoint ID has the form `<resource>.<action>`. The resource comes from the type name without `Handler`, in plural snake case. The action comes from the method name without the resource. For example, `BookHandler.CreateBook` becomes `books.create`, and `BookHandler.ListBooks` becomes `books.list`. The ID is stable and appears in OpenAPI, traces and logs. To change it, use `//dovela:id books.add`. The tag is the group of the endpoint in the documentation. By default, it is the plural resource (`Books`). To change it, use `//dovela:tag Name`.
 - An exported method of a handler type whose first parameter is a `context.Context` must have a route. Otherwise, the error DOV102 is reported. If the method is not an endpoint, mark it with `//dovela:ignore`.
 
@@ -242,10 +277,12 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:status 202` | Sets the default success status (2xx). |
 | `//dovela:response 304 Description` | Declares another status that the handler returns. It is a 2xx or 3xx status, different from the default one. Statuses 2xx other than 204 and 205 carry the output. Statuses 204, 205 and 304 never have a body. Other 3xx statuses have a body only when the handler sets one. Repeat the directive for each status. Requires a handler that returns `dovela.Response[T]`. |
 | `//dovela:header ETag Description` | Declares a header of the success responses. Repeat the directive for each header. Requires a handler that returns `dovela.Response[T]`. |
+| `//dovela:file text/csv application/pdf` | Declares the media types of the file that the handler answers with. Required for `dovela.File`. See [Files](#files). |
 | `//dovela:id resource.action` | Overrides the endpoint ID. The ID has at least two words separated by dots. Each word starts with a lower-case letter and contains only lower-case letters, digits and `_`. |
 | `//dovela:tag Name` | Overrides the group in the documentation. The name starts with a letter, followed by up to 40 letters, digits, spaces, `_` or `-`. |
 | `//dovela:deprecated` | Marks the endpoint as deprecated in the documentation and in OpenAPI. |
 | `//dovela:nosimulate` | Prevents any simulation of this endpoint. Use it when the endpoint has side effects outside the database, such as e-mails, payments or webhooks. |
+| `//dovela:noidempotency [reason]` | Used on a `POST` or `PATCH` handler. The `Idempotency-Key` header is ignored, and every request runs. Use it when a replay would be wrong, such as a response that sets a cookie. See [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-without-idempotency-keys). |
 | `//dovela:ignore` | Indicates that the method is not an endpoint. |
 | `//dovela:primary` | Used on a constructor. Selects this constructor when several constructors fit. |
 | `//dovela:step Text` | Used on a statement in a use case. Adds a labeled step to the flow diagram. Without this directive, the label is the first sentence of a plain comment directly above the statement. |
@@ -253,8 +290,10 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:trustedsql reason` | Used on a statement or a function. Declares that the SQL text is built only from trusted parts, such as a column from an allowlist. Silences DOV701. |
 | `//dovela:public` | Used on a struct field. Declares that the client is meant to receive this value, even though it looks like a secret. Silences DOV702. |
 | `//dovela:logsafe reason` | Used on a statement or a function. Declares that the logged value is not a secret. Silences DOV703. |
+| `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
+| `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 
-Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings.
+Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` and `//dovela:unreached`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
 
 ### Input
 
@@ -285,13 +324,14 @@ type SellBookInput struct {
 | `path:"name"` | path segment `{name}` | strings, booleans, numbers, `time.Time` |
 | `query:"name"` | query parameter | the same types, plus pointers (optional values) and slices (`?tag=a&tag=b`) |
 | `header:"Name"` | request header | the same types as query, except slices |
+| `cookie:"name"` | one cookie of the request | the same types as header |
 | `body:""` | JSON body (one per input) | any type that can be decoded from JSON |
 
-Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored.
+Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored. Cookie names are tokens (letters, digits and ``!#$%&'*+-.^_`|~``) and are case-sensitive. A cookie sent more than once with different values is rejected with the rule `duplicate`. A cookie with an empty value counts as missing. The docs console does not send cookies, and transports never carry them ([TRANSPORTS.md](TRANSPORTS.md)). Read cookies with this tag, not with `header:"Cookie"` (DOV116).
 
 Other tags are available:
 
-- `default:"v"` sets a value for a missing query parameter or header. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
+- `default:"v"` sets a value for a missing query parameter, header or cookie. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
 - `example:"v"` provides an example for the documentation and the try-it console.
 - `doc:"…"` sets the documentation of the field. A comment on the field also works.
 - `validate:"…"` adds validation rules. See [VALIDATION.md](VALIDATION.md).
@@ -302,7 +342,117 @@ The JSON body must be sent with the media type `application/json` or another `+j
 
 ### Output
 
-The output can be any type that can be encoded as JSON (DOV111). The following types are not allowed: channels, functions, complex numbers, `uintptr`, unsafe pointers, and maps whose keys are not strings, integers or types that marshal to text. Field comments and `example` tags become the response schema in the documentation and in OpenAPI.
+The output can be any type that can be encoded as JSON (DOV111). The following types are not allowed: channels, functions, complex numbers, `uintptr`, unsafe pointers, and maps whose keys are not strings, integers or types that marshal to text. Field comments and `example` tags become the response schema in the documentation and in OpenAPI. To answer with a file instead of JSON, see [Files](#files). An output that is a reader, such as `io.Reader` or `*os.File`, is reported by DOV114, because JSON writes it as `{}`.
+
+Generic types work as outputs and as bodies. The schema takes its name from the type and its type arguments. For example, `Item[Book]` becomes `ItemOfBook`. Generic type aliases also work, as in `type Page[T any] = page.Result[T]`. The alias must declare the type parameters. Without them, as in `type Page = page.Result`, the code does not compile (DOV002). The schema keeps the name of the type that the alias stands for (`ResultOfBook`), not the name of the alias. `page.Result` has no JSON tags, so its fields appear as `Items`, `Total` and `Page`. For other names, declare a generic type of your own (see [Many similar endpoints](#many-similar-endpoints)).
+
+### Files
+
+A handler can answer with a file instead of JSON, such as a CSV export, a PDF or a spreadsheet. It returns a `dovela.File`, which holds the name, the media type and the bytes of the file. The handler builds the file in memory. The directive `//dovela:file` lists the media types that the handler sends (DOV113).
+
+```go
+// ExportBooks returns the catalog as a CSV file.
+//
+//dovela:route GET /api/v1/books/export
+//dovela:file text/csv
+func (h *BookHandler) ExportBooks(ctx context.Context, in ExportBooksInput) (dovela.File, error) {
+	books, err := h.catalog.Books(ctx, in.Author)
+	if err != nil {
+		return dovela.File{}, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("\ufeff") // a byte order mark, so that spreadsheets read the accents
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"id", "title", "author"})
+	for _, b := range books {
+		_ = w.Write([]string{strconv.FormatInt(b.ID, 10), cell(b.Title), cell(b.Author)})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return dovela.File{}, err
+	}
+	return dovela.File{Name: "books.csv", ContentType: "text/csv; charset=utf-8", Data: buf.Bytes()}, nil
+}
+
+// cell keeps a spreadsheet from reading text as a formula.
+func cell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
+```
+
+A CSV file that holds text from users should not let a spreadsheet read that text as a formula. The `cell` function above puts a quote before every value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, as the bookstore example does.
+
+To choose the status or to add headers, return a `dovela.Response[dovela.File]`. The next handler sends a large invoice from object storage with a `303` redirect. The `ETag` lets the client ask again with `If-None-Match` and get `304 Not Modified` (see [Conditional requests](#conditional-requests-etag)). `Cache-Control: private, no-cache` lets the browser keep the file, but makes it ask again before it uses the file.
+
+```go
+// GetInvoicePDF returns the PDF of an invoice.
+//
+//dovela:route GET /api/v1/invoices/{id}/pdf
+//dovela:file application/pdf
+//dovela:response 303 The invoice is in object storage: follow Location.
+//dovela:header ETag Version of the invoice.
+//dovela:header Location Where to download a large invoice.
+func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) (dovela.Response[dovela.File], error) {
+	inv, err := h.invoices.Invoice(ctx, in.ID)
+	if err != nil {
+		return dovela.Response[dovela.File]{}, err
+	}
+	if inv.Large {
+		url, err := h.storage.SignedURL(ctx, inv.FileKey, 5*time.Minute)
+		if err != nil {
+			return dovela.Response[dovela.File]{}, err
+		}
+		return dovela.Response[dovela.File]{Status: http.StatusSeeOther, Header: http.Header{"Location": {url}}}, nil
+	}
+	return dovela.Response[dovela.File]{
+		Header: http.Header{"Etag": {etag.Version(inv.Version)}, "Cache-Control": {"private, no-cache"}},
+		Body:   dovela.File{Name: "invoice-" + strconv.FormatInt(inv.ID, 10) + ".pdf", ContentType: "application/pdf", Data: inv.PDF},
+	}, nil
+}
+```
+
+- **Headers.** `Content-Type` is `File.ContentType`. Its media type must be one that `//dovela:file` declares, and parameters such as a charset may follow it. `Content-Length` is the size of `Data`. `Content-Disposition` is built from `File.Name`. As for every response, `X-Content-Type-Options: nosniff` stops the browser from guessing another type, and `Cache-Control: no-store` is sent unless the handler sets another value. Dovela writes `Content-Type`, `Content-Length` and `Content-Disposition` itself. A handler that sets one of them through `dovela.Response`, or that returns a type it did not declare, gets `500 internal_error`, and the log says why.
+- **Name.** Dovela keeps only the part of the name after the last `/` or `\`. Control and format characters, and the characters `<>:"|?*`, become `_`. They are never dropped, so `report.pdf\x00.html` does not become `report.pdf.html`. Spaces and dots at the ends are removed, and a name longer than 255 bytes is cut, keeping its extension. A name with characters outside ASCII is sent twice: as an ASCII name with `_` in their place, and as `filename*` in UTF-8 (RFC 8187). An empty name sends no name, and the browser chooses one. Dovela does not check that the extension of the name matches the media type.
+- **Shown or saved.** A file is an attachment, which the browser saves. With `Inline: true`, the browser shows it instead, but only for PDF, plain text, CSV, and PNG, JPEG, GIF, WebP and AVIF images. The browser still decides: Chrome and Firefox save a CSV file even when it is inline. Do not set `Inline` for a PDF that a user uploaded: the browser would show it under the address of the API.
+- **Active types.** Every other type, such as HTML, SVG, XML or JavaScript, is always an attachment, even with `Inline`. It also gets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` and `X-Frame-Options: DENY`. A browser that shows such a file anyway runs no script in it. A handler that sets either header on such a file gets `500 internal_error`. The handler of a PDF, text, CSV or image may set both headers, to show the file in a frame of its own front end. Keep the rest of the policy of the API and change only `frame-ancestors`: send `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'` with `X-Frame-Options: SAMEORIGIN`. For an inline PDF, keep `object-src 'self'` too: `default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'`. Dovela sends the policy that the handler sets as it is, so a policy without `default-src 'none'` loses that protection. An inline PDF without its own policy gets `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, because some browsers show a PDF as an object of the page.
+- **Size and time.** `HTTP_MAX_FILE_BYTES` (16 MiB by default) is the largest file that a handler can answer with. A larger file is not sent: the client gets `500 internal_error`, and the log names the file and its size. The handler builds the file within `HTTP_REQUEST_TIMEOUT`. When the memory guard bounds request bodies (`HTTP_BODY_MEMORY`), the size of the file is taken from that budget while the file is written. The room that the body of the same request holds counts toward the file, so a `POST` that answers with a file needs room only for the larger of the two. When the budget is full, the client gets `503 overloaded` with `Retry-After`. The whole response must be written within `HTTP_WRITE_TIMEOUT` (35 seconds), which also counts the time of the handler. At 1 MB per second, 16 MiB take about 17 seconds. For larger files or slow clients, keep the file in object storage and answer with a `303` redirect, as above.
+- **Requests.** A `HEAD` request gets the headers without the bytes. `Range` is ignored: the client always gets the whole file with `200`. `Accept` is ignored, as for JSON. To let the client choose a format, use an input field, such as ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. When `Data` is already compressed, the handler may set `Content-Encoding`. `Content-Length` is then the size of the compressed bytes.
+- **Documentation.** OpenAPI and the docs describe the success response by media type, as binary content, with its `Content-Disposition` header. The docs console and the simulations show the name, the type and the size of the file, not its bytes.
+- **Transports.** gRPC and messaging do not carry files. See [TRANSPORTS.md](TRANSPORTS.md#the-core-operations-invoke-and-transport).
+
+Dovela takes any media type: it sends the bytes, and the application builds them. Any library works for PDF, spreadsheets or barcodes. These are the usual types:
+
+| Format | `ContentType` | Inline allowed |
+|---|---|---|
+| CSV | `text/csv; charset=utf-8` (a UTF-8 byte order mark helps spreadsheets) | yes |
+| Plain text | `text/plain; charset=utf-8` | yes |
+| PDF | `application/pdf` | yes |
+| Excel (XLSX) | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | no |
+| Word (DOCX) | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | no |
+| OpenDocument spreadsheet | `application/vnd.oasis.opendocument.spreadsheet` | no |
+| ZIP (a batch of files) | `application/zip` | no |
+| PNG, JPEG, WebP | `image/png`, `image/jpeg`, `image/webp` | yes |
+| JSON as a download | `application/json` | no |
+| Label printer languages (ZPL) | the type that the printer software expects, such as `application/octet-stream` | no |
+| HTML, SVG, XML, JavaScript | `text/html`, `image/svg+xml`, `application/xml`, `text/javascript` | never |
+
+Avoid serving HTML or SVG for a browser to show, because they can run scripts. Avoid files of more than a few tens of megabytes in memory, and generators that need a browser inside the API process.
+
+A browser that sends a bearer token cannot open the URL of the file directly. The front end fetches the file, reads the body as a `Blob` and takes the name from `Content-Disposition`. It reads `filename*` first, because the ASCII name has `_` in place of the other characters. It revokes the URL of the `Blob` later, because some browsers cancel a download whose URL is revoked at once. For a front end on another origin, Dovela exposes `Content-Disposition` through CORS when an endpoint answers with files.
+
+```js
+const res = await fetch("/api/v1/books/export", { headers: { Authorization: `Bearer ${token}` } });
+if (!res.ok) throw new Error(`export failed: ${res.status}`);
+const disposition = res.headers.get("Content-Disposition") ?? "";
+const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+const name = utf8 ? decodeURIComponent(utf8) : /filename="([^"]*)"/.exec(disposition)?.[1] ?? "export";
+const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await res.blob()), download: name });
+link.click();
+setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+```
 
 ### Documented responses
 
@@ -321,9 +471,11 @@ Each endpoint documents its success response and the errors of your code. It als
 | `rate_limited`, `internal_error`, `timeout` | 429, 500, 503 | Always. |
 | `database_unavailable`, `transaction_conflict` | 503 | With `database.outages` and `database.conflicts`, on endpoints that reach the database. |
 | `dependency_unavailable` | 503 | With `resilience.breakers`, on endpoints that call an outbound port. |
-| `overloaded` | 503 | With `resilience.overload`, and on every event stream and WebSocket. |
+| `overloaded` | 503 | With `resilience.overload`, and on every event stream, WebSocket and endpoint that answers with a file. |
 | `too_many_streams` | 429 | Event streams and WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
+
+An endpoint that answers with a [file](#files) documents the same errors. Its success response lists the media types that `//dovela:file` declares.
 
 ### Conditional requests (ETag)
 
@@ -468,6 +620,162 @@ if len(books) > a.Size {
 A cursor that cannot be read, is longer than 8 KiB, or was created for a different order receives `400 invalid_cursor`, in English or Spanish. `EncodeCursor` fails on a null key and when the cursor would be longer than 8 KiB. The analyzer documents `invalid_cursor` on every endpoint that calls `FindAfter` or `DecodeCursor`, or that returns `page.ErrInvalidCursor`. `FindPageByKeys` never reads a cursor, so it does not add this error. Like `FindPage` and `FindAfter`, its query must start at `gormdovela.Conn` (DOV500), and its tables appear as read.
 
 A cursor is base64 text that holds the values of the sort keys of the last item. Clients can read it and forge it. A forged cursor only moves the start of the page, within the rows that the query already allows. However, anyone can read the values in a cursor. Sort only by columns that the client is allowed to see, and never by a secret value.
+
+## Many similar endpoints
+
+Some services expose many resources with the same operations. An example is the master data of a business system, with list, get, create, change and delete operations for a hundred tables. This section explains how to write such a service with Dovela.
+
+### Explicit handlers
+
+Each endpoint is a handler method with its own route. This is a design decision. No directive declares several endpoints at once. As a result, each endpoint keeps a stable ID, its own security and scopes, its own input type and its own documentation. A change to one resource never changes the contract of another resource.
+
+The handler type, the use case type and the port must be concrete types:
+
+- A handler type cannot have type parameters, such as `CRUD[T]`, and neither can its constructor. The generated code names them without type arguments. The build fails with DOV300.
+- A generic type in the application layer does not count as the implementation of a port. The build fails with DOV200.
+- A generic interface cannot be a port (DOV202).
+
+Generic code works in the other places, which the next section describes.
+
+### Generic code
+
+These generic parts work, and the documentation describes them:
+
+- Generic types, such as `Item[T]` or `page.Result[T]`, as outputs and bodies. Generic type aliases also work (see [Output](#output)).
+- Generic helper functions. The errors that they return are documented on every endpoint that calls them.
+- Generic outbound adapters. A constructor of the outbound layer returns an instance, such as `&Repo[domain.Book]{}`, as the port.
+- A concrete type that embeds an instance of a generic struct, such as a use case. The shared logic is in the methods of the struct.
+
+The handler stays explicit, and a generic function does the shared work:
+
+```go
+// Page is a page of results, with the field names of this API.
+type Page[T any] struct {
+	// Items are the results of the page.
+	Items []T `json:"items"`
+	// Total is the number of results in all pages.
+	Total int64 `json:"total"`
+}
+
+// pageOf converts a page of the use case into a page of the API.
+func pageOf[T, D any](r page.Result[T], conv func(T) D) Page[D] {
+	out := Page[D]{Items: make([]D, 0, len(r.Items)), Total: r.Total}
+	for _, v := range r.Items {
+		out.Items = append(out.Items, conv(v))
+	}
+	return out
+}
+
+// ListBooks returns a page of books.
+//
+//dovela:route GET /api/v1/books
+//dovela:id books.list
+func (h *BookHandler) ListBooks(ctx context.Context, in ListBooksInput) (Page[Book], error) {
+	r, err := h.catalog.Books(ctx, page.Request{Number: in.Page, Size: in.Size})
+	if err != nil {
+		return Page[Book]{}, err
+	}
+	return pageOf(r, toBook), nil
+}
+```
+
+A use case embeds the generic struct and calls the port in its own method:
+
+```go
+// lister holds the paging logic that the use cases of every resource share.
+type lister[T any] struct{ defaultSize, maxSize int }
+
+// request adjusts the page that the client asked for.
+func (l lister[T]) request(p page.Request) page.Request {
+	return p.Normalize(l.defaultSize, l.maxSize)
+}
+
+// result builds the page of results.
+func (l lister[T]) result(p page.Request, rows []T, total int64) page.Result[T] {
+	return page.Result[T]{Items: rows, Page: p, Total: total}
+}
+
+// BookService implements the book use cases.
+type BookService struct {
+	lister[domain.Book]
+	store ports.BookStore
+}
+
+// Books returns one page of books.
+func (s *BookService) Books(ctx context.Context, p page.Request) (page.Result[domain.Book], error) {
+	p = s.request(p)
+	rows, total, err := s.store.List(ctx, p) // the port is called in concrete code
+	if err != nil {
+		return page.Result[domain.Book]{}, err
+	}
+	return s.result(p, rows, total), nil
+}
+```
+
+Two limits keep the documentation complete:
+
+- **Inside generic code, reach a port through a type parameter.** The analyzer follows a call through a type parameter at each instance. With `type getter[T any, S finder[T]] struct{ store S }`, where `finder` is a generic interface of the application layer, the instance `getter[domain.Book, ports.BookStore]` documents the errors of the book store. A field whose type is a generic interface with type parameters as arguments, as in `store finder[T]`, can hold any implementation. The analyzer does not follow a call through it, and DOV403 reports the call. A call to the port from concrete code, as above, is always followed.
+- **Do not keep errors in struct fields.** Return the error variable, or pass it as an argument, as `gormdovela.Get` does. An error stored in a field, as in `return nil, r.notFound`, reaches the client, but no endpoint documents it. When only a constructor names such an error, DOV404 reports it.
+
+### A generator of your own
+
+A tool of your own can write the handlers, their inputs and the use cases from a definition, such as a JSON file. Dovela reads the files that it writes like any other code. Follow these rules:
+
+- **Write `//dovela:id` and `//dovela:tag` on every handler.** The default ID comes from English names. The resource is the name of the handler type without `Handler`, in snake case and with an English plural. For example, `ClienteHandler` gives `clientes`, `ClientesHandler` gives `clienteses` and `SucursalHandler` gives `sucursals`. The action drops the resource only when the method name contains it in that form. As a result, `SucursalHandler.ListarSucursales` gets the ID `sucursals.listar_sucursales`. An explicit ID also stays the same when the tool renames a type.
+- **Write the doc comments** of the handlers, the inputs and their fields (DOV108, DOV600). They become the documentation.
+- **Declare the security of each endpoint**, with `//dovela:security` and `//dovela:scope`. Endpoints that change master data keep their scopes. Write `//dovela:shared` only for the resources that every authenticated caller may read, and make it a setting of each resource in the definition. Never write it for every resource, because it silences DOV700 on every endpoint that the tool writes.
+- **Keep the SQL constant.** Write one statement for each resource, with the values in placeholders (`?`, `$1` or `@p1`, depending on the driver). If shared code builds the SQL text from a table or column name, take the name only from the definition, which then works as an allowlist, and mark the statement with `//dovela:trustedsql`. The values still go in placeholders.
+- **Run the tool before `dovela generate`.** `go generate` runs the directives of a file in the order in which they appear. Write both lines in the file of `main`, or call both commands from a script:
+
+```go
+//go:generate go run ./tools/crudgen -in resources.json
+//go:generate go tool dovela generate
+
+func main() { ... }
+```
+
+- **Check the output of the tool in CI.** `dovela check` checks only the package that Dovela generates. It does not check the files that your tool writes. Run the tool in CI, and fail when a file changes or a new file appears:
+
+```sh
+go generate ./...
+test -z "$(git status --porcelain)" || { git status --short; exit 1; }
+```
+
+### Errors of shared code
+
+The documentation of errors does not depend on values. The analyzer collects every error that a function can return, whatever its arguments are. This has three consequences for shared code:
+
+- **A shared port documents the errors of every resource.** A port such as `Masters.Create(ctx, resource, values)` serves every resource. Every endpoint that calls it documents the errors of all resources. The documentation is complete, but an endpoint can list errors that its resource never returns.
+- **A table of functions documents the errors of all its functions.** The analyzer follows the functions that the layers store in a package-level variable or in a struct field, such as a `map[string]func(context.Context) error` with one function for each resource. Every endpoint that reads the table documents the errors of every function in it. DOV403 reports a function value that the analyzer cannot follow, such as one that `main` sets. List the errors of such a call with `//dovela:returns`. A function value that returns no error, such as `conv` above, is never reported.
+- **For the exact errors of each resource, give each resource its own path through the code.** Write one port method, or one use case method, for each resource. A generator can write these methods.
+
+A violation of a unique key or a foreign key that the outbound adapter does not translate becomes `500 internal_error`. Translate it into a domain error that is declared as a package-level variable. Every endpoint that reaches the adapter then documents it. With GORM, `gormdovela.Applied` translates duplicate keys (see [Repository helpers](#repository-helpers)), and `gorm.ErrForeignKeyViolated` reports a foreign key violation. With `database/sql`, read the error number of the driver. These numbers are 2601 and 2627 (duplicate key) and 547 (foreign key or check constraint) on SQL Server, 23505 and 23503 on PostgreSQL, and 1062, 1451 and 1452 on MySQL.
+
+```go
+var (
+	// ErrDuplicate is returned when another record has the same key.
+	ErrDuplicate = fault.Conflict("duplicate_record", "Another record has the same key.")
+	// ErrConstraint is returned when a change breaks a reference or a check.
+	ErrConstraint = fault.Conflict("constraint_violated", "The change breaks a reference to another record or a check of the data.")
+)
+
+// constraintError translates the constraint violations of SQL Server.
+func constraintError(err error) error {
+	var se interface{ SQLErrorNumber() int32 }
+	if !errors.As(err, &se) {
+		return err
+	}
+	switch se.SQLErrorNumber() {
+	case 2601, 2627:
+		return ErrDuplicate.Wrap(err)
+	case 547:
+		return ErrConstraint.Wrap(err)
+	}
+	return err
+}
+```
+
+`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables of constant statements (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
 
 ## Generated package
 

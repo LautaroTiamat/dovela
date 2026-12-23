@@ -35,7 +35,7 @@ type Result struct {
 // sensitive reports whether a column name looks like a credential.
 func sensitive(column string) bool {
 	n := strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(column))
-	for _, s := range []string{"password", "passwd", "secret", "token", "apikey", "privatekey", "credential", "salt"} {
+	for _, s := range []string{"password", "passwd", "secret", "token", "apikey", "privatekey", "credential", "salt", "cookie", "session"} {
 		if strings.Contains(n, s) {
 			return true
 		}

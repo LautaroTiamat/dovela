@@ -42,7 +42,7 @@ import (
 
 // Version is the version of this Dovela module. Generated code records the
 // generator version separately in the manifest.
-const Version = "1.0.1"
+const Version = "1.1.0"
 
 // App is what generated code hands to New.
 type App struct {
@@ -78,9 +78,10 @@ type Route struct {
 //	func (h *BookHandler) Create(ctx context.Context, in CreateBookInput) (dovela.Response[BookResponse], error)
 //
 // A zero Status uses the endpoint's default status. Each key of Header
-// replaces the header Dovela would send (Vary is added to instead). Status
+// replaces the header Dovela would send, except Vary, which is added to, and
+// Content-Type and Content-Length, which Dovela sets for the body. Status
 // 204, 205 and 304 are sent without a body, and so is a redirect (3xx) whose
-// Body is the zero value of T.
+// Body is the zero value of T. With T = File, the body is a file (see File).
 type Response[T any] struct {
 	Status int         // the status; 0 uses the endpoint's default
 	Header http.Header // headers to send
@@ -128,6 +129,10 @@ type Server struct {
 	idemWarned   atomic.Int64
 	idemUnlogged atomic.Int64
 	idemFailing  atomic.Bool
+
+	// fwdWarned is when a peer that looks like a proxy but is not trusted
+	// was last logged, in Unix nanoseconds (noteUntrustedForwarding).
+	fwdWarned atomic.Int64
 
 	// Hardening: the accepted API keys of both lists (apikeys.go), their
 	// files and revocations (apikeys_rotation.go; nil when off), and the TLS
@@ -519,6 +524,15 @@ func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.
 func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	conditional := s.conditionalGET(r)
 	streaming, socket := s.streaming(r)
+	// A WebSocket whose handshake reads cookies is opened with the user's
+	// cookies, so HTTP_CORS_ORIGINS=* does not open it to every site.
+	cookieSocket := socket && s.readsCookies(r.ID)
+	// A route that answers with files: ServeFile needs the limit and the
+	// memory budget.
+	var file *fileServing
+	if ep, ok := s.manifest.Endpoint(r.ID); ok && len(ep.FileTypes) > 0 {
+		file = &fileServing{limit: s.settings.maxFileBytes, srv: s}
+	}
 	if h := s.idempotentHandle(r); h != nil && !streaming {
 		r.Handle = h
 	}
@@ -542,7 +556,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			return
 		}
 		if socket {
-			opened, err := s.handshake(w, req, auth)
+			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {
 				s.writeError(w, req, err)
 				return
@@ -569,6 +583,9 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 		if streaming {
 			s.streamHandler(w, req.WithContext(ctx), r, auth)
 			return
+		}
+		if file != nil {
+			ctx = withFileServing(ctx, file)
 		}
 		ctx, cancel := context.WithTimeout(ctx, s.settings.timeouts.Handler)
 		defer cancel()
@@ -620,6 +637,9 @@ func (s *Server) simulationFunc() func(ctx context.Context, id string, req sim.R
 			return nil, ctx.Err()
 		}
 		h := s.withMiddleware(s.routes, false)
+		// The User-Agent of the simulated request is the reader's browser,
+		// never one the reader typed.
+		ctx = context.WithValue(ctx, docsAgentKey{}, UserAgent(ctx))
 		res, err := sim.Run(ctx, h, s.beginSimulation, ep, req)
 		if res != nil && res.RollbackError != nil {
 			s.settings.logger.ErrorContext(ctx, "dovela: rolling back a simulation failed", "endpoint", id, "error", res.RollbackError.Error())
@@ -682,7 +702,9 @@ func (s *Server) sendFunc() func(r *http.Request, id string, req sim.Request) (*
 			remote = net.JoinHostPort(ip, "0")
 		}
 		// The reader's request passed the host check (withAllowedHosts); the
-		// inner one has no Host of its own.
+		// inner one has no Host of its own. Its User-Agent, for UserAgent,
+		// is the reader's browser, never one the reader typed.
+		ctx = context.WithValue(ctx, docsAgentKey{}, UserAgent(ctx))
 		return sim.Trace(context.WithValue(ctx, hostCheckedKey{}, true), s.handler, ep, req, remote)
 	}
 }
@@ -763,6 +785,7 @@ func (n *notModifiedWriter) WriteHeader(code int) {
 		h := n.Header()
 		h.Del("Content-Type")
 		h.Del("Content-Length")
+		h.Del("Content-Disposition")
 		n.discard = true
 		code = http.StatusNotModified
 	}

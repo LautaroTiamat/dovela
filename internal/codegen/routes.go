@@ -105,6 +105,10 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 	method := r.Method.Name()
 	noBody := ep.Status == http.StatusNoContent || ep.Status == http.StatusResetContent
 	switch {
+	case r.File && r.Response:
+		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.ServeFile(w, r, %d, out.Status, out.Header, out.Body%s)\n", method, call, dovelaN, ep.Status, fileTypesArgs(ep.FileTypes))
+	case r.File:
+		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.ServeFile(w, r, %d, 0, nil, out%s)\n", method, call, dovelaN, ep.Status, fileTypesArgs(ep.FileTypes))
 	case noBody && r.Output != nil && !r.Response && !r.Stream:
 		fmt.Fprintf(&body, "_, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.WriteEmpty(w, %d)\n", method, call, rt, ep.Status)
 	case r.Output == nil:
@@ -189,6 +193,8 @@ func (vg *validation) bind(b *strings.Builder, f *analyzer.InputField) {
 		fmt.Fprintf(b, "if raw, ok := %s.Lookup(q, %s); ok {\n", vg.rt, name)
 	case analyzer.InHeader:
 		fmt.Fprintf(b, "if raw := r.Header.Get(%s); raw != \"\" {\n", name)
+	case analyzer.InCookie:
+		fmt.Fprintf(b, "if raw, ok := %s.Cookie(v, r, %s); ok {\n", vg.rt, name)
 	}
 	if p, ok := t.(*types.Pointer); ok {
 		fmt.Fprintf(b, "var x %s\nif %s(v, %s, raw, &x) {\n%s = &x\n}\n", vg.im.typ(p.Elem()), vg.parseFunc(p.Elem()), name, target)
@@ -545,4 +551,15 @@ func (vg *validation) pattern(expr string) string {
 	vg.patterns[expr] = v
 	vg.patOrder = append(vg.patOrder, expr)
 	return v
+}
+
+// fileTypesArgs returns the media types of a file endpoint as the last
+// arguments of dovela.ServeFile: `, "text/csv", "application/pdf"`.
+func fileTypesArgs(types []string) string {
+	var b strings.Builder
+	for _, t := range types {
+		b.WriteString(", ")
+		b.WriteString(strconv.Quote(t))
+	}
+	return b.String()
 }

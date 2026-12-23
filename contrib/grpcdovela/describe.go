@@ -133,8 +133,8 @@ func describe(app dovela.AppInfo, ops []dovela.Operation, pkg, service string) (
 
 	methods := map[string]string{}
 	for _, op := range ops {
-		if op.Stream {
-			continue // only HTTP carries the streams of events
+		if op.Stream || len(op.FileTypes) > 0 {
+			continue // only HTTP carries the streams of events and files
 		}
 		name := pascal(op.ID)
 		if prev, ok := methods[name]; ok {

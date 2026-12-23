@@ -134,6 +134,22 @@ var ruleCases = []struct {
 		f[rest] += "\n// Health shadows the runtime.\n//\n//dovela:route GET /healthz\nfunc (h *NoteHandler) Health(ctx context.Context) error { return nil }\n"
 		return nil
 	}},
+	{"DOV113", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("", "// Export exports the notes.\n//\n//dovela:route GET /export\nfunc (h *NoteHandler) Export(ctx context.Context) (dovela.File, error) { return dovela.File{}, nil }\n")
+		return nil
+	}},
+	{"DOV114", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("\t\"io\"\n\t\"strings\"\n", "// Export exports the notes.\n//\n//dovela:route GET /export\nfunc (h *NoteHandler) Export(ctx context.Context) (io.Reader, error) { return strings.NewReader(\"\"), nil }\n")
+		return nil
+	}},
+	{"DOV115", func(t *testing.T, f testmod.Files) []string {
+		f["internal/rest/export.go"] = restSource("", "// Export exports the notes.\n//\n//dovela:route GET /export\n//dovela:header Content-Type The type.\nfunc (h *NoteHandler) Export(ctx context.Context) (dovela.Response[Note], error) { return dovela.Response[Note]{}, nil }\n")
+		return nil
+	}},
+	{"DOV116", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, rest, "\tID int64 `path:", "\tRaw string `header:\"Cookie\"`\n\tID int64 `path:")
+		return nil
+	}},
 	{"DOV104", func(t *testing.T, f testmod.Files) []string {
 		f[rest] += "\n// Other returns one note.\n//\n//dovela:route GET /other/{id}\n//dovela:id notes.get\nfunc (h *NoteHandler) Other(ctx context.Context, in GetNoteInput) (Note, error) { return Note{}, nil }\n"
 		return nil
@@ -212,6 +228,25 @@ var ruleCases = []struct {
 	}},
 	{"DOV401", func(t *testing.T, f testmod.Files) []string {
 		f[domain] += "\n// ErrGone repeats a code.\nvar ErrGone = fault.NotFound(\"note_not_found\", \"Gone.\")\n"
+		return nil
+	}},
+	{"DOV402", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"strconv\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+		f.Replace(t, memory, "n, ok := s.notes[id]", "if id < 0 {\n\t\treturn nil, fault.Invalid(\"note_\"+strconv.FormatInt(-id, 10), \"Bad.\")\n\t}\n\tn, ok := s.notes[id]")
+		return nil
+	}},
+	{"DOV403", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, app, "store ports.NoteStore\n}", "store ports.NoteStore\n\t// OnRead runs before each read; main sets it.\n\tOnRead func(ctx context.Context) error\n}")
+		f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif err := s.OnRead(ctx); err != nil {\n\t\treturn nil, err\n\t}\n\treturn s.store.Find(ctx, id)")
+		return nil
+	}},
+	{"DOV404", func(t *testing.T, f testmod.Files) []string {
+		f[domain] += "\n// ErrArchived is returned for archived notes.\nvar ErrArchived = fault.Conflict(\"note_archived\", \"The note is archived.\")\n"
+		f[memory] += "\n// Purge removes archived notes; a scheduled task runs it.\nfunc (s *Store) Purge(ctx context.Context) error { return domain.ErrArchived }\n"
+		return nil
+	}},
+	{"DOV405", func(t *testing.T, f testmod.Files) []string {
+		f[domain] += "\n// ErrLegacy carries the code of the legacy system.\nvar ErrLegacy = ErrNoteNotFound.WithExtension(\"Legacy-Code\", \"204\")\n"
 		return nil
 	}},
 	{"DOV500", func(t *testing.T, f testmod.Files) []string {

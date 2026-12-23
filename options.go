@@ -98,6 +98,7 @@ type settings struct {
 	trustedProxies []netip.Prefix
 	trustUnix      bool // withTrustedProxies("unix")
 	maxBodyBytes   int64
+	maxFileBytes   int64 // HTTP_MAX_FILE_BYTES: the largest dovela.File sent
 	maxHeaderBytes int
 	timeouts       requestTimeouts
 	docs           *docsConfig
@@ -130,6 +131,7 @@ type settings struct {
 	namedKeys      []namedKey
 	weakKeys       []int
 	auditLog       bool
+	auditUserAgent bool // AUDIT_USER_AGENT: audit records hold the User-Agent
 	auditSinks     []func(context.Context, AuditEvent)
 	allowedHosts   []hostRule
 	tlsCert        string
@@ -158,6 +160,7 @@ func defaultSettings() settings {
 		rateLimit:      20,
 		rateBurst:      40,
 		maxBodyBytes:   1 << 20,
+		maxFileBytes:   defaultMaxFileBytes,
 		maxHeaderBytes: 32 << 10,
 		timeouts: requestTimeouts{
 			ReadHeader: 5 * time.Second,
@@ -326,6 +329,17 @@ func withMaxBodyBytes(n int64) Option {
 			return
 		}
 		s.maxBodyBytes = n
+	}
+}
+
+// withMaxFileBytes caps the files that handlers answer with (default 16 MiB).
+func withMaxFileBytes(n int64) Option {
+	return func(s *settings) {
+		if n <= 0 {
+			s.errs = append(s.errs, errors.New("dovela: HTTP_MAX_FILE_BYTES must be positive"))
+			return
+		}
+		s.maxFileBytes = n
 	}
 }
 

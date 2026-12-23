@@ -70,12 +70,13 @@ func TestCatalogCoversEveryKey(t *testing.T) {
 		used[m[1]] = true
 	}
 	// Keys built with printf in the templates.
-	for _, in := range []string{"path", "query", "header"} {
+	for _, in := range []string{"path", "query", "header", "cookie"} {
 		used["ep.in."+in] = true
 		used["ep.loc."+in] = true
 	}
 	used["arch.ports.inbound"], used["arch.ports.outbound"] = true, true
-	for k := fault.KindInternal; k <= fault.KindUnavailable; k++ {
+	// Every kind, up to the first that has no name of its own.
+	for k := fault.KindInternal; k == fault.KindInternal || k.String() != "internal"; k++ {
 		used["kind."+k.String()] = true
 	}
 	for _, src := range []string{"render.go", "ui.go", "signin.go", "store.go"} {

@@ -160,6 +160,51 @@ func TestPages(t *testing.T) {
 	}
 }
 
+// The export is a CSV file: an attachment with its name, and the books of
+// the filter, with text that a spreadsheet would read as a formula quoted.
+func TestExport(t *testing.T) {
+	e := setup(t)
+	for _, b := range []string{
+		`{"title":"Dune","author":"Frank Herbert","isbn":"9780441172719","price_cents":1999,"stock":3}`,
+		`{"title":"=1+1","author":"Stanislaw Lem","isbn":"9780156027601","price_cents":1599,"stock":5}`,
+	} {
+		if status, _, out := e.call("POST", "/api/v1/books", b, key); status != 201 {
+			t.Fatalf("create: %d %v", status, out)
+		}
+	}
+	get := func(path string, header map[string]string) (*http.Response, string) {
+		req, _ := http.NewRequest("GET", e.srv.URL+path, nil)
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		res, err := e.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	res, body := get("/api/v1/books/export", key)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/csv; charset=utf-8" ||
+		res.Header.Get("Content-Disposition") != `attachment; filename="books.csv"` || res.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("export: %d %v", res.StatusCode, res.Header)
+	}
+	want := "\ufeffid,title,author,isbn,price_cents,stock\n"
+	if !strings.HasPrefix(body, want) || !strings.Contains(body, ",Dune,Frank Herbert,9780441172719,1999,3\n") || !strings.Contains(body, ",'=1+1,Stanislaw Lem,") {
+		t.Errorf("export body:\n%s", body)
+	}
+	if res.ContentLength != int64(len(body)) {
+		t.Errorf("Content-Length %d for %d bytes", res.ContentLength, len(body))
+	}
+	if _, body := get("/api/v1/books/export?author=Frank+Herbert", key); strings.Contains(body, "Lem") || !strings.Contains(body, "Dune") {
+		t.Errorf("filtered export:\n%s", body)
+	}
+	if res, _ := get("/api/v1/books/export", nil); res.StatusCode != 401 {
+		t.Errorf("export without a key: %d", res.StatusCode)
+	}
+}
+
 func (e *env) docsLogin() string {
 	e.t.Helper()
 	form := url.Values{"key": {docsKey}}

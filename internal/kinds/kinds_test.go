@@ -34,4 +34,7 @@ func TestEveryKindIsMapped(t *testing.T) {
 	if Status(fault.KindPreconditionRequired) != http.StatusPreconditionRequired {
 		t.Error("precondition_required is not 428")
 	}
+	if Status(fault.KindNotImplemented) != http.StatusNotImplemented || Constructors["NotImplemented"] != fault.KindNotImplemented {
+		t.Error("not_implemented is not 501")
+	}
 }

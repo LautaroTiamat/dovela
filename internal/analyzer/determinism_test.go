@@ -71,3 +71,62 @@ func TestDigestIgnoresLineEndings(t *testing.T) {
 		t.Fatalf("digest with LF %s, with CRLF %s", a, b)
 	}
 }
+
+// TestDeterministicInlineErrors spreads inline errors, kind conflicts and
+// tables of functions over many files: the manifest and the diagnostics are
+// the same on every run.
+func TestDeterministicInlineErrors(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += sizeErrors
+	for i := range 8 {
+		kind := "Conflict"
+		if i%2 == 1 {
+			kind = "Forbidden"
+		}
+		f[fmt.Sprintf("internal/app/c%02d.go", i)] = fmt.Sprintf(`package app
+
+import (
+	"example.com/notes/internal/domain"
+	"github.com/LautaroTiamat/dovela/fault"
+)
+
+var table%[1]d = map[string]func(int64) error{"x": func(id int64) error {
+	if id == %[1]d {
+		return fault.%[2]s("shared_code", "Shared %[1]d.")
+	}
+	return domain.ErrTooBig
+}}
+
+func check%[1]d(id int64) error { return table%[1]d["x"](id) }
+`, i, kind)
+	}
+	var calls string
+	for i := range 8 {
+		calls += fmt.Sprintf("\tif err := check%d(id); err != nil {\n\t\treturn nil, err\n\t}\n", i)
+	}
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", calls+"\treturn s.store.Find(ctx, id)")
+	dir := testmod.Write(t, f)
+	var first string
+	for run := range 4 {
+		res := analyze(t, dir)
+		var b strings.Builder
+		for _, d := range res.Diagnostics {
+			b.WriteString(d.String() + "\n")
+		}
+		for _, e := range res.Manifest.Errors {
+			fmt.Fprintf(&b, "%+v\n", e)
+		}
+		fmt.Fprintf(&b, "%v\n", endpoint(res.Manifest, "notes.get").Errors)
+		if run == 0 {
+			first = b.String()
+			if !strings.Contains(first, "shared_code") || !strings.Contains(first, "too_big") || !strings.Contains(first, "DOV401") {
+				t.Fatalf("unexpected result:\n%s", first)
+			}
+			continue
+		}
+		if b.String() != first {
+			t.Fatalf("run %d differs:\n%s\nfirst:\n%s", run, b.String(), first)
+		}
+	}
+}

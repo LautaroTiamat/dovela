@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/token"
 	"go/types"
 	"sort"
@@ -112,8 +113,17 @@ func (a *analysis) buildGraph() {
 		case len(found) == 0 && valueOnly != nil:
 			a.d.errorf(valueOnly.pos.Pos(), "DOV303", "the handler methods use a pointer receiver; return *"+r.Handler.Obj().Name(), "constructor %s returns %s by value", valueOnly.fn.Name(), r.Handler.Obj().Name())
 			continue
+		case len(found) == 0 && r.Handler.TypeParams().Len() > 0:
+			a.d.errorf(r.decl.decl.Pos(), "DOV300", "the generated code builds one value of each handler type and names it without type arguments: declare a handler type without type parameters, and call a generic helper from its methods",
+				"handler %s has type parameters; a handler type cannot be generic", r.Handler.Obj().Name())
+			continue
 		case len(found) == 0:
-			a.d.errorf(r.decl.decl.Pos(), "DOV300", "add func New"+r.Handler.Obj().Name()+"(deps...) *"+r.Handler.Obj().Name(), "handler %s has no constructor", r.Handler.Obj().Name())
+			name := r.Handler.Obj().Name()
+			hint := "add func New" + name + "(deps...) *" + name
+			if a.genericCtor(r.Handler) {
+				hint = fmt.Sprintf("New%s has type parameters, and the generated code calls constructors without type arguments: declare a constructor without type parameters that returns *%s", name, name)
+			}
+			a.d.errorf(r.decl.decl.Pos(), "DOV300", hint, "handler %s has no constructor", name)
 			continue
 		}
 		c := w.pick(found, want)
@@ -285,7 +295,11 @@ func (w *wiring) resolve(c *ctor, p *types.Var) (Arg, bool) {
 			missing = missing || td != nil
 			if td != nil && !w.reported[n] {
 				w.reported[n] = true
-				w.a.d.errorf(td.spec.Pos(), "DOV300", "add func New"+n.Obj().Name()+"(deps...) "+typeName(impl),
+				hint := "add func New" + n.Obj().Name() + "(deps...) " + typeName(impl)
+				if w.a.genericCtor(n) {
+					hint = fmt.Sprintf("New%s has type parameters, and the generated code calls constructors without type arguments: declare a constructor without type parameters that returns %s", n.Obj().Name(), typeName(impl))
+				}
+				w.a.d.errorf(td.spec.Pos(), "DOV300", hint,
 					"%s implements %s but has no constructor, so %s cannot be built", typeName(impl), qualified(arg.Port.Named), c.fn.Name())
 			}
 		}

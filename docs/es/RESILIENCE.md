@@ -63,11 +63,13 @@ Cuando el uso de memoria baja del 85 %, el servicio vuelve a aceptar solicitudes
 
 **Cuerpos.** Una solicitud ocupa espacio en `HTTP_BODY_MEMORY` a medida que llegan los bytes de su cuerpo, no según el tamaño que anuncia el cliente. Un cliente que anuncia un cuerpo grande y no envía nada no ocupa espacio. La solicitud libera su espacio cuando se responde. Una solicitud que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`. Luego recibe `503 overloaded`, y su conexión se cierra. Decodificar JSON ocupa más memoria que el propio cuerpo. Para un cuerpo de cadenas largas leído de la red, la decodificación usa unas cinco veces el tamaño del cuerpo. Esto incluye los bytes, la copia del decodificador JSON, los valores decodificados y la basura que dejan los búferes al crecer. La porción de Go cubre esta memoria. Deja ese margen si fijas el presupuesto a mano. Algunos cuerpos ya están en memoria, como los de `Server.Invoke` (gRPC, mensajería, trabajos) y los de las solicitudes con `Idempotency-Key`. Estos cuerpos se decodifican donde están, sin copia, y usan unas tres veces su tamaño.
 
+**Archivos.** Un handler que responde con un [archivo](CONVENTIONS.md#archivos) lo arma en memoria. `HTTP_MAX_FILE_BYTES` (16 MiB) acota cada archivo. Mientras un archivo se escribe, su tamaño se toma de `HTTP_BODY_MEMORY`, como un cuerpo que se está leyendo. El espacio que ya ocupa el cuerpo de la misma solicitud cuenta para el archivo. Un archivo que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`, y el cliente recibe entonces `503 overloaded`. Para entonces el handler ya armó el archivo, así que el límite protege el tiempo que el archivo pasa en una conexión lenta, no el tiempo que el handler tarda en armarlo. Cuando `HTTP_MAX_FILE_BYTES` supera un octavo del límite de memoria, se registra una advertencia al arrancar.
+
 **Búferes.** Los búferes más pequeños limitan la memoria que usa cada conexión. También limitan la velocidad con la que una conexión puede transferir datos a larga distancia, a unos 64 KiB por ida y vuelta. Detrás de un proxy o un balanceador de carga en la misma red, como en Kubernetes, este límite no tiene un efecto visible. Para servir subidas o descargas grandes directamente a clientes lejanos, aumenta `HTTP_SOCKET_BUFFER`. Luego reduce `HTTP_MAX_CONNECTIONS` o aumenta el límite de memoria en la misma proporción.
 
 **Resultados medidos.** La prueba envió tres ráfagas seguidas de 10 segundos, con cuerpos de 1 MB, a la aplicación de ejemplo con 256 MiB. Con la guarda activada, la aplicación siguió respondiendo en las pruebas con 200 clientes y con 500 clientes, y su memoria llegó como máximo a 205 MiB. Con la guarda desactivada, el proceso se terminó en la primera ráfaga. Cuando se alcanza el tope de conexiones, el servidor cierra la conexión que lleva más tiempo inactiva para hacer lugar ([Configuración](CONFIGURATION.md#https-hosts-y-conexiones)). Un cliente que envía una solicitud por esa conexión en ese momento ve la conexión cerrada. Los clientes HTTP reintentan esa solicitud solo si es idempotente. En la prueba, esto afectó a cerca del 7 % de las solicitudes de los 200 clientes, que eran 72 más que el tope.
 
-**Estado.** `dovela.Memory()` devuelve el límite, la memoria en uso, si el servicio está bajo presión de memoria, la cantidad de solicitudes rechazadas por memoria y la memoria que ocupan los cuerpos que se están leyendo. `oteldovela` exporta estos valores como las métricas `dovela.memory.*`.
+**Estado.** `dovela.Memory()` devuelve el límite, la memoria en uso, si el servicio está bajo presión de memoria, la cantidad de solicitudes rechazadas por memoria y la memoria que ocupan los cuerpos que se están leyendo y los archivos que se están escribiendo. `oteldovela` exporta estos valores como las métricas `dovela.memory.*`.
 
 `MEMORY_GUARD=false` desactiva la guarda. En ese caso, solo se aplican los valores que definas.
 
@@ -208,7 +210,7 @@ El error que devuelve el puerto decide si una llamada cuenta como fallo:
 | Error | Cuenta como |
 |---|---|
 | `nil` | Éxito |
-| Un fault que es una respuesta válida: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`… | Éxito, porque la dependencia respondió |
+| Un fault que es una respuesta válida: `NotFound`, `Conflict`, `Invalid`, `Unprocessable`, `Forbidden`, `NotImplemented`… | Éxito, porque la dependencia respondió |
 | Un error que no es un fault, `fault.Internal`, `fault.Unavailable` (como `database_unavailable` de `gormdovela`) o un plazo vencido | Fallo |
 | `transaction_conflict`: un deadlock o un fallo de serialización que informan `gormdovela` o `sqldovela` | No se cuenta, porque la base de datos respondió |
 | Una solicitud que el cliente canceló | No se cuenta |
