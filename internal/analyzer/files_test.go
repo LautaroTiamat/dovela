@@ -174,7 +174,9 @@ func TestReaderOutputWarns(t *testing.T) {
 		"// Read reads the chunk.\nfunc (c *Chunk) Read(p []byte) (int, error) { return 0, io.EOF }\n\n" +
 		"// Stream encodes itself.\ntype Stream struct{ r io.Reader }\n\n" +
 		"// Read reads the stream.\nfunc (s *Stream) Read(p []byte) (int, error) { return s.r.Read(p) }\n\n" +
-		"// MarshalJSON encodes the stream.\nfunc (s *Stream) MarshalJSON() ([]byte, error) { return []byte(`\"\"`), nil }\n\n"
+		"// MarshalJSON encodes the stream.\nfunc (s *Stream) MarshalJSON() ([]byte, error) { return []byte(`\"\"`), nil }\n\n" +
+		"// JSONReader is a reader that encodes itself.\ntype JSONReader interface {\n\tio.Reader\n\tjson.Marshaler\n}\n\n" +
+		"// Wrapped holds a reader that encodes itself.\ntype Wrapped struct {\n\t// Body is the content.\n\tBody JSONReader `json:\"body\"`\n}\n\n"
 	for output, want := range map[string]string{
 		"io.Reader":                              "output type io.Reader is a reader",
 		"io.ReadCloser":                          "is a reader",
@@ -192,6 +194,9 @@ func TestReaderOutputWarns(t *testing.T) {
 		"Chunk":                                  "",
 		"*Chunk":                                 "",
 		"Stream":                                 "",
+		"JSONReader":                             "",
+		"Wrapped":                                "",
+		"interface{ io.Reader; MarshalText() ([]byte, error) }": "",
 	} {
 		t.Run(output, func(t *testing.T) {
 			t.Parallel()

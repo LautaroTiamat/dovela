@@ -90,8 +90,13 @@ type fileServing struct {
 // set Content-Type, Content-Length or Content-Disposition, which Dovela
 // writes from the File; nor Content-Security-Policy or X-Frame-Options for a
 // type that is not passive (see File). When one of these fails, nothing is
-// written and the error says why. An error of the connection while the bytes
-// are written is not returned: the client went away.
+// written and the error says why. When the memory guard bounds request
+// bodies (HTTP_BODY_MEMORY), the file takes room in that budget while it is
+// written, counting the room that the request's own body holds; with no room
+// within HTTP_QUEUE_TIMEOUT, nothing is written and ServeFile returns
+// ErrOverloaded (503 overloaded, with Retry-After). The handler has run by
+// then. An error of the connection while the bytes are written is not
+// returned: the client went away.
 func ServeFile(w http.ResponseWriter, r *http.Request, defaultStatus, status int, header http.Header, f File, types ...string) error {
 	if status == 0 {
 		status = defaultStatus

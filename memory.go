@@ -560,14 +560,24 @@ func (g *bodyGuard) release() {
 // reserveFile takes room in the body budget for a file of n bytes that a
 // handler answers with (ServeFile), while it is written: its bytes stay in
 // memory until the client has them. It waits up to HTTP_QUEUE_TIMEOUT for
-// room; a file larger than the whole budget waits for all of it. The
-// function it returns gives the room back.
+// room; a file larger than the whole budget waits for all of it. The room
+// that the body of the same request still holds counts toward the file: the
+// handler has read its body, and that room is given back only when the
+// response ends, so a request that waited for both could wait forever for
+// a file as large as the budget. The function it returns gives the room
+// back.
 func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), ok bool) {
 	b := s.bodies
 	if b == nil || n <= 0 {
 		return func() {}, true
 	}
 	n = min(n, b.max)
+	if ri := info(ctx); ri != nil && ri.body != nil {
+		n -= ri.body.held
+	}
+	if n <= 0 {
+		return func() {}, true
+	}
 	if !b.take(ctx, n, s.settings.queueTimeout) {
 		memWatch.refused.Add(1)
 		return nil, false

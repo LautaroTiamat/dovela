@@ -85,6 +85,9 @@ type requestInfo struct {
 
 	// release gives back the slot of HTTP_MAX_IN_FLIGHT; nil without one.
 	release func()
+	// body guards the body of the request; nil without one. A file response
+	// (ServeFile) counts the room it holds in the budget.
+	body *bodyGuard
 	// stream describes the event stream that was the response; nil otherwise.
 	stream *StreamEvent
 	// base is the context of the request before the observers added theirs,
@@ -311,6 +314,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			}
 			g := s.guardBody(sw, r)
 			r.Body = g
+			ri.body = g
 			defer g.release()
 		}
 		h.ServeHTTP(sw, r)

@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/LautaroTiamat/dovela/internal/sim"
 )
 
 // fileReply is what the handler of a test file endpoint answers: the status
@@ -322,7 +326,7 @@ type failingWriter struct{ *httptest.ResponseRecorder }
 func (f failingWriter) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
 
 // A write that fails is not an error of the handler: the client went away,
-// and the access log has the bytes written.
+// and the access log has the bytes written, below ERROR.
 func TestServeFileWriteError(t *testing.T) {
 	t.Parallel()
 	w := failingWriter{httptest.NewRecorder()}
@@ -331,6 +335,90 @@ func TestServeFileWriteError(t *testing.T) {
 	}
 	if w.Code != 200 {
 		t.Errorf("status %d", w.Code)
+	}
+
+	logs := &logBuffer{}
+	srv, _ := fileApp(t, http.MethodGet, []string{"text/csv"}, func(*http.Request) fileReply {
+		return fileReply{file: File{ContentType: "text/csv", Data: []byte("a,b\n")}}
+	}, WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	w = failingWriter{httptest.NewRecorder()}
+	srv.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/file", nil))
+	out := logs.String()
+	if w.Code != 200 || !strings.Contains(out, `"msg":"request"`) || !strings.Contains(out, `"status":200`) {
+		t.Errorf("access log of a failed write: %d\n%s", w.Code, out)
+	}
+	if strings.Contains(out, `"level":"ERROR"`) {
+		t.Errorf("a client that went away is logged as an error:\n%s", out)
+	}
+}
+
+// The room that the body of a request holds counts toward its file: a POST
+// that read a body answers a file as large as the whole budget, and all the
+// room comes back.
+func TestServeFileCountsBodyRoom(t *testing.T) {
+	t.Parallel()
+	const budget = 64 << 10
+	srv, runs := fileApp(t, http.MethodPost, []string{"text/csv"}, func(r *http.Request) fileReply {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Errorf("body: %v", err)
+		}
+		return fileReply{file: File{ContentType: "text/csv", Data: bytes.Repeat([]byte("x"), budget)}}
+	}, withMemory(memoryConfig{bodyMemory: budget}))
+	srv.settings.queueTimeout = 5 * time.Second
+	for _, body := range []string{`{"a":1}`, strings.Repeat("y", budget-100), ""} {
+		start := time.Now()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/file", rd))
+		if w.Code != 200 || w.Body.Len() != budget || time.Since(start) > 2*time.Second {
+			t.Errorf("body of %d bytes: %d after %v: %.80s", len(body), w.Code, time.Since(start), w.Body)
+		}
+		if !srv.bodies.take(context.Background(), budget, 0) {
+			t.Fatalf("body of %d bytes: the room was not given back", len(body))
+		}
+		srv.bodies.give(budget)
+	}
+	if runs.Load() != 3 {
+		t.Errorf("runs %d", runs.Load())
+	}
+}
+
+// The docs console runs a file endpoint, simulated or sent, and shows what
+// the file is, never its bytes.
+func TestDocsRunFileEndpoint(t *testing.T) {
+	t.Parallel()
+	manifest := strings.Replace(fileManifest(http.MethodGet, "text/html"), `"status": 200,`, `"simulable": true, "status": 200,`, 1)
+	manifest = strings.Replace(manifest, `"endpoints":`, `"simulation": {"safe": true}, "endpoints":`, 1)
+	routes := []Route{{ID: "files.get", Method: http.MethodGet, Path: "/file", Security: "none", Handle: func(w http.ResponseWriter, r *http.Request) error {
+		return ServeFile(w, r, http.StatusOK, 0, nil, File{Name: "résumé.html", ContentType: "text/html", Data: []byte("<script>alert(1)</script>")}, "text/html")
+	}}}
+	srv, err := New(App{Manifest: []byte(manifest), Routes: routes}, quiet(), withRateLimit(0, 0), WithSimulator(&rollbackSim{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	simulate := srv.simulationFunc()
+	if simulate == nil {
+		t.Fatal("no simulation")
+	}
+	simulated, err := simulate(context.Background(), "files.get", sim.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := srv.sendFunc()(httptest.NewRequest("POST", "/_dovela/send", nil), "files.get", sim.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, res := range map[string]*sim.Result{"simulated": simulated, "sent": sent} {
+		f := res.File
+		if res.Status != 200 || f == nil || f.Name != "résumé.html" || f.ContentType != "text/html" || f.Size != 25 || f.Disposition != "attachment" {
+			t.Errorf("%s: %d %+v", name, res.Status, f)
+		}
+		if len(res.Body) != 0 || res.BodyJSON != "" || res.BodyText != "" {
+			t.Errorf("%s: the bytes were kept: %+v", name, res)
+		}
 	}
 }
 

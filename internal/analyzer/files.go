@@ -151,7 +151,14 @@ func fieldPath(path, step string) string {
 // encodesItself reports whether encoding/json calls a method of t to encode
 // it.
 func encodesItself(t types.Type) bool {
-	ms := types.NewMethodSet(types.NewPointer(t))
+	// The method set of a pointer to an interface is empty: an interface's
+	// own methods are the ones encoding/json finds on the dynamic value.
+	var ms *types.MethodSet
+	if types.IsInterface(t) {
+		ms = types.NewMethodSet(t)
+	} else {
+		ms = types.NewMethodSet(types.NewPointer(t))
+	}
 	return ms.Lookup(nil, "MarshalJSON") != nil || ms.Lookup(nil, "MarshalText") != nil
 }
 
