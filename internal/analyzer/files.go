@@ -240,11 +240,12 @@ func opaqueInJSON(t types.Type, path string, seen map[types.Type]bool) (string, 
 // jsonOpaque reports whether encoding/json writes a value of type t as {} or
 // null although it holds content:
 //
-//   - an interface with Read([]byte) (int, error), WriteTo(io.Writer) (int64,
-//     error) or Close() error, such as io.Reader, io.ReadCloser or fs.File
-//     (any and error are not);
-//   - a concrete type, or a pointer to one, with Read or WriteTo and no field
-//     that JSON encodes, such as *bytes.Buffer, *strings.Reader or *os.File.
+//   - an interface with Read([]byte) (int, error), Write([]byte) (int,
+//     error), WriteTo(io.Writer) (int64, error) or Close() error, such as
+//     io.Reader, io.Writer, io.ReadCloser or fs.File (any and error are not);
+//   - a concrete type, or a pointer to one, with Read, Write or WriteTo and no
+//     field that JSON encodes, such as *bytes.Buffer, *bufio.Writer,
+//     *strings.Reader or *os.File.
 //
 // A type that encodes itself (MarshalJSON, MarshalText) is not opaque.
 func jsonOpaque(t types.Type) bool {
@@ -264,8 +265,9 @@ func jsonOpaque(t types.Type) bool {
 	return !encodesFields(st, map[types.Type]bool{})
 }
 
-// hasIOMethod reports whether ms has Read([]byte) (int, error) or
-// WriteTo(io.Writer) (int64, error), or, with closer, Close() error.
+// hasIOMethod reports whether ms has Read([]byte) (int, error), Write([]byte)
+// (int, error) or WriteTo(io.Writer) (int64, error), or, with closer, Close()
+// error.
 func hasIOMethod(ms *types.MethodSet, closer bool) bool {
 	for i := 0; i < ms.Len(); i++ {
 		fn, ok := ms.At(i).Obj().(*types.Func)
@@ -274,7 +276,7 @@ func hasIOMethod(ms *types.MethodSet, closer bool) bool {
 		}
 		sig := fn.Type().(*types.Signature)
 		switch fn.Name() {
-		case "Read":
+		case "Read", "Write":
 			if sig.Params().Len() == 1 && isByteSlice(sig.Params().At(0).Type()) && ioResults(sig, "int") {
 				return true
 			}

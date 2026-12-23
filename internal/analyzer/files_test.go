@@ -166,8 +166,9 @@ func TestFileInsideJSONWarns(t *testing.T) {
 // DOV114: an output that JSON writes as {} or null, at any depth.
 func TestReaderOutputWarns(t *testing.T) {
 	t.Parallel()
-	imports := "\t\"bytes\"\n\t\"encoding/json\"\n\t\"io\"\n\t\"os\"\n\t\"strings\"\n\n\t\"github.com/LautaroTiamat/dovela/live\"\n"
-	decls := "var (\n\t_ bytes.Buffer\n\t_ io.Reader\n\t_ os.File\n\t_ strings.Reader\n\t_ live.Event[int]\n\t_ json.Marshaler\n)\n\n" +
+	imports := "\t\"bufio\"\n\t\"bytes\"\n\t\"encoding/json\"\n\t\"io\"\n\t\"os\"\n\t\"strings\"\n\n\t\"github.com/LautaroTiamat/dovela/live\"\n"
+	decls := "var (\n\t_ bufio.Writer\n\t_ bytes.Buffer\n\t_ io.Reader\n\t_ os.File\n\t_ strings.Reader\n\t_ live.Event[int]\n\t_ json.Marshaler\n)\n\n" +
+		"// Sink holds a writer.\ntype Sink struct {\n\t// Out is where the content goes.\n\tOut io.Writer `json:\"out\"`\n}\n\n" +
 		"// Upload holds a reader.\ntype Upload struct {\n\t// Body is the content.\n\tBody io.Reader `json:\"body\"`\n}\n\n" +
 		"// Hidden holds a reader that is not sent.\ntype Hidden struct {\n\t// Body is not sent.\n\tBody io.Reader `json:\"-\"`\n\t// Name is sent.\n\tName string `json:\"name\"`\n}\n\n" +
 		"// Chunk is data that can also be read.\ntype Chunk struct {\n\t// Data is the content.\n\tData []byte `json:\"data\"`\n}\n\n" +
@@ -183,6 +184,9 @@ func TestReaderOutputWarns(t *testing.T) {
 		"*bytes.Buffer":                          "output type *bytes.Buffer is a reader",
 		"*os.File":                               "is a reader",
 		"Upload":                                 "has Body of type io.Reader",
+		"Sink":                                   "has Out of type io.Writer",
+		"io.Writer":                              "output type io.Writer is a reader, writer or closer",
+		"*bufio.Writer":                          "output type *bufio.Writer is a reader, writer or closer",
 		"[]Upload":                               "has [].Body of type io.Reader",
 		"dovela.Response[io.Reader]":             "is a reader",
 		"live.Events[*strings.Reader]":           "is a reader",
