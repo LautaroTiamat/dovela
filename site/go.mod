@@ -3,7 +3,7 @@ module github.com/LautaroTiamat/dovela/site
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.0.1
+	github.com/LautaroTiamat/dovela v1.1.0
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/yuin/goldmark v1.8.8
 )

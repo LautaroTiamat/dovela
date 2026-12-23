@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generator": "dovela 1.0.1",
+  "generator": "dovela 1.1.0",
   "app": {
     "name": "Bookstore",
     "version": "1.0.0",
@@ -2762,5 +2762,5 @@
   "simulation": {
     "safe": true
   },
-  "source_digest": "sha256:f603b4fb068cd1724634a34eaa428df543b2c00c126829223b16606b45360c83"
+  "source_digest": "sha256:4a37de6bd8c85390ebe0585407cb661715e5c6dab87c8fc2643d5e95b7d241de"
 }
