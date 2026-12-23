@@ -1256,25 +1256,67 @@ func (a *analysis) addStore(s *storedErrors, info *types.Info, id *ast.Ident, at
 
 // assignedErrors returns the declared errors that body assigns to a field or
 // to an element of a map or a slice, as a constructor does in s.err =
-// domain.ErrLocked.
+// domain.ErrLocked, or puts in a field of a struct literal, as in
+// &Store{notFound: domain.ErrNotFound}.
 func (a *analysis) assignedErrors(info *types.Info, body *ast.BlockStmt) storedErrors {
 	var s storedErrors
 	ast.Inspect(body, func(n ast.Node) bool {
-		as, ok := n.(*ast.AssignStmt)
-		if !ok || len(as.Lhs) != len(as.Rhs) {
-			return true
-		}
-		for i, l := range as.Lhs {
-			switch ast.Unparen(l).(type) {
-			case *ast.SelectorExpr, *ast.IndexExpr:
-				if id := funcIdentOf(as.Rhs[i]); id != nil {
-					a.addStore(&s, info, id, types.ExprString(l))
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) != len(x.Rhs) {
+				return true
+			}
+			for i, l := range x.Lhs {
+				switch ast.Unparen(l).(type) {
+				case *ast.SelectorExpr, *ast.IndexExpr:
+					if id := funcIdentOf(x.Rhs[i]); id != nil {
+						a.addStore(&s, info, id, types.ExprString(l))
+					}
 				}
 			}
+		case *ast.CompositeLit:
+			a.literalFieldErrors(&s, info, x)
 		}
 		return true
 	})
 	return s
+}
+
+// literalFieldErrors records the declared errors that a struct literal puts
+// in its fields, as stored in Type.field. A literal of a type that is an
+// error itself wraps the error instead of storing it, so it is skipped.
+func (a *analysis) literalFieldErrors(s *storedErrors, info *types.Info, lit *ast.CompositeLit) {
+	t := info.TypeOf(lit)
+	if t == nil {
+		return
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	errT := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	if types.Implements(t, errT) || types.Implements(types.NewPointer(t), errT) {
+		return
+	}
+	owner := "the struct literal"
+	if n := namedOf(t); n != nil {
+		owner = typeName(n)
+	}
+	for i, el := range lit.Elts {
+		field, value := "", el
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			field, value = key.Name, kv.Value
+		} else if i < st.NumFields() {
+			field = st.Field(i).Name()
+		}
+		if id := funcIdentOf(value); id != nil && field != "" {
+			a.addStore(s, info, id, owner+"."+field)
+		}
+	}
 }
 
 // initErrors returns the declared errors that the initializer of a

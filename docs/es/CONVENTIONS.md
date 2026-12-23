@@ -716,7 +716,7 @@ Una herramienta propia puede escribir los handlers, sus entradas y los casos de 
 - **Escribe `//dovela:id` y `//dovela:tag` en cada handler.** El ID predeterminado sale de nombres en inglés. El recurso es el nombre del tipo del handler sin `Handler`, en snake case y con un plural del inglés. Por ejemplo, `ClienteHandler` da `clientes`, `ClientesHandler` da `clienteses` y `SucursalHandler` da `sucursals`. La acción quita el recurso solo cuando el nombre del método lo contiene en esa forma. Por eso, `SucursalHandler.ListarSucursales` recibe el ID `sucursals.listar_sucursales`. Un ID explícito tampoco cambia cuando la herramienta renombra un tipo.
 - **Escribe los comentarios de documentación** de los handlers, de las entradas y de sus campos (DOV108, DOV600). Se convierten en la documentación.
 - **Declara la seguridad de cada endpoint**, con `//dovela:security` y `//dovela:scope`. Los endpoints que modifican datos maestros conservan sus alcances. Escribe `//dovela:shared` solo para los recursos que cualquier llamador autenticado puede leer, y hazlo un ajuste de cada recurso en la definición. Nunca lo escribas para todos los recursos, porque silencia DOV700 en todos los endpoints que escribe la herramienta.
-- **Mantén constante el SQL.** Escribe una sentencia para cada recurso, con los valores en marcadores (`?` o `$1`). Si el código compartido arma el texto SQL a partir del nombre de una tabla o de una columna, toma el nombre solo de la definición, que así funciona como lista permitida, y marca la sentencia con `//dovela:trustedsql`. Los valores siguen yendo en marcadores.
+- **Mantén constante el SQL.** Escribe una sentencia para cada recurso, con los valores en marcadores (`?`, `$1` o `@p1`, según el driver). Si el código compartido arma el texto SQL a partir del nombre de una tabla o de una columna, toma el nombre solo de la definición, que así funciona como lista permitida, y marca la sentencia con `//dovela:trustedsql`. Los valores siguen yendo en marcadores.
 - **Ejecuta la herramienta antes de `dovela generate`.** `go generate` ejecuta las directivas de un archivo en el orden en que aparecen. Escribe las dos líneas en el archivo de `main`, o llama a los dos comandos desde un script:
 
 ```go
@@ -767,7 +767,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando, y sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas de las sentencias constantes (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
+`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando y, con `database.outages`, sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas de las sentencias constantes (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
 
 ## Paquete generado
 

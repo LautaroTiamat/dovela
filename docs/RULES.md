@@ -195,7 +195,7 @@ if err := s.OnSave(ctx, c); err != nil {
 }
 ```
 
-**DOV404 — Unreached error** (warning). Code of the layers returns a declared error, but no endpoint and no use case reaches that code, so no endpoint documents the error. Often the error is lost on the way, behind a call that DOV403 reports. The rule does not report errors that no code of the layers returns. The analyzer does not follow errors kept in a variable, a map or a struct field, as in `var byCode = map[int]error{1: ErrTooBig}` or `s.err = ErrTooBig`. When code only stores the error, the warning says so. Return the error variable itself, or list its code with `//dovela:returns` on the statement that returns the stored error. If only a scheduled task, a job or a consumer function returns the error, mark its declaration with `//dovela:unreached` and write the reason:
+**DOV404 — Unreached error** (warning). Code of the layers returns a declared error, but no endpoint and no use case reaches that code, so no endpoint documents the error. Often the error is lost on the way, behind a call that DOV403 reports. The rule does not report errors that no code of the layers returns. The analyzer does not follow errors kept in a variable, a map or a struct field, as in `var byCode = map[int]error{1: ErrTooBig}`, `s.err = ErrTooBig` or `&Store{err: ErrTooBig}`. When code only stores the error, the warning says so. Return the error variable itself, or list its code with `//dovela:returns` on the statement that returns the stored error. If only a scheduled task, a job or a consumer function returns the error, mark its declaration with `//dovela:unreached` and write the reason:
 
 ```go
 // ErrBatchLocked is returned by the nightly import only.

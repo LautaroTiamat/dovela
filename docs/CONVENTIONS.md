@@ -716,7 +716,7 @@ A tool of your own can write the handlers, their inputs and the use cases from a
 - **Write `//dovela:id` and `//dovela:tag` on every handler.** The default ID comes from English names. The resource is the name of the handler type without `Handler`, in snake case and with an English plural. For example, `ClienteHandler` gives `clientes`, `ClientesHandler` gives `clienteses` and `SucursalHandler` gives `sucursals`. The action drops the resource only when the method name contains it in that form. As a result, `SucursalHandler.ListarSucursales` gets the ID `sucursals.listar_sucursales`. An explicit ID also stays the same when the tool renames a type.
 - **Write the doc comments** of the handlers, the inputs and their fields (DOV108, DOV600). They become the documentation.
 - **Declare the security of each endpoint**, with `//dovela:security` and `//dovela:scope`. Endpoints that change master data keep their scopes. Write `//dovela:shared` only for the resources that every authenticated caller may read, and make it a setting of each resource in the definition. Never write it for every resource, because it silences DOV700 on every endpoint that the tool writes.
-- **Keep the SQL constant.** Write one statement for each resource, with the values in placeholders (`?` or `$1`). If shared code builds the SQL text from a table or column name, take the name only from the definition, which then works as an allowlist, and mark the statement with `//dovela:trustedsql`. The values still go in placeholders.
+- **Keep the SQL constant.** Write one statement for each resource, with the values in placeholders (`?`, `$1` or `@p1`, depending on the driver). If shared code builds the SQL text from a table or column name, take the name only from the definition, which then works as an allowlist, and mark the statement with `//dovela:trustedsql`. The values still go in placeholders.
 - **Run the tool before `dovela generate`.** `go generate` runs the directives of a file in the order in which they appear. Write both lines in the file of `main`, or call both commands from a script:
 
 ```go
@@ -767,7 +767,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and its endpoints document the outages of the database. However, the page of the endpoint lists only the tables of constant statements (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
+`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables of constant statements (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
 
 ## Generated package
 

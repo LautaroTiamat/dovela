@@ -690,6 +690,9 @@ func TestUnreachedErrors(t *testing.T) {
 		{"only compared", "", "\nfunc (s *Store) archived(err error) bool { return errors.Is(err, domain.ErrArchived) }\n", "", ""},
 		{"table of errors", "", "\nvar byCode = map[int]error{1: domain.ErrArchived}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in byCode, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it`},
 		{"field set by a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p\n}\n", "", `is only stored in p.err by memory.newPurger`},
+		{"field of a literal in a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger { return &purger{err: domain.ErrArchived} }\n", "", `error "note_archived" (domain.ErrArchived) is only stored in memory.purger.err by memory.newPurger, and the analyzer does not follow`},
+		{"field of a positional literal", "", "\ntype purger struct {\n\tn   int\n\terr error\n}\n\nfunc newPurger() purger { return purger{1, domain.ErrArchived} }\n", "", `is only stored in memory.purger.err by memory.newPurger`},
+		{"literal of an error type", "", "\ntype purgeError struct{ cause error }\n\nfunc (e *purgeError) Error() string { return e.cause.Error() }\n\nfunc purge() error { return &purgeError{cause: domain.ErrArchived} }\n", "", `is returned only by memory.purge, which no endpoint`},
 		{"stored and returned", "", "\ntype purger struct{ err error }\n\nfunc newPurger() (*purger, error) {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p, domain.ErrArchived\n}\n", "", `is returned only by memory.newPurger, which no endpoint`},
 	}
 	for _, c := range cases {
@@ -731,6 +734,25 @@ func TestStoredErrorTable(t *testing.T) {
 	got := diagsOf(res, "DOV404")
 	if len(got) != 1 || !strings.Contains(got[0].Message, `error "too_big" (domain.ErrTooBig) is only stored in byCode`) || !strings.Contains(got[0].Hint, "return the error variable itself") {
 		t.Fatalf("DOV404: %v", got)
+	}
+}
+
+// TestStoredErrorField: an error that the wired constructor puts in a field
+// of a struct literal, and that a method returns from the field, is not
+// followed; DOV404 says where it is stored, not that the constructor returns
+// it.
+func TestStoredErrorField(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, memory, "type Store struct {\n\tnotes map[int64]domain.Note\n}", "type Store struct {\n\tnotes    map[int64]domain.Note\n\tnotFound error\n}")
+	f.Replace(t, memory, "return &Store{notes: map[int64]domain.Note{1: {ID: 1, Text: \"hello\"}}}", "return &Store{notes: map[int64]domain.Note{1: {ID: 1, Text: \"hello\"}}, notFound: domain.ErrNoteNotFound}")
+	f.Replace(t, memory, "return nil, domain.ErrNoteNotFound", "return nil, s.notFound")
+	res := run(t, f)
+	clean(t, res, "DOV403")
+	got := diagsOf(res, "DOV404")
+	want := `error "note_not_found" (domain.ErrNoteNotFound) is only stored in memory.Store.notFound by memory.NewStore, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it`
+	if len(got) != 1 || got[0].Message != want || !strings.Contains(got[0].Hint, "return the error variable itself") {
+		t.Fatalf("DOV404: %v, want %q", got, want)
 	}
 }
 
