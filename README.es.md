@@ -156,7 +156,7 @@ Los diagramas, incluidas las descargas en SVG y Mermaid, usan el idioma del lect
 
 Los comandos `init`, `generate`, `check`, `openapi` y `diagram` aceptan `-C <dir>` para ejecutarse en otro directorio del módulo. El comando `build` lo acepta como primer argumento. Los diagramas se generan en SVG, salvo que se indique `-format mermaid`.
 
-Cada versión también publica el comando como imagen de contenedor, `ghcr.io/lautarotiamat/dovela`, para los proyectos que no instalan herramientas de Go. Ejecútala en el directorio del módulo, por ejemplo `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.0 check`.
+Cada versión también publica el comando como imagen de contenedor, `ghcr.io/lautarotiamat/dovela`, para los proyectos que no instalan herramientas de Go. Ejecútala en el directorio del módulo, por ejemplo `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.1 check`.
 
 ## Módulos
 

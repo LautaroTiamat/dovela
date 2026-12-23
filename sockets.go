@@ -182,11 +182,11 @@ func hasToken(h http.Header, name, token string) bool {
 
 // socketOrigin reports whether the page that opens a WebSocket may: browsers
 // do not apply CORS to them. It is one of the same host, or of an origin of
-// HTTP_CORS_ORIGINS. When the handshake reads cookies (cookies true), the
-// browser opens the socket with the user's cookies, and nothing like the
-// missing Access-Control-Allow-Credentials of fetch keeps the page from
-// reading the answers: "*" then counts for nothing, and only the same host
-// or an origin listed by name may open it.
+// HTTP_CORS_ORIGINS. When the handshake reads cookies (cookies true, see
+// readsCookies), the browser opens the socket with the user's cookies, and
+// nothing like the missing Access-Control-Allow-Credentials of fetch keeps
+// the page from reading the answers: "*" then counts for nothing, and only
+// the same host or an origin listed by name may open it.
 func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 	origin := req.Header.Get("Origin")
 	if origin == "" {
@@ -204,10 +204,13 @@ func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 }
 
 // readsCookies reports whether the endpoint of route id binds a cookie
-// (cookie:"name").
+// (cookie:"name") or the whole Cookie header (header:"Cookie", in any case,
+// as header names are; DOV116 warns about it).
 func (s *Server) readsCookies(id string) bool {
 	ep, ok := s.manifest.Endpoint(id)
-	return ok && slices.ContainsFunc(ep.Params, func(p model.Param) bool { return p.In == "cookie" })
+	return ok && slices.ContainsFunc(ep.Params, func(p model.Param) bool {
+		return p.In == "cookie" || p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), "Cookie")
+	})
 }
 
 // socket is what a stream has when it is a WebSocket.

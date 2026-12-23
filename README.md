@@ -156,7 +156,7 @@ Diagrams, including the SVG and Mermaid downloads, use the language of the reade
 
 The `init`, `generate`, `check`, `openapi` and `diagram` commands accept `-C <dir>` to run in another directory of the module. The `build` command accepts it as its first argument. Diagrams are produced in SVG unless `-format mermaid` is given.
 
-Each release also publishes the command as a container image, `ghcr.io/lautarotiamat/dovela`, for projects that do not install Go tools. Run it in the directory of the module, for example `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.0 check`.
+Each release also publishes the command as a container image, `ghcr.io/lautarotiamat/dovela`, for projects that do not install Go tools. Run it in the directory of the module, for example `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.1 check`.
 
 ## Modules
 

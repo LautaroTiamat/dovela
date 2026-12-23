@@ -1,6 +1,8 @@
 package analyzer_test
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -819,6 +821,977 @@ func (maker) mk(code, msg string) error { return fault.Conflict(code, msg) }
 		if i < 0 || res.Manifest.Errors[i].Message != msg {
 			t.Errorf("%s: want the message %q in the catalog: %+v", code, msg, res.Manifest.Errors)
 		}
+	}
+}
+
+// catalogHas fails the test unless the catalog holds code with the kind and
+// the message.
+func catalogHas(t *testing.T, res *analyzer.Result, code, kind, msg string) {
+	t.Helper()
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == code })
+	if i < 0 {
+		t.Errorf("%s is not in the catalog: %+v", code, res.Manifest.Errors)
+		return
+	}
+	if e := res.Manifest.Errors[i]; e.Kind != kind || e.Message != msg {
+		t.Errorf("%s: want the kind %s and the message %q: %+v", code, kind, msg, e)
+	}
+}
+
+// TestErrorHelperChains: a function that passes its code on to an error
+// helper is a helper too, through any number of functions; the kind and the
+// message are constants of a call in the chain, or parameters passed on.
+func TestErrorHelperChains(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, lockedOf("note_locked")
+	case 4:
+		return nil, frozenOf("note_frozen")
+	case 5:
+		return nil, ofKind(fault.KindForbidden, "note_kind")
+	case 6:
+		return nil, forbiddenOf("note_forbidden")
+	case 7:
+		return nil, says("note_said", "Said.")
+	case 8:
+		return nil, maker{}.locked("note_made")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func lockedOf(code string) error { return conflictOf(code, "Locked.") }
+
+func frozenOf(code string) error { return lockedOf(code) }
+
+func newOf(kind fault.Kind, code string) error { return fault.New(kind, code, "Kind.") }
+
+func ofKind(k fault.Kind, code string) error { return newOf(k, code) }
+
+func forbiddenOf(code string) error { return newOf(fault.KindForbidden, code) }
+
+func says(code, msg string) error { return conflictOf(code, msg) }
+
+type maker struct{}
+
+func (maker) locked(code string) error { return conflictOf(code, "Made.") }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_locked", "note_frozen", "note_kind", "note_forbidden", "note_said", "note_made") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_locked", "conflict", "Locked.")
+	catalogHas(t, res, "note_frozen", "conflict", "Locked.")
+	catalogHas(t, res, "note_kind", "forbidden", "Kind.")
+	catalogHas(t, res, "note_forbidden", "forbidden", "Kind.")
+	catalogHas(t, res, "note_said", "conflict", "Said.")
+	catalogHas(t, res, "note_made", "conflict", "Made.")
+}
+
+// TestErrorHelperEmptyCode: a call that passes an empty code to a function
+// that only passes its code on documents no code and reports nothing, since
+// the function may replace it with a default. A direct helper, and a
+// function that also creates the error itself, keep the behavior of v1.1.0.
+func TestErrorHelperEmptyCode(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, lockedOr("")
+	case 4:
+		return nil, lockedOr("note_locked")
+	case 5:
+		return nil, lockedOf("")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func lockedOr(code string) error {
+	if code == "" {
+		return conflictOf("note_default", "Default.")
+	}
+	return conflictOf(code, "Locked.")
+}
+
+func lockedOf(code string) error { return conflictOf(code, "Locked.") }
+`
+	res := run(t, f)
+	clean(t, res, "DOV401", "DOV402", "DOV403", "DOV404")
+	got := noteErrors(t, res)
+	if !hasAll(got, "note_default", "note_locked") || slices.Contains(got, "") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_locked", "conflict", "Locked.")
+	for _, d := range diagsOf(res, "DOV400") {
+		if strings.Contains(d.Message, `""`) {
+			t.Errorf("DOV400: %s", d)
+		}
+	}
+
+	// A direct helper still documents the empty code and reports it.
+	f = testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, conflictOf(\"\", \"Empty.\")\n\t}\n\treturn s.store.Find(ctx, id)")
+	f[app] += "\nfunc conflictOf(code, msg string) error { return fault.Conflict(code, msg) }\n"
+	res = run(t, f)
+	if got := noteErrors(t, res); !slices.Contains(got, "") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	if got := diagsOf(res, "DOV400"); len(got) != 1 || got[0].Message != `invalid error code ""` {
+		t.Errorf("DOV400: %v", got)
+	}
+
+	// A function that creates the error itself and also passes its code on
+	// documents the empty code and reports it, as in v1.1.0, and its call of
+	// the helper no longer reports DOV402.
+	f = testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, both(\"\", 1)\n\t}\n\treturn s.store.Find(ctx, id)")
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func both(code string, n int) error {
+	if n == 0 {
+		return fault.Invalid(code, "Own.")
+	}
+	return conflictOf(code, "Pass.")
+}
+`
+	res = run(t, f)
+	clean(t, res, "DOV402")
+	if got := noteErrors(t, res); !slices.Contains(got, "") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	if got := diagsOf(res, "DOV400"); len(got) != 1 || got[0].Message != `invalid error code ""` {
+		t.Errorf("DOV400: %v", got)
+	}
+}
+
+// TestErrorHelperVariantsDeclareNothing: a package-level variable set by a
+// helper that reaches one kind with two constant messages through another
+// helper declares no error, as a variable set by a helper that creates the
+// error itself with two messages does in v1.1.0. Both are documented in the
+// same way: an inline error of the initializer, with the first message and
+// one DOV400 warning.
+func TestErrorHelperVariantsDeclareNothing(t *testing.T) {
+	t.Parallel()
+	chain := `
+func baseD(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+func topD(code string, one bool) *fault.Error {
+	if one {
+		return baseD(code, "D1.")
+	}
+	return baseD(code, "D2.")
+}
+`
+	direct := `
+func topD(code string, one bool) *fault.Error {
+	if one {
+		return fault.Conflict(code, "D1.")
+	}
+	return fault.Conflict(code, "D2.")
+}
+`
+	for name, helpers := range map[string]string{"chain": chain, "direct": direct} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f[domain] += helpers + "\n// ErrTop is returned for the top note.\nvar ErrTop = topD(\"note_top\", true)\n"
+			f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, domain.ErrTop\n\t}\n\treturn s.store.Find(ctx, id)")
+			res := run(t, f)
+			clean(t, res, "DOV401", "DOV402", "DOV403", "DOV404")
+			if got := noteErrors(t, res); slices.Contains(got, "note_top") {
+				t.Errorf("notes.get errors: %v", got)
+			}
+			catalogHas(t, res, "note_top", "conflict", "D1.")
+			if i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_top" }); i >= 0 && res.Manifest.Errors[i].Var != "" {
+				t.Errorf("note_top: %+v", res.Manifest.Errors[i])
+			}
+			want := `error "note_top" is created in the initializer of ErrTop instead of in a package-level variable of its own`
+			if got := diagsOf(res, "DOV400"); len(got) != 1 || got[0].Message != want {
+				t.Errorf("DOV400: %v", got)
+			}
+		})
+	}
+}
+
+// TestErrorHelperMutualRecursion: helpers that pass their code to one
+// another are resolved at the calls from outside the cycle.
+func TestErrorHelperMutualRecursion(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, ping("note_ping", 2)
+	case 4:
+		return nil, pong("note_pong", 3)
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func ping(code string, n int) error {
+	if n <= 0 {
+		return fault.Invalid(code, "Ping.")
+	}
+	return pong(code, n-1)
+}
+
+func pong(code string, n int) error { return ping(code, n-1) }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_ping", "note_pong") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_ping", "invalid", "Ping.")
+	catalogHas(t, res, "note_pong", "invalid", "Ping.")
+}
+
+// TestErrorDeclaredThroughChain: a package-level variable set by a helper
+// that passes its code on declares the error.
+func TestErrorDeclaredThroughChain(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func conflictOf(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+func lockedOf(code string) *fault.Error { return conflictOf(code, "Locked.") }
+
+// ErrLocked is returned for locked notes.
+var ErrLocked = lockedOf("note_locked")
+`
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, domain.ErrLocked\n\t}\n\treturn s.store.Find(ctx, id)")
+	res := run(t, f)
+	clean(t, res, "DOV400", "DOV401", "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "note_locked") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_locked" })
+	if i < 0 {
+		t.Fatalf("note_locked is not in the catalog: %+v", res.Manifest.Errors)
+	}
+	if e := res.Manifest.Errors[i]; e.Var != "domain.ErrLocked" || e.Kind != "conflict" || e.Status != 409 || e.Message != "Locked." || !strings.HasPrefix(e.Source, "internal/domain/note.go:") {
+		t.Errorf("note_locked: %+v", e)
+	}
+}
+
+// TestErrorHelperChainWarnings: a chain that the layers never call is
+// reported once, for its outermost helper, even when that helper reaches
+// the error in two ways. A cycle is reported once for each of its helpers
+// that creates the error itself, and a helper once for each code parameter.
+// A call of a chain with a code that is not a constant is reported at that
+// call.
+func TestErrorHelperChainWarnings(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\t\"strconv\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	if id == 3 {
+		return nil, lockedOf("note_"+strconv.FormatInt(id, 10))
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func lockedOf(code string) error { return conflictOf(code, "Locked.") }
+
+func frozenOf(code string) error { return lockedOf(code) }
+
+func goneOf(code string) error { return fault.NotFound(code, "Gone.") }
+
+func lostOf(code string) error { return goneOf(code) }
+
+func missingOf(code string) error { return goneOf(code) }
+
+func ping(code string) error {
+	if code == "" {
+		return fault.Invalid(code, "Ping.")
+	}
+	return pong(code)
+}
+
+func pong(code string) error { return ping(code) }
+
+func baseOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func d1(code string) error { return baseOf(code, "D1.") }
+
+func d2(code string) error { return baseOf(code, "D2.") }
+
+func top(code string, one bool) error {
+	if one {
+		return d1(code)
+	}
+	return d2(code)
+}
+
+func twiceOf(code string, one bool) error {
+	if one {
+		return fault.Invalid(code, "One.")
+	}
+	return fault.Invalid(code, "Two.")
+}
+
+func ea(code string) error {
+	if code == "" {
+		return eb(code)
+	}
+	return fault.Conflict(code, "E.")
+}
+
+func eb(code string) error {
+	if code == "" {
+		return ea(code)
+	}
+	return fault.Conflict(code, "E.")
+}
+
+func fa(code string, n int) error {
+	switch n {
+	case 0:
+		return fault.Conflict(code, "Fa.")
+	case 1:
+		return fault.NotFound(code, "Fa.")
+	}
+	return fb(code, n-1)
+}
+
+func fb(code string, n int) error { return fa(code, n) }
+
+func twoCodes(a, b string) error {
+	if a == "" {
+		return fault.Invalid(a, "A.")
+	}
+	return fault.Invalid(b, "B.")
+}
+`
+	res := run(t, f)
+	var got []string
+	for _, d := range diagsOf(res, "DOV402") {
+		got = append(got, d.Message)
+	}
+	want := []string{
+		"lockedOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it",
+		"the code of this error is a parameter of frozenOf, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of lostOf, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of missingOf, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of ping, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of top, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of twiceOf, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of ea, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of eb, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of fa, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of twoCodes, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of twoCodes, which no function of the layers calls, so no endpoint documents it",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("DOV402:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestErrorHelperRecursiveDefaults: a recursive helper that calls itself
+// with another constant message or kind, to fill in a default, keeps one
+// way of creating the error. A package-level variable set by it declares
+// the error, and its calls report nothing twice.
+func TestErrorHelperRecursiveDefaults(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func conflictOf(code, msg string) *fault.Error {
+	if msg == "" {
+		return conflictOf(code, "Conflict.")
+	}
+	return fault.Conflict(code, msg)
+}
+
+// ErrLocked is returned for locked notes.
+var ErrLocked = conflictOf("note_locked", "Locked.")
+`
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, domain.ErrLocked
+	case 4:
+		return nil, ofKind(fault.KindNotFound, "note_kind")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func ofKind(kind fault.Kind, code string) error {
+	if kind == 0 {
+		return ofKind(fault.KindConflict, code)
+	}
+	return fault.New(kind, code, "Kind.")
+}
+`
+	res := run(t, f)
+	clean(t, res, "DOV401", "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_locked", "note_kind") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_locked" })
+	if i < 0 {
+		t.Fatalf("note_locked is not in the catalog: %+v", res.Manifest.Errors)
+	}
+	if e := res.Manifest.Errors[i]; e.Var != "domain.ErrLocked" || e.Kind != "conflict" || e.Message != "Locked." {
+		t.Errorf("note_locked: %+v", e)
+	}
+	catalogHas(t, res, "note_kind", "not_found", "Kind.")
+	if got := diagsOf(res, "DOV400"); len(got) != 1 || !strings.Contains(got[0].Message, `"note_kind"`) {
+		t.Errorf("DOV400: %v", got)
+	}
+}
+
+// TestErrorHelperCreatesAndPassesOn: a package-level variable set by a
+// helper that creates the error itself, and also passes its code on to
+// another helper, declares the error that the helper creates. The other
+// kind is reported against it.
+func TestErrorHelperCreatesAndPassesOn(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func goneOf(code string) *fault.Error { return fault.NotFound(code, "Gone.") }
+
+func lockedOf(code string, gone bool) *fault.Error {
+	if gone {
+		return goneOf(code)
+	}
+	return fault.Conflict(code, "Locked.")
+}
+
+// ErrLocked is returned for locked notes.
+var ErrLocked = lockedOf("note_locked", false)
+`
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, domain.ErrLocked\n\t}\n\treturn s.store.Find(ctx, id)")
+	res := run(t, f)
+	clean(t, res, "DOV400", "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "note_locked") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_locked" })
+	if i < 0 {
+		t.Fatalf("note_locked is not in the catalog: %+v", res.Manifest.Errors)
+	}
+	if e := res.Manifest.Errors[i]; e.Var != "domain.ErrLocked" || e.Kind != "conflict" || e.Message != "Locked." {
+		t.Errorf("note_locked: %+v", e)
+	}
+	want := `error code "note_locked" is created here with the kind not_found, and declared by domain.ErrLocked with the kind conflict`
+	if got := diagsOf(res, "DOV401"); len(got) != 1 || got[0].Message != want {
+		t.Errorf("DOV401: %v", got)
+	}
+}
+
+// TestErrorHelperChainOnce: a call of a chain over a helper that creates the
+// error in several ways reports its DOV400 once, and a call of that helper
+// with a code that is not a constant reports its DOV402 once.
+func TestErrorHelperChainOnce(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\t\"strconv\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, outerOf("note_two")
+	case 4:
+		return nil, twoOf("note_"+strconv.FormatInt(id, 10), 1)
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func twoOf(code string, n int) error {
+	if n == 1 {
+		return fault.Invalid(code, "One.")
+	}
+	return fault.Invalid(code, "Two.")
+}
+
+func outerOf(code string) error { return twoOf(code, 1) }
+`
+	res := run(t, f)
+	clean(t, res, "DOV401", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "note_two") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	if got := diagsOf(res, "DOV400"); len(got) != 1 {
+		t.Errorf("DOV400: %v", got)
+	}
+	want := "twoOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it"
+	if got := diagsOf(res, "DOV402"); len(got) != 1 || got[0].Message != want {
+		t.Errorf("DOV402: %v", got)
+	}
+}
+
+// TestErrorHelperOneCallOnce: a call that creates one code with two kinds,
+// directly or through a chain, reports its DOV400 once and the second kind
+// once; a call of a helper that creates the error once with a message that
+// is not a constant and once with a constant one documents the constant; a
+// package-level variable set by a chain with an invalid code reports it once.
+// A call that creates a declared code twice with another kind reports that
+// kind once.
+func TestErrorHelperOneCallOnce(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func conflictOf(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+func lockedOf(code string) *fault.Error { return conflictOf(code, "Locked.") }
+
+// ErrBad has an invalid code.
+var ErrBad = lockedOf("Bad Code")
+`
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, eitherOf("note_either", true)
+	case 4:
+		return nil, bothOf("note_both", true)
+	case 5:
+		return nil, mixOf("note_mix", true)
+	case 6:
+		return nil, twiceOf("note_not_found", true)
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func goneOf(code string) error { return fault.NotFound(code, "Gone.") }
+
+func busyOf(code string) error { return fault.Conflict(code, "Busy.") }
+
+func eitherOf(code string, gone bool) error {
+	if gone {
+		return goneOf(code)
+	}
+	return busyOf(code)
+}
+
+func bothOf(code string, gone bool) error {
+	if gone {
+		return fault.NotFound(code, "Gone.")
+	}
+	return fault.Conflict(code, "Busy.")
+}
+
+var dynamic = "Dynamic."
+
+func mixOf(code string, dyn bool) error {
+	if dyn {
+		return fault.Conflict(code, dynamic)
+	}
+	return fault.Conflict(code, "Mixed.")
+}
+
+func twiceOf(code string, one bool) error {
+	if one {
+		return fault.Conflict(code, "One.")
+	}
+	return fault.Conflict(code, "Two.")
+}
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403")
+	if got := noteErrors(t, res); !hasAll(got, "note_either", "note_both", "note_mix") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_mix", "conflict", "Mixed.")
+	count := map[string]int{}
+	for _, d := range diagsOf(res, "DOV400") {
+		count[d.Message]++
+	}
+	for _, code := range []string{"note_either", "note_both", "note_mix"} {
+		if n := count[fmt.Sprintf("error %q is created inside a function instead of in a package-level variable", code)]; n != 1 {
+			t.Errorf("DOV400 of %s: %d, want 1: %v", code, n, count)
+		}
+	}
+	if n := count[`invalid error code "Bad Code"`]; n != 1 || len(count) != 4 {
+		t.Errorf("DOV400: %v", count)
+	}
+	var kinds []string
+	declaredTwice := 0
+	for _, d := range diagsOf(res, "DOV401") {
+		if d.Message == `error code "note_not_found" is created here with the kind conflict, and declared by domain.ErrNoteNotFound with the kind not_found` {
+			declaredTwice++
+			continue
+		}
+		kinds = append(kinds, d.Message)
+	}
+	if declaredTwice != 1 {
+		t.Errorf("DOV401 against domain.ErrNoteNotFound: %d, want 1", declaredTwice)
+	}
+	if len(kinds) != 2 || !strings.HasPrefix(kinds[0], `error code "note_either" is created here with the kind conflict, and with the kind not_found at `) || !strings.HasPrefix(kinds[1], `error code "note_both" is created here with the kind conflict, and with the kind not_found at `) {
+		t.Errorf("DOV401: %v", kinds)
+	}
+}
+
+// TestErrorHelperDeclarationOrder: a helper derived from another one adds
+// codes and kinds, and does not take the place of the helper that creates
+// the error, whatever the order of their declarations.
+func TestErrorHelperDeclarationOrder(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func heldOf(code string) *fault.Error { return conflictOf(code, "Held.") }
+
+func conflictOf(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+// ErrBusy is returned for busy notes.
+var ErrBusy = conflictOf("note_x", "Busy.")
+
+// ErrHeld is returned for held notes.
+var ErrHeld = heldOf("note_x")
+`
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, domain.ErrBusy
+	case 4:
+		return nil, invalidOf("note_dup", "Bad.")
+	case 5:
+		return nil, lostOf("note_dup")
+	case 6:
+		return nil, stateOf("note_state", "State.")
+	case 7:
+		return nil, lockedOf("note_state")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func lostOf(code string) error { return goneOf(code) }
+
+func goneOf(code string) error { return fault.NotFound(code, "Gone.") }
+
+func invalidOf(code, msg string) error { return fault.Invalid(code, msg) }
+
+func lockedOf(code string) error { return stateOf(code, "Locked.") }
+
+func stateOf(code, msg string) error { return fault.Conflict(code, msg) }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_x", "note_dup", "note_state") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_x" })
+	if i < 0 {
+		t.Fatalf("note_x is not in the catalog: %+v", res.Manifest.Errors)
+	}
+	if e := res.Manifest.Errors[i]; e.Var != "domain.ErrBusy" || e.Message != "Busy." {
+		t.Errorf("note_x: %+v", e)
+	}
+	catalogHas(t, res, "note_dup", "invalid", "Bad.")
+	catalogHas(t, res, "note_state", "conflict", "State.")
+	var got []string
+	for _, d := range diagsOf(res, "DOV401") {
+		got = append(got, d.Message)
+	}
+	slices.Sort(got)
+	if len(got) != 2 || !strings.HasPrefix(got[0], `error code "note_dup" is created here with the kind not_found, and with the kind invalid at internal/app/service.go:`) || got[1] != `error code "note_x" is already declared by domain.ErrBusy` {
+		t.Errorf("DOV401: %v", got)
+	}
+}
+
+// TestErrorHelperRecursiveAssignedCode: a recursive helper that assigns its
+// code parameter, to fill in a default, and passes it back to itself is
+// resolved at its other calls, as in v1.1.0.
+func TestErrorHelperRecursiveAssignedCode(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, rec(\"note_rec\", 2)\n\t}\n\treturn s.store.Find(ctx, id)")
+	f[app] += `
+func rec(code string, n int) error {
+	if code == "" {
+		code = "rec_default"
+	}
+	if n > 0 {
+		return rec(code, n-1)
+	}
+	return fault.Conflict(code, "Rec.")
+}
+`
+	res := run(t, f)
+	clean(t, res, "DOV401", "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "note_rec") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_rec", "conflict", "Rec.")
+}
+
+// variantsOf returns a function name(code string, n int) error that calls
+// each of the helpers.
+func variantsOf(name string, helpers ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nfunc %s(code string, n int) error {\n\tswitch n {\n", name)
+	for i, h := range helpers {
+		fmt.Fprintf(&b, "\tcase %d:\n\t\treturn %s(code)\n", i, h)
+	}
+	b.WriteString("\t}\n\treturn nil\n}\n")
+	return b.String()
+}
+
+// TestErrorHelperMessageVariants: a helper that reaches many helpers of one
+// kind with other messages is not capped, keeps the first message, and still
+// reports another kind; when nothing calls it, it is reported once. A
+// package-level variable set by a helper that reaches the error with two
+// messages does not declare it.
+func TestErrorHelperMessageVariants(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f[domain] += `
+func conflictOf(code, msg string) *fault.Error { return fault.Conflict(code, msg) }
+
+func eitherOf(code string, one bool) *fault.Error {
+	if one {
+		return conflictOf(code, "One.")
+	}
+	return conflictOf(code, "Two.")
+}
+
+// ErrEither is returned for either note.
+var ErrEither = eitherOf("note_either", true)
+`
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, sameOf("note_same", 1)
+	case 4:
+		return nil, otherOf("note_other", 1)
+	}
+	return s.store.Find(ctx, id)`)
+	var hs []string
+	for i := range 17 {
+		f[app] += fmt.Sprintf("\nfunc h%d(code string) error { return fault.Conflict(code, \"H%d.\") }\n", i, i)
+		hs = append(hs, fmt.Sprintf("h%d", i))
+	}
+	f[app] += "\nfunc gone(code string) error { return fault.NotFound(code, \"Gone.\") }\n"
+	f[app] += variantsOf("sameOf", hs...) + variantsOf("otherOf", append(hs[:16:16], "gone")...) + variantsOf("uncalledOf", hs...)
+	res := run(t, f)
+	clean(t, res, "DOV403")
+	if got := noteErrors(t, res); !hasAll(got, "note_same", "note_other") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_same", "conflict", "H0.")
+	catalogHas(t, res, "note_other", "conflict", "H0.")
+	catalogHas(t, res, "note_either", "conflict", "One.")
+	if i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_either" }); i >= 0 && res.Manifest.Errors[i].Var != "" {
+		t.Errorf("note_either: %+v", res.Manifest.Errors[i])
+	}
+	want := "the code of this error is a parameter of uncalledOf, which no function of the layers calls, so no endpoint documents it"
+	if got := diagsOf(res, "DOV402"); len(got) != 1 || got[0].Message != want {
+		t.Errorf("DOV402: %v", got)
+	}
+	if got := diagsOf(res, "DOV401"); len(got) != 1 || !strings.HasPrefix(got[0].Message, `error code "note_other" is created here with the kind not_found, and with the kind conflict at `) {
+		t.Errorf("DOV401: %v", got)
+	}
+}
+
+// TestErrorHelperManyWays: a helper derived from a function that creates the
+// error in many ways documents every kind, whatever the order of the ways,
+// with no warning, and the other code parameter of its function is followed
+// too.
+func TestErrorHelperManyWays(t *testing.T) {
+	t.Parallel()
+	kinds := []string{"Invalid", "Unauthenticated", "Forbidden", "NotFound", "Conflict", "TooLarge", "Unprocessable", "RateLimited", "Unavailable", "PreconditionFailed", "PreconditionRequired", "NotImplemented", "Internal"}
+	// ways returns a function that creates the error with each kind, once
+	// with a message that is not a constant and once with a constant one,
+	// in that order or in the other.
+	ways := func(name string, dynamicFirst bool) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "\nfunc %s(code string, n int) error {\n\tswitch n {\n", name)
+		for i, kind := range kinds {
+			msgs := []string{"dynamic", `"Many."`}
+			if !dynamicFirst {
+				msgs[0], msgs[1] = msgs[1], msgs[0]
+			}
+			for j, msg := range msgs {
+				fmt.Fprintf(&b, "\tcase %d:\n\t\treturn fault.New(fault.Kind%s, code, %s)\n", 2*i+j, kind, msg)
+			}
+		}
+		b.WriteString("\t}\n\treturn nil\n}\n")
+		return b.String()
+	}
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, pairOf("note_first", "note_second")
+	case 4:
+		return nil, constFirstOf("note_const")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += "\nvar dynamic = \"Dynamic.\"\n" + ways("manyOf", true) + ways("orderOf", false) + `
+func otherOf(code string) error { return fault.Conflict(code, "Other.") }
+
+func pairOf(a, b string) error {
+	if a == b {
+		if a == "" {
+			return manyOf(a, 2)
+		}
+		return manyOf(a, 1)
+	}
+	return otherOf(b)
+}
+
+func constFirstOf(code string) error { return orderOf(code, 1) }
+`
+	res := run(t, f)
+	clean(t, res, "DOV402", "DOV403", "DOV404")
+	if got := noteErrors(t, res); !hasAll(got, "note_first", "note_second", "note_const") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_first", "invalid", "Many.")
+	catalogHas(t, res, "note_const", "invalid", "Many.")
+	for _, code := range []string{"note_first", "note_const"} {
+		var got []string
+		for _, d := range diagsOf(res, "DOV401") {
+			prefix := fmt.Sprintf("error code %q is created here with the kind ", code)
+			if rest, ok := strings.CutPrefix(d.Message, prefix); ok {
+				kind, _, _ := strings.Cut(rest, ",")
+				got = append(got, kind)
+			}
+		}
+		want := []string{"conflict", "forbidden", "internal", "not_found", "not_implemented", "precondition_failed", "precondition_required", "rate_limited", "too_large", "unauthenticated", "unavailable", "unprocessable"}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("DOV401 kinds of %s: %v, want %v", code, got, want)
+		}
+	}
+}
+
+// TestErrorHelperAssignedCode: a function that assigns its code parameter
+// before it passes it on is not a helper: its value is not the one that the
+// callers pass. A message parameter that a function assigns before it passes
+// it on is not a constant. A helper that assigns its code parameter keeps
+// the codes of its calls, as in v1.1.0, but a code passed on to it is not
+// followed.
+func TestErrorHelperAssignedCode(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, prefixedOf("locked")
+	case 4:
+		return nil, repliedOf("note_replied", "Locked.")
+	case 5:
+		return nil, outerOf("outer")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func prefixedOf(code string) error {
+	code = "note_" + code
+	return conflictOf(code, "Prefixed.")
+}
+
+func repliedOf(code, msg string) error {
+	msg = "Re: " + msg
+	return conflictOf(code, msg)
+}
+
+func defaultOf(code string) error {
+	if code == "" {
+		code = "note_default"
+	}
+	return fault.Conflict(code, "Default.")
+}
+
+func outerOf(code string) error { return defaultOf(code) }
+`
+	res := run(t, f)
+	got := noteErrors(t, res)
+	if slices.Contains(got, "locked") || slices.Contains(got, "outer") || !slices.Contains(got, "note_replied") {
+		t.Errorf("notes.get errors: %v", got)
+	}
+	catalogHas(t, res, "note_replied", "conflict", "")
+	var warned []string
+	for _, d := range diagsOf(res, "DOV402") {
+		warned = append(warned, d.Message)
+	}
+	want := []string{
+		"conflictOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it",
+		"defaultOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it",
+	}
+	slices.Sort(warned)
+	if !slices.Equal(warned, want) {
+		t.Errorf("DOV402:\n%s\nwant:\n%s", strings.Join(warned, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestErrorHelperWrittenParams: a function that assigns its code parameter
+// in a range clause or in a function literal, or takes its address, is not
+// a helper, and one that increments its kind parameter or passes a variable
+// as the kind does not document the code.
+func TestErrorHelperWrittenParams(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
+	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", `	switch id {
+	case 3:
+		return nil, rangedOf("note_ranged", nil)
+	case 4:
+		return nil, addressOf("note_address")
+	case 5:
+		return nil, closureOf("note_closure")
+	case 6:
+		return nil, nextOf(fault.KindConflict, "note_next")
+	case 7:
+		return nil, variableOf("note_variable")
+	}
+	return s.store.Find(ctx, id)`)
+	f[app] += `
+func conflictOf(code, msg string) error { return fault.Conflict(code, msg) }
+
+func rangedOf(code string, codes map[string]bool) error {
+	for code = range codes {
+	}
+	return conflictOf(code, "Ranged.")
+}
+
+func set(p *string) { *p = "note_set" }
+
+func addressOf(code string) error {
+	set(&code)
+	return conflictOf(code, "Address.")
+}
+
+func closureOf(code string) error {
+	reset := func() { code = "note_reset" }
+	reset()
+	return conflictOf(code, "Closure.")
+}
+
+func newOf(kind fault.Kind, code string) error { return fault.New(kind, code, "Kind.") }
+
+func nextOf(kind fault.Kind, code string) error {
+	kind++
+	return newOf(kind, code)
+}
+
+var someKind = fault.KindConflict
+
+func variableOf(code string) error { return newOf(someKind, code) }
+`
+	res := run(t, f)
+	got := noteErrors(t, res)
+	for _, code := range []string{"note_ranged", "note_address", "note_closure", "note_next", "note_variable"} {
+		if slices.Contains(got, code) {
+			t.Errorf("notes.get errors: %v", got)
+		}
+	}
+	count := map[string]int{}
+	for _, d := range diagsOf(res, "DOV402") {
+		count[d.Message]++
+	}
+	want := map[string]int{
+		"conflictOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it": 3,
+		"the kind of this error is not a constant, so no endpoint documents it":                                        2,
+	}
+	if !maps.Equal(count, want) {
+		t.Errorf("DOV402: %v", count)
 	}
 }
 

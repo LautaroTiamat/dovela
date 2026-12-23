@@ -3,8 +3,8 @@ module github.com/LautaroTiamat/dovela/contrib/rabbitdovela
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.1.0
-	github.com/LautaroTiamat/dovela/messaging v1.1.0
+	github.com/LautaroTiamat/dovela v1.1.1
+	github.com/LautaroTiamat/dovela/messaging v1.1.1
 	github.com/rabbitmq/amqp091-go v1.17.0
 )
 
