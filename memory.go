@@ -389,7 +389,11 @@ type MemoryStats struct {
 	// under 85 %.
 	Pressure bool
 	// Refused counts the requests refused for memory since the process
-	// started: under pressure, or with no room for their body or file.
+	// started: under pressure, or with no room for their body or file
+	// within HTTP_QUEUE_TIMEOUT. A request whose client left, or whose time
+	// was up, while it waited for room is not counted, when the server can
+	// tell: over HTTP/1.1 a client that leaves before its whole body arrived
+	// is not noticed, so it still counts.
 	Refused int64
 	// Bodies is the memory taken by the request bodies being read and the
 	// files being written (dovela.File), in bytes; HTTP_BODY_MEMORY bounds
@@ -420,8 +424,14 @@ type bodyBudget struct {
 
 func newBodyBudget(n int64) *bodyBudget { return &bodyBudget{max: n} }
 
-// take takes n bytes, waiting up to wait for others to give them back.
-func (b *bodyBudget) take(ctx context.Context, n int64, wait time.Duration) bool {
+// errNoRoom is what take returns when the budget has no room within its wait.
+var errNoRoom = errors.New("dovela: no room in the body budget")
+
+// take takes n bytes, waiting up to wait for others to give them back. It
+// returns errNoRoom when they are not given back in time, and the error of
+// ctx when ctx ends first: the client left, or the time of the request is up,
+// which is no refusal for memory.
+func (b *bodyBudget) take(ctx context.Context, n int64, wait time.Duration) error {
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -433,11 +443,11 @@ func (b *bodyBudget) take(ctx context.Context, n int64, wait time.Duration) bool
 		if b.used+n <= b.max {
 			b.used += n
 			b.mu.Unlock()
-			return true
+			return nil
 		}
 		if wait <= 0 {
 			b.mu.Unlock()
-			return false
+			return errNoRoom
 		}
 		if b.freed == nil {
 			b.freed = make(chan struct{})
@@ -450,9 +460,9 @@ func (b *bodyBudget) take(ctx context.Context, n int64, wait time.Duration) bool
 		select {
 		case <-freed:
 		case <-timer.C:
-			return false
+			return errNoRoom
 		case <-ctx.Done():
-			return false
+			return ctx.Err()
 		}
 	}
 }
@@ -507,8 +517,8 @@ func (g *bodyGuard) Read(p []byte) (int, error) {
 		return int(left), g.fail(&http.MaxBytesError{Limit: g.limit})
 	}
 	g.read += int64(n)
-	if !g.reserve(g.read) {
-		return 0, g.overloaded()
+	if rerr := g.reserve(g.read); rerr != nil {
+		return 0, g.refuse(rerr)
 	}
 	return n, err
 }
@@ -523,8 +533,11 @@ func (g *bodyGuard) InMemory() ([]byte, bool, error) {
 	if n > g.limit {
 		return nil, false, g.fail(&http.MaxBytesError{Limit: g.limit})
 	}
-	if g.srv.underPressure() || !g.reserve(n) {
+	if g.srv.underPressure() {
 		return nil, false, g.overloaded()
+	}
+	if err := g.reserve(n); err != nil {
+		return nil, false, g.refuse(err)
 	}
 	g.read = n
 	return m.Take(), true, nil
@@ -533,19 +546,19 @@ func (g *bodyGuard) InMemory() ([]byte, bool, error) {
 func (g *bodyGuard) Close() error { return g.rc.Close() }
 
 // reserve takes room in the budget for need bytes in all, a granule at a
-// time.
-func (g *bodyGuard) reserve(need int64) bool {
+// time. Its error is that of take.
+func (g *bodyGuard) reserve(need int64) error {
 	b := g.srv.bodies
 	if b == nil || need <= g.held {
-		return true
+		return nil
 	}
 	want := min((need+bodyGranule-1)/bodyGranule*bodyGranule, max(need, b.max))
-	if !b.take(g.ctx, want-g.held, g.srv.settings.queueTimeout) {
-		return false
+	if err := b.take(g.ctx, want-g.held, g.srv.settings.queueTimeout); err != nil {
+		return err
 	}
 	memWatch.bodies.Add(want - g.held)
 	g.held = want
-	return true
+	return nil
 }
 
 // release gives back the room of the body once the request is answered.
@@ -565,28 +578,45 @@ func (g *bodyGuard) release() {
 // handler has read its body, and that room is given back only when the
 // response ends, so a request that waited for both could wait forever for
 // a file as large as the budget. The function it returns gives the room
-// back.
-func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), ok bool) {
+// back. With no room in time, the error is ErrOverloaded, a refusal for
+// memory; when ctx ends first, it is the error of ctx, which the request is
+// answered with (499 for a client that left, 503 timeout when its time is
+// up).
+func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), err error) {
 	b := s.bodies
 	if b == nil || n <= 0 {
-		return func() {}, true
+		return func() {}, nil
 	}
 	n = min(n, b.max)
 	if ri := info(ctx); ri != nil && ri.body != nil {
 		n -= ri.body.held
 	}
 	if n <= 0 {
-		return func() {}, true
+		return func() {}, nil
 	}
-	if !b.take(ctx, n, s.settings.queueTimeout) {
-		memWatch.refused.Add(1)
-		return nil, false
+	if err := b.take(ctx, n, s.settings.queueTimeout); err != nil {
+		if errors.Is(err, errNoRoom) {
+			memWatch.refused.Add(1)
+			return nil, ErrOverloaded
+		}
+		return nil, err
 	}
 	memWatch.bodies.Add(n)
 	return func() {
 		b.give(n)
 		memWatch.bodies.Add(-n)
-	}, true
+	}, nil
+}
+
+// refuse stops the body when reserve fails: for memory (errNoRoom), as
+// overloaded does; or because the request's context ended, with its error,
+// which is no refusal for memory and is answered as the context says (499
+// for a client that left).
+func (g *bodyGuard) refuse(err error) error {
+	if errors.Is(err, errNoRoom) {
+		return g.overloaded()
+	}
+	return g.fail(err)
 }
 
 // overloaded stops the body for memory: the request gets 503 overloaded and

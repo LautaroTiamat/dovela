@@ -3,9 +3,9 @@ module github.com/LautaroTiamat/dovela/examples/bookstore
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.1.1
-	github.com/LautaroTiamat/dovela/contrib/gormdovela v1.1.1
-	github.com/LautaroTiamat/dovela/contrib/wsdovela v1.1.1
+	github.com/LautaroTiamat/dovela v1.2.0
+	github.com/LautaroTiamat/dovela/contrib/gormdovela v1.2.0
+	github.com/LautaroTiamat/dovela/contrib/wsdovela v1.2.0
 	github.com/coder/websocket v1.8.17
 	github.com/glebarez/sqlite v1.11.0
 	gorm.io/gorm v1.31.2

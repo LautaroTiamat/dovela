@@ -43,6 +43,12 @@ var bearerErrors = []model.ErrorDef{
 // tooManyStreams is answered by endpoints that send events, as overloaded is.
 var tooManyStreams = model.ErrorDef{Code: "too_many_streams", Kind: "rate_limited", Status: 429, Message: "Too many event streams are open. Close some of them and retry.", Builtin: true}
 
+// unsupportedUpload is answered by the endpoints that take a file as their
+// body (dovela.Upload) to a Content-Type that //dovela:accepts does not list.
+// It is not unsupported_media_type, the error of JSON bodies, whose status is
+// 400.
+var unsupportedUpload = model.ErrorDef{Code: "unsupported_upload_type", Kind: "invalid", Status: 415, Message: "The request body must be a file of a type that this operation accepts.", Builtin: true}
+
 // upgradeRequired is answered by the endpoints that are WebSockets to plain
 // requests.
 var upgradeRequired = model.ErrorDef{Code: "upgrade_required", Kind: "invalid", Status: 426, Message: "This endpoint is a WebSocket: connect to it with a WebSocket client.", Builtin: true}
@@ -68,15 +74,43 @@ var overloaded = model.ErrorDef{Code: "overloaded", Kind: "unavailable", Status:
 // page.DecodeCursor, gormdovela.FindAfter or page.ErrInvalidCursor itself.
 var invalidCursor = model.ErrorDef{Code: "invalid_cursor", Kind: "invalid", Status: 400, Message: "The pagination cursor is not valid. Start again from the first page.", Builtin: true}
 
+// idempotencyErrors are answered to requests with an Idempotency-Key
+// (idempotency.go); dovela.json says so with http.idempotency. A failing
+// store answers dependencyUnavailable.
+var idempotencyErrors = []model.ErrorDef{
+	{Code: "invalid_idempotency_key", Kind: "invalid", Status: 400, Message: "The Idempotency-Key header must be 1 to 255 printable ASCII characters.", Builtin: true},
+	{Code: "idempotency_in_progress", Kind: "conflict", Status: 409, Message: "A request with this Idempotency-Key is still being processed. Retry later.", Builtin: true},
+	{Code: "idempotency_key_reused", Kind: "unprocessable", Status: 422, Message: "This Idempotency-Key was already used for a different request.", Builtin: true},
+}
+
+// acceptsIdempotencyKey reports whether the docs list the Idempotency-Key
+// header of ep: the runtime applies it to POST and PATCH routes that are not
+// //dovela:noidempotency, event streams or WebSockets.
+func (a *analysis) acceptsIdempotencyKey(ep *model.Endpoint) bool {
+	return a.cfg.HTTP.Idempotency && (ep.Method == http.MethodPost || ep.Method == http.MethodPatch) &&
+		!ep.NoIdempotency && !ep.Stream && ep.Message == nil
+}
+
 // builtinCodes are the codes of the errors that Dovela itself answers.
 var builtinCodes = func() []string {
-	all := slices.Concat(builtinErrors, bearerErrors, []model.ErrorDef{tooManyStreams, upgradeRequired, databaseUnavailable, transactionConflict, dependencyUnavailable, overloaded, invalidCursor})
+	all := slices.Concat(builtinErrors, bearerErrors, []model.ErrorDef{tooManyStreams, upgradeRequired, unsupportedUpload, databaseUnavailable, transactionConflict, dependencyUnavailable, overloaded, invalidCursor})
 	codes := make([]string, len(all))
 	for i, e := range all {
 		codes[i] = e.Code
 	}
 	return codes
 }()
+
+// dovelaCode reports whether code is the code of an error that Dovela itself
+// answers: one of builtinCodes, or with http.idempotency one of
+// idempotencyErrors. Those are left out of builtinCodes so that a project
+// without the field keeps the results of v1.1.1.
+func (a *analysis) dovelaCode(code string) bool {
+	if slices.Contains(builtinCodes, code) {
+		return true
+	}
+	return a.cfg.HTTP.Idempotency && slices.ContainsFunc(idempotencyErrors, func(e model.ErrorDef) bool { return e.Code == code })
+}
 
 // manifest assembles the manifest from the collected information.
 func (a *analysis) manifest() *model.Manifest {
@@ -111,8 +145,12 @@ func (a *analysis) manifest() *model.Manifest {
 		// Scopes on API key endpoints only: named keys are checked.
 		m.Errors = append(m.Errors, bearerErrors[1])
 	}
-	if a.cfg.Resilience.Breakers {
+	idempotent := slices.ContainsFunc(a.routes, func(r *Route) bool { return a.acceptsIdempotencyKey(r.Endpoint) })
+	if a.cfg.Resilience.Breakers || idempotent {
 		m.Errors = append(m.Errors, dependencyUnavailable)
+	}
+	if idempotent {
+		m.Errors = append(m.Errors, idempotencyErrors...)
 	}
 	streams := slices.ContainsFunc(a.routes, func(r *Route) bool { return r.Stream })
 	// Files wait for room in the memory budget of bodies (ServeFile).
@@ -122,6 +160,9 @@ func (a *analysis) manifest() *model.Manifest {
 	}
 	if streams {
 		m.Errors = append(m.Errors, tooManyStreams)
+	}
+	if slices.ContainsFunc(a.routes, func(r *Route) bool { return len(r.Endpoint.UploadTypes) > 0 }) {
+		m.Errors = append(m.Errors, unsupportedUpload)
 	}
 	if slices.ContainsFunc(a.routes, func(r *Route) bool { return r.Message != nil }) {
 		m.Errors = append(m.Errors, upgradeRequired)
@@ -149,8 +190,45 @@ func (a *analysis) manifest() *model.Manifest {
 				"%s declares the code %q, which is one of Dovela's own (%d)", prev.Var, e.Code, e.Status)
 		}
 	}
+	// The lists of codes name only errors of the catalog: knownCode accepts
+	// every code that Dovela answers, as too_many_streams in an application
+	// without event streams, whose catalog leaves it out.
+	missing := func(c string) bool {
+		_, mine := own[c]
+		_, dovela := builtin[c]
+		return !mine && !dovela
+	}
+	listed := func(codes []string) []string {
+		if !slices.ContainsFunc(codes, missing) {
+			return codes
+		}
+		var out []string
+		for _, c := range codes {
+			if !missing(c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	steps := func(list []model.Step) {
+		for i := range list {
+			list[i].Errors = listed(list[i].Errors)
+		}
+	}
+	for i := range m.UseCases {
+		m.UseCases[i].Errors = listed(m.UseCases[i].Errors)
+		steps(m.UseCases[i].Steps)
+	}
+	for i := range m.Ports {
+		for j := range m.Ports[i].Methods {
+			m.Ports[i].Methods[j].Errors = listed(m.Ports[i].Methods[j].Errors)
+		}
+	}
 	for _, r := range a.routes {
 		ep := r.Endpoint
+		ep.Errors = listed(ep.Errors)
+		steps(ep.Flow)
+		ep.IdempotencyKey = a.acceptsIdempotencyKey(ep)
 		ep.Responses = a.responses(r, own, builtin)
 		ep.Simulable = ep.Simulable && m.Simulation.Safe
 		m.Endpoints = append(m.Endpoints, *ep)
@@ -208,6 +286,11 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 		codes["invalid_json"], codes["body_required"], codes["unsupported_media_type"], codes["body_too_large"] = true, true, true, true
 		codes["body_timeout"] = true
 	}
+	if len(ep.UploadTypes) > 0 {
+		// ReadUpload: the bytes of a file, read as a JSON body is.
+		codes["invalid_input"], codes["body_required"], codes["body_too_large"], codes["body_timeout"] = true, true, true, true
+		codes[unsupportedUpload.Code] = true
+	}
 	if ep.Message != nil {
 		// The first three are of its messages.
 		codes["invalid_input"], codes["invalid_json"], codes["body_required"] = true, true, true
@@ -241,6 +324,13 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 	}
 	if ep.Stream {
 		codes[tooManyStreams.Code] = true
+	}
+	if ep.IdempotencyKey {
+		for _, e := range idempotencyErrors {
+			codes[e.Code] = true
+		}
+		// The store cannot be reached, or its requests in progress fill it.
+		codes[dependencyUnavailable.Code] = true
 	}
 	byStatus := map[int][]string{}
 	messages := map[string]string{}

@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,27 +18,30 @@ import (
 // no function, so the analysis follows the places that store functions: a
 // package-level variable or a struct field whose type holds functions (a
 // container) counts every function the layers store in it, for every read,
-// as interface dispatch counts every implementation. Generic code is
-// followed where it is instantiated: an instance edge goes from a use of a
-// generic function or type to the methods of its type arguments that the
-// constraints name.
+// as interface dispatch counts every implementation. A container whose type
+// holds errors counts in the same way every declared error that the layers
+// store in it. Generic code is followed where it is instantiated: an
+// instance edge goes from a use of a generic function or type to the methods
+// of its type arguments that the constraints name.
 
 // reachAcc collects what a body reaches: the error codes it names, the
-// functions it calls or passes on, the containers it reads and whether it
-// runs statements on a database.
+// functions it calls or passes on, the containers of functions and of
+// errors it reads and whether it runs statements on a database.
 type reachAcc struct {
-	codes      map[string]bool
-	callees    []*types.Func
-	containers []*types.Var
-	db         bool
+	codes         map[string]bool
+	callees       []*types.Func
+	containers    []*types.Var
+	errContainers []*types.Var
+	db            bool
 }
 
 func newAcc() *reachAcc { return &reachAcc{codes: map[string]bool{}} }
 
-// merge adds what b reaches to acc, except its containers.
+// merge adds what b reaches to acc, except its containers of functions.
 func (acc *reachAcc) merge(b *reachAcc) {
 	maps.Copy(acc.codes, b.codes)
 	acc.callees = append(acc.callees, b.callees...)
+	acc.errContainers = append(acc.errContainers, b.errContainers...)
 	acc.db = acc.db || b.db
 }
 
@@ -68,18 +72,27 @@ type entries struct {
 }
 
 // dynIndex indexes the stores, the call sites and the parameters of the
-// layers. It is built once, on first use.
+// layers. It is built once, on first use. A call through a method of an
+// interface or of a type parameter is a call site of each implementation of
+// the layers.
 type dynIndex struct {
-	stores  map[*types.Var][]store
-	sites   map[*types.Func][]callSite
-	lhs     map[*ast.Ident]bool // containers written, not read: assignment targets and literal keys
-	params  map[*types.Var]*funcDecl
-	litPars map[*types.Var]bool
-	recvs   map[*types.Var]bool // receivers of declared methods
-	memo    map[*types.Var]*entries
-	closed  map[*types.Var]*entries // readContainer
-	flows   map[*ast.BlockStmt]*textFlow
-	owners  map[*types.Var]string // the type that declares a field
+	stores map[*types.Var][]store
+	// errStores are the values written into the containers of errors,
+	// errDirect what each container gets from them, and errClosed the codes
+	// of each container read so far, through the containers it gets values
+	// from (containerCodes).
+	errStores map[*types.Var][]store
+	errDirect map[*types.Var]*reachAcc
+	errClosed map[*types.Var]map[string]bool
+	sites     map[*types.Func][]callSite
+	lhs       map[*ast.Ident]bool // containers written, not read: assignment targets and literal keys
+	params    map[*types.Var]*funcDecl
+	litPars   map[*types.Var]bool
+	recvs     map[*types.Var]bool // receivers of declared methods
+	memo      map[*types.Var]*entries
+	closed    map[*types.Var]*entries // readContainer
+	flows     map[*ast.BlockStmt]*textFlow
+	owners    map[*types.Var]string // the type that declares a field
 }
 
 // holdsFunc reports whether values of t are functions or hold them: a
@@ -89,6 +102,34 @@ func holdsFunc(t types.Type) bool {
 		switch u := types.Unalias(t).Underlying().(type) {
 		case *types.Signature:
 			return true
+		case *types.Map:
+			t = u.Elem()
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		case *types.Pointer:
+			t = u.Elem()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// holdsError reports whether values of t are errors or hold them: the error
+// interface, an interface that implements it, *fault.Error, or a map, slice,
+// array or pointer of such values. A map holds the errors of its values, not
+// of its keys.
+func holdsError(t types.Type) bool {
+	for range 8 {
+		if isFaultError(t) {
+			return true
+		}
+		switch u := types.Unalias(t).Underlying().(type) {
+		case *types.Interface:
+			_, isTP := types.Unalias(t).(*types.TypeParam)
+			return !isTP && types.Implements(t, errorIface)
 		case *types.Map:
 			t = u.Elem()
 		case *types.Slice:
@@ -115,7 +156,8 @@ func (a *analysis) dyn() *dynIndex {
 		return a.dynIdx
 	}
 	d := &dynIndex{
-		stores: map[*types.Var][]store{}, sites: map[*types.Func][]callSite{}, lhs: map[*ast.Ident]bool{},
+		stores: map[*types.Var][]store{}, errStores: map[*types.Var][]store{}, errDirect: map[*types.Var]*reachAcc{}, errClosed: map[*types.Var]map[string]bool{},
+		sites: map[*types.Func][]callSite{}, lhs: map[*ast.Ident]bool{},
 		params: map[*types.Var]*funcDecl{}, litPars: map[*types.Var]bool{}, recvs: map[*types.Var]bool{}, memo: map[*types.Var]*entries{},
 		closed: map[*types.Var]*entries{}, flows: map[*ast.BlockStmt]*textFlow{},
 	}
@@ -138,14 +180,18 @@ func (a *analysis) dyn() *dynIndex {
 						}
 						for i, name := range vs.Names {
 							v, _ := info.Defs[name].(*types.Var)
-							if v == nil || !holdsFunc(v.Type()) {
+							if v == nil {
 								continue
 							}
 							st := store{pkg: p, file: f, pos: name.Pos()}
 							if len(vs.Values) == len(vs.Names) {
 								st.x, st.pos = vs.Values[i], vs.Values[i].Pos()
 							}
-							d.stores[v] = append(d.stores[v], st)
+							if holdsFunc(v.Type()) {
+								d.stores[v] = append(d.stores[v], st)
+							} else if holdsError(v.Type()) {
+								d.errStores[v] = append(d.errStores[v], st)
+							}
 						}
 					}
 				case *ast.FuncDecl:
@@ -190,16 +236,17 @@ func (a *analysis) dyn() *dynIndex {
 							return true
 						}
 						for i, l := range x.Lhs {
-							v, id := containerOf(info, l)
-							if v == nil {
-								continue
-							}
-							d.lhs[id] = true
 							st := store{body: body, fd: fd, pkg: p, file: f, pos: x.Pos()}
 							if len(x.Lhs) == len(x.Rhs) {
 								st.x, st.pos = x.Rhs[i], x.Rhs[i].Pos()
 							}
-							d.stores[v] = append(d.stores[v], st)
+							if v, id := containerOf(info, l); v != nil {
+								d.lhs[id] = true
+								d.stores[v] = append(d.stores[v], st)
+							} else if v, id := containerHolding(info, l, holdsError); v != nil {
+								d.lhs[id] = true
+								d.errStores[v] = append(d.errStores[v], st)
+							}
 						}
 					case *ast.CompositeLit:
 						t := info.TypeOf(x)
@@ -222,15 +269,21 @@ func (a *analysis) dyn() *dynIndex {
 							} else if i < s.NumFields() {
 								field = s.Field(i)
 							}
-							if field == nil || !holdsFunc(field.Type()) {
+							if field == nil {
 								continue
 							}
-							field = field.Origin()
-							d.stores[field] = append(d.stores[field], store{x: val, body: body, fd: fd, pkg: p, file: f, pos: val.Pos()})
+							st := store{x: val, body: body, fd: fd, pkg: p, file: f, pos: val.Pos()}
+							if holdsFunc(field.Type()) {
+								d.stores[field.Origin()] = append(d.stores[field.Origin()], st)
+							} else if holdsError(field.Type()) {
+								d.errStores[field.Origin()] = append(d.errStores[field.Origin()], st)
+							}
 						}
 					case *ast.CallExpr:
-						if fn := namedFunc(info, x.Fun); fn != nil && a.funcs[fn.Origin()] != nil {
-							d.sites[fn.Origin()] = append(d.sites[fn.Origin()], callSite{x, fd, p, f})
+						if fn := namedFunc(info, x.Fun); fn != nil {
+							for _, t := range a.callTargets(fn) {
+								d.sites[t] = append(d.sites[t], callSite{x, fd, p, f})
+							}
 						}
 					}
 					return true
@@ -245,6 +298,12 @@ func (a *analysis) dyn() *dynIndex {
 // v[k], x.f, x.f[k], pkg.V) when it holds functions, and the identifier that
 // names it.
 func containerOf(info *types.Info, e ast.Expr) (*types.Var, *ast.Ident) {
+	return containerHolding(info, e, holdsFunc)
+}
+
+// containerHolding is containerOf for the containers whose type holds says
+// what they hold.
+func containerHolding(info *types.Info, e ast.Expr, holds func(types.Type) bool) (*types.Var, *ast.Ident) {
 	for {
 		switch x := ast.Unparen(e).(type) {
 		case *ast.IndexExpr:
@@ -255,13 +314,13 @@ func containerOf(info *types.Info, e ast.Expr) (*types.Var, *ast.Ident) {
 			continue
 		case *ast.Ident:
 			v, _ := info.Uses[x].(*types.Var)
-			if v == nil || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !holdsFunc(v.Type()) {
+			if v == nil || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !holds(v.Type()) {
 				return nil, nil
 			}
 			return v, x
 		case *ast.SelectorExpr:
 			v, _ := info.Uses[x.Sel].(*types.Var)
-			if v == nil || !isContainer(v) || !holdsFunc(v.Type()) {
+			if v == nil || !isContainer(v) || !holds(v.Type()) {
 				return nil, nil
 			}
 			return v.Origin(), x.Sel
@@ -351,6 +410,79 @@ func (a *analysis) readContainer(v *types.Var, acc *reachAcc) string {
 	d.closed[v] = c
 	acc.merge(c.acc)
 	return c.open
+}
+
+// containerCodes adds to acc the codes of the errors that the layers store
+// in the container v, a package-level variable or a field whose type holds
+// errors, following the containers of errors that the stored values read.
+// Only what the values name counts: a declared error, an error created with
+// a constant code or by an error helper, as in s.err = domain.ErrLocked or
+// var byCode = map[int]error{1: domain.ErrTooBig}. A value that comes from a
+// parameter or a call adds nothing.
+func (a *analysis) containerCodes(v *types.Var, acc *reachAcc) {
+	d := a.dyn()
+	v = v.Origin()
+	if codes, ok := d.errClosed[v]; ok {
+		maps.Copy(acc.codes, codes)
+		return
+	}
+	codes := map[string]bool{}
+	seen := map[*types.Var]bool{}
+	for queue := []*types.Var{v}; len(queue) > 0; queue = queue[1:] {
+		w := queue[0]
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		e, ok := d.errDirect[w]
+		if !ok {
+			e = newAcc()
+			d.errDirect[w] = e
+			for _, s := range d.errStores[w] {
+				for _, x := range storedValues(s.pkg.TypesInfo, s.x) {
+					a.scan(s.pkg.TypesInfo, s.file, x, e)
+				}
+			}
+			e.callees, e.containers = nil, nil
+		}
+		maps.Copy(codes, e.codes)
+		queue = append(queue, e.errContainers...)
+	}
+	d.errClosed[v] = codes
+	maps.Copy(acc.codes, codes)
+}
+
+// storedValues returns the values that x stores: x itself, or the elements
+// of a map, slice or array literal, without the keys of a map.
+func storedValues(info *types.Info, x ast.Expr) []ast.Expr {
+	if x == nil {
+		return nil
+	}
+	lit, ok := ast.Unparen(x).(*ast.CompositeLit)
+	if !ok {
+		return []ast.Expr{x}
+	}
+	if t := info.TypeOf(lit); t == nil {
+		return nil
+	} else if _, isStruct := t.Underlying().(*types.Struct); isStruct {
+		return []ast.Expr{x}
+	}
+	var out []ast.Expr
+	for _, el := range lit.Elts {
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			el = kv.Value
+		}
+		out = append(out, storedValues(info, el)...)
+	}
+	return out
+}
+
+// readErrors adds to acc the codes of the containers of errors that acc
+// reads.
+func (a *analysis) readErrors(acc *reachAcc) {
+	for _, v := range acc.errContainers {
+		a.containerCodes(v, acc)
+	}
 }
 
 // valueCtx is where a value is written: the syntax and types of its package,
@@ -563,6 +695,25 @@ func funcIdentOf(e ast.Expr) *ast.Ident {
 	return nil
 }
 
+// comparedExpr returns the container or the variable that a comparison
+// reads in e: e without parentheses, index expressions, as in tb[1], and the
+// address operator, as in errors.As(err, &h.fe).
+func comparedExpr(e ast.Expr) ast.Expr {
+	for {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.UnaryExpr:
+			if x.Op != token.AND {
+				return x
+			}
+			e = x.X
+		default:
+			return x
+		}
+	}
+}
+
 // fnObj returns the function that fd declares.
 func (fd *funcDecl) fnObj() *types.Func {
 	fn, _ := fd.pkg.TypesInfo.Defs[fd.decl.Name].(*types.Func)
@@ -712,6 +863,8 @@ func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc
 				}
 				if def, ok := a.errVars[o]; ok {
 					acc.codes[def.Code] = true
+				} else if isContainer(o) && holdsError(o.Type()) && !d.lhs[x] {
+					acc.errContainers = append(acc.errContainers, o.Origin())
 				}
 				if o.Pkg() != nil && o.Pkg().Path() == pagePkg && o.Name() == "ErrInvalidCursor" {
 					acc.codes[invalidCursor.Code], a.usesCursor = true, true
@@ -728,7 +881,7 @@ func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc
 			}
 			if fn := namedFunc(info, x.Fun); fn != nil {
 				args := paramArgs(info, x)
-				for _, h := range a.helpers[fn.Origin()] {
+				for _, h := range a.helpersOf(fn) {
 					if h.code < len(args) {
 						if code, ok := constString(info, args[h.code]); ok && (code != "" || !h.derived) {
 							acc.codes[code] = true
@@ -745,6 +898,36 @@ func (a *analysis) scanSkip(info *types.Info, file *ast.File, body ast.Node, acc
 		}
 		return true
 	})
+}
+
+// helpersOf returns the error helpers that a call of fn runs: those of fn,
+// or for a method of an interface or of a type parameter, those of each
+// implementation of the layers.
+func (a *analysis) helpersOf(fn *types.Func) []helperCode {
+	if hs, ok := a.helpers[fn.Origin()]; ok || a.funcs[fn.Origin()] != nil {
+		return hs
+	}
+	var out []helperCode
+	for _, t := range a.callTargets(fn) {
+		out = append(out, a.helpers[t]...)
+	}
+	return out
+}
+
+// callTargets returns the functions of the layers that a call of fn runs
+// with the arguments of the call, by their origin: fn, or for a method of an
+// interface or of a type parameter, each implementation. The instance edges
+// that targets adds, which take other arguments, are left out.
+func (a *analysis) callTargets(fn *types.Func) []*types.Func {
+	var out []*types.Func
+	params := fn.Type().(*types.Signature).Params().Len()
+	for _, t := range a.targets(fn) {
+		t = t.Origin()
+		if a.funcs[t] != nil && t.Name() == fn.Name() && t.Type().(*types.Signature).Params().Len() == params && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // runsStatements reports whether call runs or prepares statements on a
@@ -802,28 +985,51 @@ func (a *analysis) reachesDB(fn *types.Func) bool {
 	return walk(fn)
 }
 
-// comparisons returns the identifiers of error variables in body that are
-// only compared, so that they do not count as returned: arguments of
-// errors.Is, errors.As, fault.As, fault.CodeOf and fault.KindOf, operands of
-// == and !=, cases of a switch with a tag, and receivers of the methods of
-// *fault.Error that return something else than an error (Code, Is, Error).
-// A branch that returns the variable it compared, as is or wrapped with
-// fmt.Errorf or errors.Join, returns that error: it still counts there.
+// comparisons returns the identifiers of error variables and of containers
+// of errors in body that are only compared, so that they do not count as
+// returned: arguments of errors.Is, errors.As, fault.As, fault.CodeOf,
+// fault.KindOf, slices.Contains and slices.Index, operands of == and !=,
+// cases of a switch with a tag, receivers of the methods of *fault.Error
+// that return something else than an error (Code, Is, Error) and of the
+// Error method of an error. A container that a for range statement reads is
+// compared too when the loop only compares its values. A branch that
+// returns the variable it compared, as is or wrapped with fmt.Errorf or
+// errors.Join, returns that error: it still counts there.
 func (a *analysis) comparisons(info *types.Info, body ast.Node) map[*ast.Ident]bool {
 	out := map[*ast.Ident]bool{}
+	// The values of the loops over containers of errors, the container that
+	// each loop reads, and the uses of the values.
+	ranged := map[*types.Var]*ast.Ident{}
+	uses := map[*types.Var][]*ast.Ident{}
+	var noValue []*ast.Ident // loops over a container that read no value
 	mark := func(e ast.Expr) {
-		if id := funcIdentOf(e); id != nil {
-			if v, ok := info.Uses[id].(*types.Var); ok && (a.errVars[v] != nil || isInvalidCursor(v)) {
+		if id := funcIdentOf(comparedExpr(e)); id != nil {
+			if v, ok := info.Uses[id].(*types.Var); ok && (a.errVars[v] != nil || isInvalidCursor(v) || isContainer(v) && holdsError(v.Type()) || ranged[v] != nil) {
 				out[id] = true
 			}
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.RangeStmt:
+			if id := funcIdentOf(ast.Unparen(x.X)); id != nil {
+				if v, ok := info.Uses[id].(*types.Var); ok && isContainer(v) && holdsError(v.Type()) && a.errVars[v] == nil {
+					val, _ := x.Value.(*ast.Ident)
+					if val == nil || val.Name == "_" {
+						noValue = append(noValue, id)
+					} else if w, ok := info.ObjectOf(val).(*types.Var); ok {
+						ranged[w] = id
+					}
+				}
+			}
+		case *ast.Ident:
+			if v, ok := info.Uses[x].(*types.Var); ok && ranged[v] != nil {
+				uses[v] = append(uses[v], x)
+			}
 		case *ast.CallExpr:
 			if fn := namedFunc(info, x.Fun); fn != nil && fn.Pkg() != nil {
 				switch fn.Pkg().Path() + "." + fn.Name() {
-				case "errors.Is", "errors.As", faultPkg + ".As", faultPkg + ".CodeOf", faultPkg + ".KindOf":
+				case "errors.Is", "errors.As", faultPkg + ".As", faultPkg + ".CodeOf", faultPkg + ".KindOf", "slices.Contains", "slices.Index":
 					for _, arg := range x.Args {
 						mark(arg)
 					}
@@ -834,6 +1040,8 @@ func (a *analysis) comparisons(info *types.Info, body ast.Node) map[*ast.Ident]b
 					if res := s.Obj().Type().(*types.Signature).Results(); res.Len() != 1 || !isFaultError(res.At(0).Type()) {
 						mark(sel.X)
 					}
+				} else if ok && s.Kind() == types.MethodVal && s.Obj().Pkg() == nil && s.Obj().Name() == "Error" {
+					mark(sel.X) // err.Error(), the method of the error interface
 				}
 			}
 		case *ast.BinaryExpr:
@@ -852,6 +1060,9 @@ func (a *analysis) comparisons(info *types.Info, body ast.Node) map[*ast.Ident]b
 		}
 		return true
 	})
+	for _, id := range noValue {
+		out[id] = true
+	}
 	if len(out) == 0 {
 		return out
 	}
@@ -865,7 +1076,7 @@ func (a *analysis) comparisons(info *types.Info, body ast.Node) map[*ast.Ident]b
 		unmark := func(v, e ast.Expr) {
 			if id, ok := ast.Unparen(v).(*ast.Ident); ok {
 				if w, ok := info.Uses[id].(*types.Var); ok && returned[w] {
-					if eid := funcIdentOf(e); eid != nil {
+					if eid := funcIdentOf(comparedExpr(e)); eid != nil {
 						delete(out, eid)
 					}
 				}
@@ -904,6 +1115,17 @@ func (a *analysis) comparisons(info *types.Info, body ast.Node) map[*ast.Ident]b
 		}
 		return true
 	})
+	// A loop over a container whose values are only compared compares the
+	// container.
+	for v, id := range ranged {
+		only := true
+		for _, u := range uses[v] {
+			only = only && out[u]
+		}
+		if only {
+			out[id] = true
+		}
+	}
 	return out
 }
 
@@ -1116,12 +1338,21 @@ func (a *analysis) knownCode(code string) bool {
 	if _, ok := a.inlineByCode[code]; ok {
 		return true
 	}
-	for _, c := range builtinCodes {
-		if c == code {
-			return true
+	return a.dovelaCode(code)
+}
+
+// documented returns the codes of m that the error catalog knows, sorted:
+// those that DOV400 or DOV402 report, such as an invalid code or a code
+// whose kind is not a constant, have no entry and are left out.
+func (a *analysis) documented(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for c := range m {
+		if a.knownCode(c) {
+			out = append(out, c)
 		}
 	}
-	return false
+	sort.Strings(out)
+	return out
 }
 
 // returnsCodes returns the known codes of the //dovela:returns directives of
@@ -1185,8 +1416,13 @@ func (a *analysis) checkUnreachedErrors() {
 	// Scanning code that nothing reaches must not document invalid_cursor.
 	defer func(v bool) { a.usesCursor = v }(a.usesCursor)
 	// A place is code that names the error. stored is where it only keeps
-	// the error, without returning it ("" when it returns it).
-	type place struct{ name, stored string }
+	// the error, without returning it ("" when it returns it), and followed
+	// tells that the analyzer follows the error from there: a container of
+	// errors.
+	type place struct {
+		name, stored string
+		followed     bool
+	}
 	places := map[string][]place{}
 	// add records the codes that nodes name, and which of them the nodes
 	// only store: no code remains when the stores are skipped.
@@ -1198,13 +1434,15 @@ func (a *analysis) checkUnreachedErrors() {
 				a.scanSkip(info, file, n, rest, stores.idents)
 			}
 		}
+		a.readErrors(acc)
+		a.readErrors(rest)
 		for _, c := range extra {
 			acc.codes[c], rest.codes[c] = true, true
 		}
 		for c := range acc.codes {
 			p := place{name: name}
 			if at := stores.at[c]; at != "" && !rest.codes[c] {
-				p.stored = at
+				p.stored, p.followed = at, stores.followed[c]
 			}
 			places[c] = append(places[c], p)
 		}
@@ -1225,16 +1463,28 @@ func (a *analysis) checkUnreachedErrors() {
 		if reached[e.Code] || len(places[e.Code]) == 0 || a.unreachedOK[e.Code] {
 			continue
 		}
+		// A place that returns the error is named first: the code that reads
+		// a container of errors returns what is stored there.
 		list := places[e.Code]
-		sort.Slice(list, func(i, j int) bool { return list[i].name < list[j].name })
+		sort.Slice(list, func(i, j int) bool {
+			if (list[i].stored == "") != (list[j].stored == "") {
+				return list[i].stored == ""
+			}
+			return list[i].name < list[j].name
+		})
 		p := list[0]
 		if p.stored != "" {
 			where := p.stored
 			if !strings.HasPrefix(p.name, "the initializer of ") {
 				where += " by " + p.name
 			}
+			if p.followed {
+				a.d.warnf(a.errPos[e.Code], "DOV404", hintStored,
+					"error %q (%s) is only stored in %s, and no code of the layers returns it from there, so no endpoint documents it", e.Code, e.Var, where)
+				continue
+			}
 			a.d.warnf(a.errPos[e.Code], "DOV404", hintStored,
-				"error %q (%s) is only stored in %s, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it", e.Code, e.Var, where)
+				"error %q (%s) is only stored in %s, and the analyzer follows only errors kept in package-level variables and in fields whose type holds errors, so no endpoint documents it", e.Code, e.Var, where)
 			continue
 		}
 		a.d.warnf(a.errPos[e.Code], "DOV404", hintUnreached,
@@ -1248,22 +1498,24 @@ const hintStored = "return the error variable itself where the endpoint fails, o
 // storedErrors are the uses of declared errors that keep the error in a
 // variable, a map or a field instead of returning it.
 type storedErrors struct {
-	idents map[*ast.Ident]bool
-	at     map[string]string // by code: where the error is kept, as in s.err
+	idents   map[*ast.Ident]bool
+	at       map[string]string // by code: where the error is kept, as in s.err
+	followed map[string]bool   // by code: at is a container of errors
 }
 
-// addStore records that id, when it names a declared error, is kept in at.
-func (a *analysis) addStore(s *storedErrors, info *types.Info, id *ast.Ident, at string) {
+// addStore records that id, when it names a declared error, is kept in at,
+// a container of errors when followed is true.
+func (a *analysis) addStore(s *storedErrors, info *types.Info, id *ast.Ident, at string, followed bool) {
 	v, ok := info.Uses[id].(*types.Var)
 	if !ok || a.errVars[v] == nil {
 		return
 	}
 	if s.idents == nil {
-		s.idents, s.at = map[*ast.Ident]bool{}, map[string]string{}
+		s.idents, s.at, s.followed = map[*ast.Ident]bool{}, map[string]string{}, map[string]bool{}
 	}
 	s.idents[id] = true
 	if code := a.errVars[v].Code; s.at[code] == "" {
-		s.at[code] = at
+		s.at[code], s.followed[code] = at, followed
 	}
 }
 
@@ -1283,7 +1535,8 @@ func (a *analysis) assignedErrors(info *types.Info, body *ast.BlockStmt) storedE
 				switch ast.Unparen(l).(type) {
 				case *ast.SelectorExpr, *ast.IndexExpr:
 					if id := funcIdentOf(x.Rhs[i]); id != nil {
-						a.addStore(&s, info, id, types.ExprString(l))
+						v, _ := containerHolding(info, l, holdsError)
+						a.addStore(&s, info, id, types.ExprString(l), v != nil)
 					}
 				}
 			}
@@ -1316,18 +1569,20 @@ func (a *analysis) literalFieldErrors(s *storedErrors, info *types.Info, lit *as
 		owner = typeName(n)
 	}
 	for i, el := range lit.Elts {
-		field, value := "", el
+		var field *types.Var
+		value := el
 		if kv, ok := el.(*ast.KeyValueExpr); ok {
 			key, ok := kv.Key.(*ast.Ident)
 			if !ok {
 				continue
 			}
-			field, value = key.Name, kv.Value
+			field, _ = info.Uses[key].(*types.Var)
+			value = kv.Value
 		} else if i < st.NumFields() {
-			field = st.Field(i).Name()
+			field = st.Field(i)
 		}
-		if id := funcIdentOf(value); id != nil && field != "" {
-			a.addStore(s, info, id, owner+"."+field)
+		if id := funcIdentOf(value); id != nil && field != nil {
+			a.addStore(s, info, id, owner+"."+field.Name(), holdsError(field.Type()))
 		}
 	}
 }
@@ -1342,8 +1597,13 @@ func (a *analysis) initErrors(in initializer) storedErrors {
 			switch y := n.(type) {
 			case *ast.FuncLit:
 				return false
+			case *ast.CompositeLit:
+				// A field of a struct literal holds errors by its own type,
+				// as in var kp = keeper{err: domain.ErrA}: it comes first,
+				// so its place is the one recorded.
+				a.literalFieldErrors(&s, in.pkg.TypesInfo, y)
 			case *ast.Ident:
-				a.addStore(&s, in.pkg.TypesInfo, y, in.name)
+				a.addStore(&s, in.pkg.TypesInfo, y, in.name, in.holds)
 			}
 			return true
 		})
@@ -1360,11 +1620,13 @@ func (a *analysis) funcName(fn *types.Func) string {
 }
 
 // initializer is a package-level variable declaration that is not an error.
+// holds tells that its variables are containers of errors.
 type initializer struct {
 	name   string
 	values []ast.Expr
 	pkg    *packages.Package
 	file   *ast.File
+	holds  bool
 }
 
 // initializers returns the package-level variable declarations of the
@@ -1383,14 +1645,15 @@ func (a *analysis) initializers() []initializer {
 					if len(vs.Values) == 0 {
 						continue
 					}
-					isErr := false
+					isErr, holds := false, false
 					for _, name := range vs.Names {
-						if v, ok := p.TypesInfo.Defs[name].(*types.Var); ok && a.errVars[v] != nil {
-							isErr = true
+						if v, ok := p.TypesInfo.Defs[name].(*types.Var); ok {
+							isErr = isErr || a.errVars[v] != nil
+							holds = holds || holdsError(v.Type())
 						}
 					}
 					if !isErr {
-						out = append(out, initializer{name: vs.Names[0].Name, values: vs.Values, pkg: p, file: f})
+						out = append(out, initializer{name: vs.Names[0].Name, values: vs.Values, pkg: p, file: f, holds: holds})
 					}
 				}
 			}

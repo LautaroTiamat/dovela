@@ -336,6 +336,7 @@ github.com/LautaroTiamat/dovela: const Version untyped string
 github.com/LautaroTiamat/dovela: field App.Manifest []byte
 github.com/LautaroTiamat/dovela: field App.OpenAPI []byte
 github.com/LautaroTiamat/dovela: field App.Routes []Route
+github.com/LautaroTiamat/dovela: field AppInfo.APIKeyHeader string
 github.com/LautaroTiamat/dovela: field AppInfo.Description string
 github.com/LautaroTiamat/dovela: field AppInfo.Module string
 github.com/LautaroTiamat/dovela: field AppInfo.Name string
@@ -478,6 +479,7 @@ github.com/LautaroTiamat/dovela: field Operation.Status int
 github.com/LautaroTiamat/dovela: field Operation.Stream bool
 github.com/LautaroTiamat/dovela: field Operation.Summary string
 github.com/LautaroTiamat/dovela: field Operation.Tag string
+github.com/LautaroTiamat/dovela: field Operation.UploadTypes []string
 github.com/LautaroTiamat/dovela: field Parameter.Description string
 github.com/LautaroTiamat/dovela: field Parameter.In string
 github.com/LautaroTiamat/dovela: field Parameter.Name string
@@ -582,6 +584,9 @@ github.com/LautaroTiamat/dovela: field TaskRun.RetryAt time.Time
 github.com/LautaroTiamat/dovela: field TaskRun.Started time.Time
 github.com/LautaroTiamat/dovela: field TaskRun.Task string
 github.com/LautaroTiamat/dovela: field TaskRun.Trigger string
+github.com/LautaroTiamat/dovela: field Upload.ContentType string
+github.com/LautaroTiamat/dovela: field Upload.Data []byte
+github.com/LautaroTiamat/dovela: field Upload.Name string
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageBurst int
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageRate float64
 github.com/LautaroTiamat/dovela: func ClientIP(context.Context) string
@@ -594,6 +599,7 @@ github.com/LautaroTiamat/dovela: func NewMemoryDocsStore() DocsStore
 github.com/LautaroTiamat/dovela: func NewMemoryIdempotencyStore(int, int64) IdempotencyStore
 github.com/LautaroTiamat/dovela: func NewService(context.Context, Settings, *log/slog.Logger) *Service
 github.com/LautaroTiamat/dovela: func PrincipalFrom(context.Context) (Principal, bool)
+github.com/LautaroTiamat/dovela: func ReadUpload(*net/http.Request, *Upload, ...string) error
 github.com/LautaroTiamat/dovela: func RequestID(context.Context) string
 github.com/LautaroTiamat/dovela: func Run(any, func(svc *Service) (*Server, error))
 github.com/LautaroTiamat/dovela: func ServeEvents[T any](net/http.ResponseWriter, *net/http.Request, github.com/LautaroTiamat/dovela/live.Events[T]) error
@@ -719,6 +725,7 @@ github.com/LautaroTiamat/dovela: type TaskAdmin interface
 github.com/LautaroTiamat/dovela: type TaskRun struct
 github.com/LautaroTiamat/dovela: type TokenVerifier func(ctx context.Context, token string) (Principal, error)
 github.com/LautaroTiamat/dovela: type Transport interface
+github.com/LautaroTiamat/dovela: type Upload struct
 github.com/LautaroTiamat/dovela: type WebSocketConn interface
 github.com/LautaroTiamat/dovela: type WebSocketOptions struct
 github.com/LautaroTiamat/dovela: type WebSocketUpgrader interface
@@ -732,3 +739,4 @@ github.com/LautaroTiamat/dovela: var ErrTaskRunning error
 github.com/LautaroTiamat/dovela: var ErrTaskUnknown error
 github.com/LautaroTiamat/dovela: var ErrTooManyStreams *github.com/LautaroTiamat/dovela/fault.Error
 github.com/LautaroTiamat/dovela: var ErrUnknownOperation error
+github.com/LautaroTiamat/dovela: var ErrUploadOperation error

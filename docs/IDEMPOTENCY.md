@@ -43,7 +43,8 @@ Keep these points in mind:
 
 - **The response is stored as it is.** For `HTTP_IDEMPOTENCY_TTL`, the store keeps the whole body, including any token or personal data that it holds. A shared store (Redis) must be protected like the database. Use `//dovela:noidempotency` on endpoints whose response carries a credential.
 - **A constant key freezes the endpoint.** A client that always sends the same key, such as `Idempotency-Key: refresh`, receives the first stored response for the whole TTL. Anonymous callers behind the same address share it.
-- **Cookies.** On endpoints that read cookies with `cookie:"name"`, the values of those cookies are part of the key, so two callers with different cookies never share a stored response. A replay never carries `Set-Cookie`. An endpoint that sets a cookie therefore needs `//dovela:noidempotency`, or the client keeps an old cookie after a replay.
+- **Cookies.** On endpoints that read cookies with `cookie:"name"`, the values of those cookies are part of the key, so two callers with different cookies never share a stored response. On endpoints that read the whole `Cookie` header with `header:"Cookie"` (in any letter case, see DOV116), the whole header is part of the key: every `Cookie` field of the request, in order. Two callers whose `Cookie` headers differ in any way never share a stored response either. A retry whose `Cookie` header changed in any way, even in another cookie or in the order of cookies, runs again. Bind each cookie with `cookie:"name"` to key only on the cookies the endpoint reads. A replay never carries `Set-Cookie`. An endpoint that sets a cookie therefore needs `//dovela:noidempotency`, or the client keeps an old cookie after a replay.
+- **Credential headers.** On endpoints with `//dovela:security none`, a header parameter can carry the caller's credential, such as a refresh token. For anonymous callers, the values of these header parameters are part of the key, as cookies are. A header parameter counts as a credential when it is `Authorization`, `Proxy-Authorization` or the API key header (`security.api_key_header`), or when its name looks like a secret to the analyzer, such as `X-Refresh-Token`, `X-Auth-Token` or `X-Client-Secret`, or when it names a session, such as `X-Session` or `X-Session-Id`. Other header parameters, such as `X-Request-Id`, `User-Agent` or `X-CSRF-Token`, are not part of the key, so a retry that changes them still receives the stored response. The key of an authenticated caller never covers header parameters, because the caller is already identified.
 
 With CORS (`HTTP_CORS_ORIGINS`), browsers can send `Idempotency-Key` and read `Idempotent-Replayed`.
 
@@ -51,7 +52,7 @@ With CORS (`HTTP_CORS_ORIGINS`), browsers can send `Idempotency-Key` and read `I
 
 The check runs right before the handler. It runs after authentication, because the key depends on the caller. It also runs after the rate limits and the body size limit. When a request carries a key, its whole body is read first, up to `HTTP_MAX_BODY_BYTES`, to compute its fingerprint. Requests made with `Server.Invoke` (gRPC, consumers…) also go through this check. For these requests, pass the key in `Call.Header`. A gRPC client sends the key as the `idempotency-key` metadata and receives `idempotent-replayed` in the response. Simulations from the docs never use idempotency keys.
 
-The fingerprint of a request is the SHA-256 hash of its path, query and body. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. On endpoints that read cookies, the digest also covers the values of those cookies. The scope never does, because a client chooses its cookies freely. The store holds neither credentials nor the keys themselves.
+The fingerprint of a request is the SHA-256 hash of its path, query and body. For an [upload](CONVENTIONS.md#uploads), it also covers the media type and the name of the file. The same bytes sent with another type or another name are then a different request. Keys are stored as `<scope>:<digest>`, which is 64 characters long. The scope is the SHA-256 hash of the caller alone, cut to 16 hex digits. The digest is the SHA-256 hash of the caller, the method, the operation and the client's key, cut to 47 hex digits. On endpoints that read cookies, the digest also covers the values of those cookies. On endpoints that read the whole `Cookie` header, it also covers that header, and an absent header gives a different digest from an empty one. For anonymous callers, it also covers the credential header parameters of the endpoint, in the same way. The scope never covers cookies or headers, because a client chooses them freely. On endpoints that read no cookie and have no credential header parameter, the key is the same as in earlier releases, so replicas of both versions that share a store still find each other's keys. The store holds neither credentials nor the keys themselves.
 
 A key is claimed for the duration of the write timeout (`HTTP_WRITE_TIMEOUT`, 35 seconds by default), or for `HTTP_IDEMPOTENCY_TTL` if that is shorter. When the request completes, the stored response replaces the claim and is kept for `HTTP_IDEMPOTENCY_TTL`.
 
@@ -85,10 +86,28 @@ Mark a `POST` or `PATCH` handler with `//dovela:noidempotency` when a replay wou
 func (h *AuthHandler) Refresh(ctx context.Context, in RefreshInput) (dovela.Response[Tokens], error)
 ```
 
+## In the docs and OpenAPI
+
+`HTTP_IDEMPOTENCY` is read when the service starts, but the docs and the OpenAPI document are generated at build time. To describe the header in them, set this field in `dovela.json`:
+
+```json
+"http": { "idempotency": true }
+```
+
+With this field, each `POST` and `PATCH` endpoint that accepts the header documents the following:
+
+- An optional `Idempotency-Key` header parameter, with 1 to 255 printable ASCII characters.
+- The `Idempotent-Replayed` response header, on the responses that can be replayed. These are all of them except `429` and `5xx`.
+- The errors `400 invalid_idempotency_key`, `409 idempotency_in_progress` (with `Retry-After`), `422 idempotency_key_reused` and `503 dependency_unavailable`. The last one is the answer when the store fails or is full.
+
+Endpoints that answer with a file are included, because their responses are stored too. Endpoints with `//dovela:noidempotency`, event streams and WebSockets are not. The docs UI shows the endpoints as *Accepts Idempotency-Key*, and its console has a field for the key. Simulations ignore that field.
+
+The field changes only the documentation. It does not turn the feature on. Keep it in line with `HTTP_IDEMPOTENCY` in the deployment. Otherwise the docs describe a header that the service ignores, or they leave out a header that it accepts. The field is off by default, so existing projects get the same docs and the same OpenAPI document.
+
 ## Limits
 
 - An operation that takes longer than the claim (the write timeout, 35 seconds by default) could run again if a retry arrives after the claim has expired. Handlers are limited by the request timeout, which is shorter.
 - The guarantee covers what the handler does within one request. Some side effects start in the handler and continue after it ends, such as a message published after the response. You must make those side effects idempotent yourself, for example with the outbox of `messaging`.
 - A `POST` or `PATCH` endpoint that answers with a [file](CONVENTIONS.md#files) follows the same rules. A file over 1 MiB is sent but not stored, so a retry runs the operation again. A stored file is replayed with its `Content-Type`, its `Content-Disposition` and, for an active type, its sandboxed `Content-Security-Policy` and `X-Frame-Options`. The store then holds a copy of the file until the key expires. For files with personal data, consider `//dovela:noidempotency`.
-- The OpenAPI document is generated at build time and does not list the header. Clients learn about this contract from this page.
+- A `POST` or `PATCH` endpoint that takes an [upload](CONVENTIONS.md#uploads) follows the same rules. The file is read in full, within `HTTP_MAX_BODY_BYTES`, before the key is claimed. Only its fingerprint is stored, never its bytes. A request whose `Content-Type` is not accepted gets `415 unsupported_upload_type` before the claim. An empty file gets `400 body_required`, and a file that is too large or too slow gets `413 body_too_large` or `400 body_timeout`, also before the claim. In these cases the key stays free for a corrected retry. On an endpoint that takes JSON, an empty body is stored as any other `4xx`.
 - Behind a proxy, list it in `HTTP_TRUSTED_PROXIES`. Otherwise, every anonymous caller has the proxy's address and shares one scope of keys (see [Behind a reverse proxy](CONFIGURATION.md#behind-a-reverse-proxy)).

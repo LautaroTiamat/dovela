@@ -220,26 +220,31 @@ func TestMemorySettingsChecked(t *testing.T) {
 func TestBodyBudget(t *testing.T) {
 	b := newBodyBudget(100)
 	ctx := context.Background()
-	if !b.take(ctx, 60, 0) || b.take(ctx, 50, 0) || !b.take(ctx, 40, 0) {
+	if b.take(ctx, 60, 0) != nil || !errors.Is(b.take(ctx, 50, 0), errNoRoom) || b.take(ctx, 40, 0) != nil {
 		t.Fatal("the budget does not add up")
 	}
 	// A waiter gets the room given back.
-	got := make(chan bool)
+	got := make(chan error)
 	go func() { got <- b.take(ctx, 50, 5*time.Second) }()
 	time.Sleep(10 * time.Millisecond)
 	b.give(60)
-	if !<-got {
-		t.Error("the waiter did not get the room given back")
+	if err := <-got; err != nil {
+		t.Errorf("the waiter did not get the room given back: %v", err)
 	}
-	// Waits end in time, or with the request.
+	// Waits end in time, or with the request, and say which.
 	start := time.Now()
-	if b.take(ctx, 30, 20*time.Millisecond) || time.Since(start) < 20*time.Millisecond {
-		t.Error("the wait did not last until its end")
+	if err := b.take(ctx, 30, 20*time.Millisecond); !errors.Is(err, errNoRoom) || time.Since(start) < 20*time.Millisecond {
+		t.Errorf("the wait did not last until its end: %v", err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if b.take(cctx, 30, time.Second) {
-		t.Error("a canceled request got room")
+	if err := b.take(cctx, 30, time.Second); !errors.Is(err, context.Canceled) {
+		t.Errorf("a canceled request: %v", err)
+	}
+	dctx, dcancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer dcancel()
+	if err := b.take(dctx, 30, time.Second); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a request whose time is up: %v", err)
 	}
 	b.give(90)
 	if b.used != 0 || b.freed != nil {

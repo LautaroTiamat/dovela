@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/membody"
+	"github.com/LautaroTiamat/dovela/internal/secretname"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/rt"
 )
@@ -121,7 +123,13 @@ var (
 // went away, are not stored: the client may retry them. Simulations from the
 // docs never use the store. An endpoint with //dovela:noidempotency ignores
 // the header, so every request runs. On an endpoint that reads cookies
-// (cookie:"name"), the values of those cookies are part of the key.
+// (cookie:"name"), the values of those cookies are part of the key. On one
+// that reads the whole Cookie header (header:"Cookie", in any letter case),
+// the whole header is. For anonymous callers, so are the header parameters
+// that carry a credential: Authorization, Proxy-Authorization, the API key
+// header, and headers whose name looks like a secret (X-Refresh-Token,
+// X-Client-Secret). Other header parameters are not, so a retry that
+// changes them still gets the stored response.
 func WithIdempotency(store IdempotencyStore, ttl time.Duration) Option {
 	return func(s *settings) {
 		if ttl < 0 {
@@ -155,11 +163,15 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		return nil
 	}
 	keep := slices.Clone(replayedHeaders)
-	var cookies []string // the cookies the endpoint reads: part of the key
+	var cookies []string     // the cookies the endpoint reads: part of the key
+	wholeCookie := false     // the endpoint reads the whole Cookie header: part of the key
+	var credentials []string // its header parameters that carry a credential: part of the key of anonymous callers
+	var uploadTypes []string // the endpoint takes a file as its body (dovela.Upload)
 	if ep, ok := s.manifest.Endpoint(r.ID); ok {
 		if ep.NoIdempotency {
 			return nil // //dovela:noidempotency: the header is ignored
 		}
+		uploadTypes = ep.UploadTypes
 		if len(ep.FileTypes) > 0 {
 			// A replayed file keeps its name and its disposition, and the
 			// policy that ServeFile chose for its type: without them, a file
@@ -169,6 +181,12 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		for _, p := range ep.Params {
 			if p.In == "cookie" {
 				cookies = append(cookies, p.Name)
+			}
+			wholeCookie = wholeCookie || p.CookieHeader()
+			raw := strings.TrimSpace(p.Name)
+			if name := http.CanonicalHeaderKey(raw); p.In == "header" && !p.CookieHeader() &&
+				s.credentialHeader(raw) && !slices.Contains(credentials, name) {
+				credentials = append(credentials, name)
 			}
 		}
 		for _, rep := range ep.Responses {
@@ -191,16 +209,37 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		if len(vals) > 1 || !validIdempotencyKey(vals[0]) {
 			return errIdempotencyKeyInvalid
 		}
-		body, err := readBody(req)
+		var ct string
+		if len(uploadTypes) > 0 {
+			// A file of a type that the endpoint refuses is refused before
+			// its body is read, and never stored.
+			var err error
+			if ct, err = uploadType(req.Header, uploadTypes); err != nil {
+				return err
+			}
+		}
+		body, err := readRaw(req)
 		if err != nil {
-			return err
+			if len(uploadTypes) > 0 {
+				return uploadReadError(err)
+			}
+			return jsonReadError(req, err)
+		}
+		if len(uploadTypes) > 0 && len(body) == 0 {
+			// An empty upload is refused before the key is claimed, as
+			// ReadUpload would refuse it, so the retry with the file runs.
+			return rt.ErrBodyRequired
 		}
 		req = req.WithContext(req.Context())
 		req.Body = membody.New(body)
 
 		ctx := req.Context()
-		key := idempotencyKey(ctx, r, vals[0], cookieValues(req, cookies))
-		claim := IdempotencyEntry{Fingerprint: requestFingerprint(req, body), Owner: rand.Text()}
+		key := idempotencyKey(ctx, r, vals[0], cookieInputs(req, cookies, wholeCookie), credentialInputs(req, credentials))
+		fingerprint := requestFingerprint(req, body)
+		if len(uploadTypes) > 0 {
+			fingerprint = uploadFingerprint(req, body, ct)
+		}
+		claim := IdempotencyEntry{Fingerprint: fingerprint, Owner: rand.Text()}
 		existing, claimed, err := cfg.store.Begin(ctx, key, claim, lock)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -302,8 +341,9 @@ func validIdempotencyKey(k string) bool {
 	return true
 }
 
-// readBody reads the whole body of req, within the server's size limit.
-func readBody(req *http.Request) ([]byte, error) {
+// readRaw reads the whole body of req, within the server's size limit, and
+// returns the error of the read as it is.
+func readRaw(req *http.Request) ([]byte, error) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, nil
 	}
@@ -311,20 +351,23 @@ func readBody(req *http.Request) ([]byte, error) {
 	if err == nil && !ok {
 		body, err = membody.ReadAll(req.Body, req.ContentLength, nil)
 	}
-	if err != nil {
-		var mbe *http.MaxBytesError
-		switch {
-		case errors.As(err, &mbe):
-			return nil, err
-		case req.Context().Err() != nil:
-			return nil, req.Context().Err()
-		}
-		if fe, ok := fault.As(err); ok { // out of memory
-			return nil, fe
-		}
-		return nil, rt.ErrInvalidJSON
+	return body, err
+}
+
+// jsonReadError is the error that a client gets for a JSON body that could
+// not be read.
+func jsonReadError(req *http.Request, err error) error {
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.As(err, &mbe):
+		return err
+	case req.Context().Err() != nil:
+		return req.Context().Err()
 	}
-	return body, nil
+	if fe, ok := fault.As(err); ok { // out of memory
+		return fe
+	}
+	return rt.ErrInvalidJSON
 }
 
 // idempotencyKey is the store key of a client's key: a digest of the caller,
@@ -334,14 +377,22 @@ func readBody(req *http.Request) ([]byte, error) {
 // scope (16 hex digits) digests the caller alone, so the memory store can
 // share its room fairly among callers.
 //
-// cookies holds the values of the cookies the endpoint reads (cookie:"name"),
-// which may be the credential of a caller that Dovela cannot tell apart from
-// others behind the same address. They go into the digest, never into the
-// scope, which a client could then choose freely. Without cookies the key is
-// the one earlier releases derived, so replicas of both share their keys.
-func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies []string) string {
+// cookies holds the cookie inputs of the endpoint (cookieInputs): the values
+// of the cookies it reads (cookie:"name") and, when it reads the whole Cookie
+// header (header:"Cookie"), that header. They may be the credential of a
+// caller that Dovela cannot tell apart from others behind the same address.
+// They go into the digest, never into the scope, which a client could then
+// choose freely. Without cookies the key is the one earlier releases
+// derived, so replicas of both share their keys.
+//
+// credentials holds the credential header parameters of the endpoint
+// (credentialInputs). For the same reason, they go into the digest of an
+// anonymous caller, after the cookies. An authenticated caller is told apart
+// already, so its key ignores them and stays the one of earlier releases.
+func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies, credentials []string) string {
 	caller := "anonymous:" + clientkey.Of(ClientIP(ctx))
-	if p, ok := PrincipalFrom(ctx); ok {
+	p, authenticated := PrincipalFrom(ctx)
+	if authenticated {
 		caller = p.Scheme + ":" + p.Subject
 	}
 	h := sha256.New()
@@ -352,6 +403,13 @@ func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies []st
 	if len(cookies) > 0 {
 		h.Write([]byte("cookies\x00"))
 		for _, v := range cookies {
+			h.Write([]byte(v))
+			h.Write([]byte{0})
+		}
+	}
+	if len(credentials) > 0 && !authenticated {
+		h.Write([]byte("headers\x00"))
+		for _, v := range credentials {
 			h.Write([]byte(v))
 			h.Write([]byte{0})
 		}
@@ -381,6 +439,83 @@ func cookieValues(req *http.Request, names []string) []string {
 		out[i] = b.String()
 	}
 	return out
+}
+
+// cookieInputs returns the cookie inputs of an endpoint for its key: the
+// cookieValues of names and, when whole is true (the endpoint reads the whole
+// Cookie header), cookieHeader last. With neither it returns nil, so the key
+// stays the one of earlier releases; with names alone, it returns what they
+// derived from cookieValues.
+func cookieInputs(req *http.Request, names []string, whole bool) []string {
+	out := cookieValues(req, names)
+	if whole {
+		out = append(out, cookieHeader(req))
+	}
+	return out
+}
+
+// cookieHeader returns the whole Cookie header of req: every value of every
+// Cookie field, in order (an HTTP/1.1 client may send several fields; the
+// HTTP/2 server of net/http joins them into one), as "Cookie:<count>" and then
+// ":<length>:<value>" for each value. The lengths keep the boundaries
+// unambiguous, whatever the values hold, and tell an absent header
+// ("Cookie:0") from an empty one ("Cookie:1:0:"). No "name=..." of
+// cookieValues starts with "Cookie:", as ":" is not in a cookie name.
+func cookieHeader(req *http.Request) string {
+	return headerInput(req, "Cookie")
+}
+
+// credentialHeader reports whether the header parameter name, as the
+// manifest spells it, carries the credential of a caller: Authorization,
+// Proxy-Authorization, the API key header, a header whose name looks like a
+// secret, as the analyzer judges names (X-Refresh-Token, X-AuthToken,
+// X-Client-Secret; not X-CSRF-Token), or a session header (X-Session,
+// X-Session-Id, X-SessionId). The words of the name are read before it is
+// made canonical, which would join X-AuthToken into X-Authtoken.
+func (s *Server) credentialHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Authorization", "Proxy-Authorization", http.CanonicalHeaderKey(s.apiKeyHeader):
+		return true
+	}
+	if secretname.Is(name) {
+		return true
+	}
+	w := secretname.Words(name)
+	n := len(w)
+	return n > 0 && w[n-1] == "session" || n > 1 && w[n-2] == "session" && w[n-1] == "id"
+}
+
+// credentialInputs returns, for each name, the headerInput of that header
+// in req, or nil without names, so keys of endpoints without credential
+// header parameters stay the ones of earlier releases.
+func credentialInputs(req *http.Request, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = headerInput(req, n)
+	}
+	return out
+}
+
+// headerInput returns every value of the header name (canonical) in req, in
+// order, as "<name>:<count>" and then ":<length>:<value>" for each value.
+// The lengths keep the boundaries unambiguous, whatever the values hold, and
+// tell an absent header ("<name>:0") from an empty one ("<name>:1:0:").
+func headerInput(req *http.Request, name string) string {
+	vals := req.Header.Values(name)
+	var b strings.Builder
+	b.WriteString(name)
+	b.WriteByte(':')
+	b.WriteString(strconv.Itoa(len(vals)))
+	for _, v := range vals {
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(v)))
+		b.WriteByte(':')
+		b.WriteString(v)
+	}
+	return b.String()
 }
 
 // requestFingerprint digests what makes two requests the same: the path,
@@ -419,17 +554,21 @@ type idempotencyRecorder struct {
 }
 
 func (rw *idempotencyRecorder) WriteHeader(code int) {
-	if !rw.wrote && code >= 200 {
-		rw.status, rw.wrote = code, true
-		h := rw.Header()
-		rw.header = http.Header{}
-		for _, k := range rw.keep {
-			if vs := h[k]; len(vs) > 0 {
-				rw.header[k] = slices.Clone(vs)
-			}
+	if rw.wrote || code < 200 {
+		rw.ResponseWriter.WriteHeader(code)
+		return
+	}
+	h := rw.Header()
+	header := http.Header{}
+	for _, k := range rw.keep {
+		if vs := h[k]; len(vs) > 0 {
+			header[k] = slices.Clone(vs)
 		}
 	}
+	// The status is recorded once the response has it: when WriteHeader
+	// panics, as net/http does on a status over 999, nothing is stored.
 	rw.ResponseWriter.WriteHeader(code)
+	rw.status, rw.wrote, rw.header = code, true, header
 }
 
 func (rw *idempotencyRecorder) Write(b []byte) (int, error) {

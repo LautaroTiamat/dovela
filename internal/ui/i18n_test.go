@@ -327,6 +327,27 @@ func TestPhrases(t *testing.T) {
 	}
 }
 
+// Every built-in error message is translated when it is the description of a
+// response, including the ones added after the docs UI (415 uploads, 421 and
+// compressed bodies).
+func TestPhrasesBuiltinErrors(t *testing.T) {
+	for _, en := range lang.BuiltinEnglish() {
+		want, _ := lang.BuiltinMessage(lang.Spanish, en)
+		if got := phrase(lang.Spanish, en); got != want || got == en {
+			t.Errorf("phrase(es, %q) = %q, want %q", en, got, want)
+		}
+	}
+	for code, en := range map[string]string{
+		"unsupported_upload_type":      "The request body must be a file of a type that this operation accepts.",
+		"misdirected_request":          "This server does not answer requests for this host.",
+		"unsupported_content_encoding": "Compressed request bodies are not accepted: send the body without Content-Encoding.",
+	} {
+		if got := phrase(lang.Spanish, en); got != lang.Builtin(lang.Spanish, code, en) || got == en {
+			t.Errorf("%s: phrase(es) = %q", code, got)
+		}
+	}
+}
+
 // TestRedactedMatchesTrace keeps the script's marker for hidden result values
 // equal to the one the trace writes.
 func TestRedactedMatchesTrace(t *testing.T) {

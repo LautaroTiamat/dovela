@@ -62,3 +62,42 @@ func TestDocsCookies(t *testing.T) {
 		t.Error("the Spanish page lacks the hint")
 	}
 }
+
+// An endpoint that reads the whole Cookie header (header:"Cookie", in any
+// letter case) is shown in the console like one that reads a cookie: no
+// field for the header, whose value Send would drop and "Copy as cURL"
+// would copy, the hint instead, and $COOKIE in the cURL command.
+func TestDocsCookieHeader(t *testing.T) {
+	c := docsFor(t, cookieHeaderManifest, cookieHeaderRoutes(&sessions{}), "en")
+	for _, id := range []string{"raw.upper", "raw.lower", "raw.mixed", "raw.both"} {
+		body := c.do("GET", "/_dovela/endpoints/"+id, nil, nil).Body.String()
+		for _, want := range []string{"The console does not send cookies.", `"cookieHeader":true`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %q", id, want)
+			}
+		}
+		for _, bad := range []string{`data-name="Cookie"`, `data-name="cookie"`, `data-name=" cOOKIE "`, `data-in="cookie"`} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s has %q", id, bad)
+			}
+		}
+	}
+	// curl ignores -b next to a Cookie header, so on raw.both the command
+	// reads sid from $COOKIE too and has no -b; raw.sid keeps its -b.
+	if body := c.do("GET", "/_dovela/endpoints/raw.both", nil, nil).Body.String(); !strings.Contains(body, `"cookies":null`) || strings.Contains(body, "COOKIE_SID") {
+		t.Error("raw.both: the cURL command has -b next to the Cookie header")
+	}
+	if body := c.do("GET", "/_dovela/endpoints/raw.sid", nil, nil).Body.String(); !strings.Contains(body, "$COOKIE_SID") || !strings.Contains(body, `"cookieHeader":false`) {
+		t.Error("raw.sid: the cURL command lost -b for sid")
+	}
+	// Other headers keep their field, and a header named Cookies is one.
+	body := c.do("GET", "/_dovela/endpoints/raw.plain", nil, nil).Body.String()
+	for _, want := range []string{`data-name="X-Requested-With"`, `data-name="Cookies"`, `"cookieHeader":false`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("raw.plain lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "The console does not send cookies.") {
+		t.Error("raw.plain shows the cookie hint")
+	}
+}

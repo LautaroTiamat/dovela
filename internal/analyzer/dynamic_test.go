@@ -615,7 +615,7 @@ func unused(code string) error { return fault.NotFound(code, "Unused.") }
 		msgs = append(msgs, d.Message)
 	}
 	if len(got) != 2 || !strings.Contains(msgs[0], "invalid uses this argument as the code of an error, and it is not a constant") ||
-		!strings.Contains(msgs[1], "the code of this error is a parameter of unused, which no function of the layers calls") {
+		!strings.Contains(msgs[1], "the code of this error is a parameter of unused, and the analyzer follows no call of it") {
 		t.Errorf("DOV402: %q", msgs)
 	}
 }
@@ -654,7 +654,7 @@ var ErrFrozenLong = ErrFrozen.WithDetail("Try again tomorrow.")
 }
 
 // TestNonConstantKind: a kind that is not a constant is a DOV402 warning;
-// the code is still listed, but not in the catalog.
+// the code is neither in the catalog nor listed by the endpoint.
 func TestNonConstantKind(t *testing.T) {
 	t.Parallel()
 	f := testmod.Base()
@@ -665,8 +665,8 @@ func TestNonConstantKind(t *testing.T) {
 	if len(got) != 1 || got[0].Message != `the kind of error "x_bad" is not a constant, so no endpoint documents it` || !strings.Contains(got[0].Hint, "fault.KindNotFound") {
 		t.Fatalf("DOV402: %v", got)
 	}
-	if !slices.Contains(noteErrors(t, res), "x_bad") {
-		t.Error("x_bad is not listed")
+	if slices.Contains(noteErrors(t, res), "x_bad") {
+		t.Error("x_bad is listed")
 	}
 	if slices.ContainsFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "x_bad" }) {
 		t.Error("x_bad is in the catalog")
@@ -934,13 +934,14 @@ func lockedOf(code string) error { return conflictOf(code, "Locked.") }
 		}
 	}
 
-	// A direct helper still documents the empty code and reports it.
+	// A direct helper still reports the empty code, which the endpoint does
+	// not list, since it has no entry in the catalog.
 	f = testmod.Base()
 	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
 	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, conflictOf(\"\", \"Empty.\")\n\t}\n\treturn s.store.Find(ctx, id)")
 	f[app] += "\nfunc conflictOf(code, msg string) error { return fault.Conflict(code, msg) }\n"
 	res = run(t, f)
-	if got := noteErrors(t, res); !slices.Contains(got, "") {
+	if got := noteErrors(t, res); slices.Contains(got, "") {
 		t.Errorf("notes.get errors: %v", got)
 	}
 	if got := diagsOf(res, "DOV400"); len(got) != 1 || got[0].Message != `invalid error code ""` {
@@ -948,8 +949,8 @@ func lockedOf(code string) error { return conflictOf(code, "Locked.") }
 	}
 
 	// A function that creates the error itself and also passes its code on
-	// documents the empty code and reports it, as in v1.1.0, and its call of
-	// the helper no longer reports DOV402.
+	// reports the empty code, as in v1.1.0, and its call of the helper no
+	// longer reports DOV402.
 	f = testmod.Base()
 	f.Replace(t, app, "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela/fault\"\n")
 	f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, both(\"\", 1)\n\t}\n\treturn s.store.Find(ctx, id)")
@@ -965,7 +966,7 @@ func both(code string, n int) error {
 `
 	res = run(t, f)
 	clean(t, res, "DOV402")
-	if got := noteErrors(t, res); !slices.Contains(got, "") {
+	if got := noteErrors(t, res); slices.Contains(got, "") {
 		t.Errorf("notes.get errors: %v", got)
 	}
 	if got := diagsOf(res, "DOV400"); len(got) != 1 || got[0].Message != `invalid error code ""` {
@@ -978,7 +979,7 @@ func both(code string, n int) error {
 // helper declares no error, as a variable set by a helper that creates the
 // error itself with two messages does in v1.1.0. Both are documented in the
 // same way: an inline error of the initializer, with the first message and
-// one DOV400 warning.
+// one DOV400 warning, that the endpoints that return the variable list.
 func TestErrorHelperVariantsDeclareNothing(t *testing.T) {
 	t.Parallel()
 	chain := `
@@ -1007,7 +1008,7 @@ func topD(code string, one bool) *fault.Error {
 			f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif id == 3 {\n\t\treturn nil, domain.ErrTop\n\t}\n\treturn s.store.Find(ctx, id)")
 			res := run(t, f)
 			clean(t, res, "DOV401", "DOV402", "DOV403", "DOV404")
-			if got := noteErrors(t, res); slices.Contains(got, "note_top") {
+			if got := noteErrors(t, res); !slices.Contains(got, "note_top") {
 				t.Errorf("notes.get errors: %v", got)
 			}
 			catalogHas(t, res, "note_top", "conflict", "D1.")
@@ -1178,17 +1179,17 @@ func twoCodes(a, b string) error {
 	}
 	want := []string{
 		"lockedOf uses this argument as the code of an error, and it is not a constant, so no endpoint documents it",
-		"the code of this error is a parameter of frozenOf, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of lostOf, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of missingOf, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of ping, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of top, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of twiceOf, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of ea, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of eb, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of fa, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of twoCodes, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of twoCodes, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of frozenOf, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of lostOf, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of missingOf, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of ping, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of top, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of twiceOf, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of ea, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of eb, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of fa, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of twoCodes, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of twoCodes, and the analyzer follows no call of it, so no endpoint documents it",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -1578,7 +1579,7 @@ var ErrEither = eitherOf("note_either", true)
 	if i := slices.IndexFunc(res.Manifest.Errors, func(e model.ErrorDef) bool { return e.Code == "note_either" }); i >= 0 && res.Manifest.Errors[i].Var != "" {
 		t.Errorf("note_either: %+v", res.Manifest.Errors[i])
 	}
-	want := "the code of this error is a parameter of uncalledOf, which no function of the layers calls, so no endpoint documents it"
+	want := "the code of this error is a parameter of uncalledOf, and the analyzer follows no call of it, so no endpoint documents it"
 	if got := diagsOf(res, "DOV402"); len(got) != 1 || got[0].Message != want {
 		t.Errorf("DOV402: %v", got)
 	}
@@ -1812,9 +1813,14 @@ func TestUnreachedErrors(t *testing.T) {
 		{"use case without handler", "", "", "\n// Archive archives a note; a consumer calls it.\nfunc (s *Service) Archive(ctx context.Context, id int64) error { return domain.ErrArchived }\n", ""},
 		{"table nothing reads", "", "\nvar archivers = []func() error{func() error { return domain.ErrArchived }}\n", "", `is returned only by the initializer of archivers`},
 		{"only compared", "", "\nfunc (s *Store) archived(err error) bool { return errors.Is(err, domain.ErrArchived) }\n", "", ""},
-		{"table of errors", "", "\nvar byCode = map[int]error{1: domain.ErrArchived}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in byCode, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it`},
+		{"table of errors", "", "\nvar byCode = map[int]error{1: domain.ErrArchived}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in byCode, and no code of the layers returns it from there, so no endpoint documents it`},
+		{"table read by a job", "", "\nvar byCode = map[int]error{1: domain.ErrArchived}\n\n// Purge fails with the error of a code; a scheduled task runs it.\nfunc (s *Store) Purge(n int) error { return byCode[n] }\n", "", `error "note_archived" (domain.ErrArchived) is returned only by (*memory.Store).Purge, which no endpoint or use case reaches, so no endpoint documents it`},
+		{"table only compared in a loop", "", "\nvar retry = []error{domain.ErrArchived}\n\nfunc (s *Store) retried(err error) bool {\n\tfor _, e := range retry {\n\t\tif errors.Is(err, e) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in retry, and no code of the layers returns it from there, so no endpoint documents it`},
+		{"key of a map", "", "\nvar names = map[error]string{domain.ErrArchived: \"archived\"}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in names, and the analyzer follows only errors kept in package-level variables and in fields whose type holds errors, so no endpoint documents it`},
 		{"field set by a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p\n}\n", "", `is only stored in p.err by memory.newPurger`},
-		{"field of a literal in a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger { return &purger{err: domain.ErrArchived} }\n", "", `error "note_archived" (domain.ErrArchived) is only stored in memory.purger.err by memory.newPurger, and the analyzer does not follow`},
+		{"field of a literal in a constructor", "", "\ntype purger struct{ err error }\n\nfunc newPurger() *purger { return &purger{err: domain.ErrArchived} }\n", "", `error "note_archived" (domain.ErrArchived) is only stored in memory.purger.err by memory.newPurger, and no code of the layers returns it from there`},
+		{"field of a literal in an initializer", "", "\ntype keeper struct{ err error }\n\nvar kp = keeper{err: domain.ErrArchived}\n", "", `error "note_archived" (domain.ErrArchived) is only stored in memory.keeper.err, and no code of the layers returns it from there, so no endpoint documents it`},
+		{"field of type any", "", "\ntype purger struct{ v any }\n\nfunc newPurger() *purger { return &purger{v: domain.ErrArchived} }\n", "", `error "note_archived" (domain.ErrArchived) is only stored in memory.purger.v by memory.newPurger, and the analyzer follows only errors kept in package-level variables and in fields whose type holds errors`},
 		{"field of a positional literal", "", "\ntype purger struct {\n\tn   int\n\terr error\n}\n\nfunc newPurger() purger { return purger{1, domain.ErrArchived} }\n", "", `is only stored in memory.purger.err by memory.newPurger`},
 		{"literal of an error type", "", "\ntype purgeError struct{ cause error }\n\nfunc (e *purgeError) Error() string { return e.cause.Error() }\n\nfunc purge() error { return &purgeError{cause: domain.ErrArchived} }\n", "", `is returned only by memory.purge, which no endpoint`},
 		{"stored and returned", "", "\ntype purger struct{ err error }\n\nfunc newPurger() (*purger, error) {\n\tp := &purger{}\n\tp.err = domain.ErrArchived\n\treturn p, domain.ErrArchived\n}\n", "", `is returned only by memory.newPurger, which no endpoint`},
@@ -1848,23 +1854,20 @@ func TestUnreachedErrors(t *testing.T) {
 }
 
 // TestStoredErrorTable: an error kept in a table of errors that an endpoint
-// reads is not followed; DOV404 says that it is stored, not that nothing
-// reaches it.
+// reads is documented by the endpoint, as the functions of a table are.
 func TestStoredErrorTable(t *testing.T) {
 	t.Parallel()
 	f := withChecks(t, "\tif err := byCode[int(id)]; err != nil {\n\t\treturn nil, err\n\t}", "\nvar byCode = map[int]error{1: domain.ErrTooBig}\n")
 	res := run(t, f)
-	clean(t, res, "DOV403")
-	got := diagsOf(res, "DOV404")
-	if len(got) != 1 || !strings.Contains(got[0].Message, `error "too_big" (domain.ErrTooBig) is only stored in byCode`) || !strings.Contains(got[0].Hint, "return the error variable itself") {
-		t.Fatalf("DOV404: %v", got)
+	clean(t, res, "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "too_big") || slices.Contains(got, "too_small") {
+		t.Errorf("notes.get errors: %v", got)
 	}
 }
 
 // TestStoredErrorField: an error that the wired constructor puts in a field
-// of a struct literal, and that a method returns from the field, is not
-// followed; DOV404 says where it is stored, not that the constructor returns
-// it.
+// of a struct literal, and that a method returns from the field, is
+// documented by the endpoints that reach the method.
 func TestStoredErrorField(t *testing.T) {
 	t.Parallel()
 	f := testmod.Base()
@@ -1872,11 +1875,9 @@ func TestStoredErrorField(t *testing.T) {
 	f.Replace(t, memory, "return &Store{notes: map[int64]domain.Note{1: {ID: 1, Text: \"hello\"}}}", "return &Store{notes: map[int64]domain.Note{1: {ID: 1, Text: \"hello\"}}, notFound: domain.ErrNoteNotFound}")
 	f.Replace(t, memory, "return nil, domain.ErrNoteNotFound", "return nil, s.notFound")
 	res := run(t, f)
-	clean(t, res, "DOV403")
-	got := diagsOf(res, "DOV404")
-	want := `error "note_not_found" (domain.ErrNoteNotFound) is only stored in memory.Store.notFound by memory.NewStore, and the analyzer does not follow errors kept in variables, maps or fields, so no endpoint documents it`
-	if len(got) != 1 || got[0].Message != want || !strings.Contains(got[0].Hint, "return the error variable itself") {
-		t.Fatalf("DOV404: %v, want %q", got, want)
+	clean(t, res, "DOV403", "DOV404")
+	if got := noteErrors(t, res); !slices.Contains(got, "note_not_found") {
+		t.Errorf("notes.get errors: %v", got)
 	}
 }
 

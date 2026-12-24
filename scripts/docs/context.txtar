@@ -255,6 +255,16 @@ type BookLine struct {
 }
 
 type ExportBooksInput struct{ Author string }
+-- docs/CONVENTIONS.md: h.catalog.ImportBooks(ctx, rows) --
+type BookHandler struct{ catalog BookImports }
+
+type BookImports interface {
+	ImportBooks(ctx context.Context, rows [][]string) (int, error)
+}
+
+type ImportResult struct{ Imported int }
+
+var ErrInvalidBookList = fault.Invalid("invalid_book_list", "The file is not a valid list of books.")
 -- docs/CONVENTIONS.md: h.invoices.Invoice(ctx, in.ID) --
 type InvoiceHandler struct {
 	invoices Invoices

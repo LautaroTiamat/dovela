@@ -529,7 +529,8 @@ func corsPreflight(r *http.Request) bool {
 // corsAllowHeaders lists the request headers browsers may send from another
 // origin: Content-Type, X-Request-ID, the API key header, Authorization when
 // some endpoint accepts bearer tokens, and the header parameters of the
-// endpoints (If-Match, X-Caller…), each once. Headers that a page can never
+// endpoints (If-Match, X-Caller…), and Content-Disposition when an endpoint
+// takes uploads (the name of the file), each once. Headers that a page can never
 // set (forbiddenRequestHeader) are left out.
 func corsAllowHeaders(m *model.Manifest) string {
 	key := "X-API-Key"
@@ -547,6 +548,11 @@ func corsAllowHeaders(m *model.Manifest) string {
 	var params []string
 	if m != nil {
 		for _, ep := range m.Endpoints {
+			if len(ep.UploadTypes) > 0 && !seen["Content-Disposition"] {
+				// A front end on another origin names the file it uploads.
+				seen["Content-Disposition"] = true
+				params = append(params, "Content-Disposition")
+			}
 			for _, p := range ep.Params {
 				if c := http.CanonicalHeaderKey(p.Name); p.In == "header" && !seen[c] {
 					seen[c] = true
@@ -601,6 +607,12 @@ func corsExposeHeaders(m *model.Manifest) string {
 				// A front end on another origin reads the name of a file.
 				seen["Content-Disposition"] = true
 				declared = append(declared, "Content-Disposition")
+			}
+			if len(ep.UploadTypes) > 0 && !seen["Accept"] {
+				// A 415 unsupported_upload_type lists the accepted types in
+				// Accept, which a front end on another origin reads.
+				seen["Accept"] = true
+				declared = append(declared, "Accept")
 			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
@@ -847,6 +859,11 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	p, retryAfter := s.describe(r, err)
+	var ue *uploadTypeError
+	if errors.As(err, &ue) {
+		// The types that the upload may have (RFC 9110, 15.5.16).
+		w.Header().Set("Accept", strings.Join(ue.types, ", "))
+	}
 	if retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.FormatInt(int64((retryAfter+time.Second-1)/time.Second), 10))
 	}
@@ -867,6 +884,9 @@ func (s *Server) describe(r *http.Request, err error) (p problem, retryAfter tim
 	switch {
 	case errors.As(err, &se):
 		p.Status, p.Code, p.Detail = se.status, se.code, lang.Builtin(tag, se.code, se.message)
+		if ue := (*uploadTypeError)(nil); errors.As(err, &ue) {
+			p.Detail += " (" + strings.Join(ue.types, ", ") + ")"
+		}
 	case errors.As(err, &mbe):
 		p.Status, p.Code, p.Detail = http.StatusRequestEntityTooLarge, rt.ErrBodyTooLarge.Code(), lang.Builtin(tag, rt.ErrBodyTooLarge.Code(), rt.ErrBodyTooLarge.Message())
 	case errors.Is(err, context.DeadlineExceeded) && (late || !isFault),
@@ -984,10 +1004,12 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	// Recorded once the call returns: net/http panics on a status it cannot
+	// send (over 999), and the recovery must still answer 500.
+	w.ResponseWriter.WriteHeader(code)
 	if !w.wrote {
 		w.status, w.wrote = code, true
 	}
-	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {

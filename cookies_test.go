@@ -2,14 +2,19 @@ package dovela
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/rt"
 	"github.com/LautaroTiamat/dovela/trace"
 )
@@ -189,10 +194,10 @@ func TestIdempotencyKeyPinned(t *testing.T) {
 	r := Route{ID: "orders.create", Method: "POST"}
 	ctx := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:billing"})
 	const v101 = "cb650d7c025b5a22:28087850422c2d6134205d7fd7d996a5c1bff9ea15b1345"
-	if got := idempotencyKey(ctx, r, "a", nil); got != v101 {
+	if got := idempotencyKey(ctx, r, "a", nil, nil); got != v101 {
 		t.Errorf("key %q, want %q", got, v101)
 	}
-	a, b := idempotencyKey(ctx, r, "a", []string{"sid=x"}), idempotencyKey(ctx, r, "a", []string{"sid=y"})
+	a, b := idempotencyKey(ctx, r, "a", []string{"sid=x"}, nil), idempotencyKey(ctx, r, "a", []string{"sid=y"}, nil)
 	if a == v101 || a == b || scopeOf(a) != scopeOf(v101) || scopeOf(b) != scopeOf(v101) || len(a) != 64 {
 		t.Errorf("keys with cookies %q %q", a, b)
 	}
@@ -226,6 +231,241 @@ func TestIdempotencyCookieScope(t *testing.T) {
 	}
 	if n := s.runs.Load(); n != 2 {
 		t.Errorf("the handler ran %d times, want 2", n)
+	}
+}
+
+// cookieHeaderManifest has public endpoints that read the whole Cookie
+// header (header:"Cookie", in any letter case), one that also reads the
+// cookie sid, and one that reads no cookie at all.
+const cookieHeaderManifest = `{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {"name": "Sessions", "version": "1.0.0", "module": "example.com/sessions"},
+  "security": {"api_key_header": "X-API-Key"},
+  "endpoints": [
+    {"id": "raw.upper", "method": "POST", "path": "/upper", "summary": "Reads the Cookie header.", "security": "none", "status": 200,
+     "params": [{"name": "Cookie", "in": "header", "field": "Raw", "schema": {"type": "string"}}]},
+    {"id": "raw.lower", "method": "PATCH", "path": "/lower", "summary": "Reads the Cookie header.", "security": "none", "status": 200,
+     "params": [{"name": "cookie", "in": "header", "field": "Raw", "schema": {"type": "string"}}]},
+    {"id": "raw.mixed", "method": "POST", "path": "/mixed", "summary": "Reads the Cookie header.", "security": "none", "status": 200,
+     "params": [{"name": " cOOKIE ", "in": "header", "field": "Raw", "schema": {"type": "string"}}]},
+    {"id": "raw.both", "method": "POST", "path": "/both", "summary": "Reads sid and the Cookie header.", "security": "none", "status": 200,
+     "params": [{"name": "sid", "in": "cookie", "field": "Session", "schema": {"type": "string"}},
+                {"name": "Cookie", "in": "header", "field": "Raw", "schema": {"type": "string"}}]},
+    {"id": "raw.sid", "method": "POST", "path": "/sid", "summary": "Reads sid.", "security": "none", "status": 200,
+     "params": [{"name": "sid", "in": "cookie", "field": "Session", "schema": {"type": "string"}}]},
+    {"id": "raw.plain", "method": "POST", "path": "/plain", "summary": "Reads no cookie.", "security": "none", "status": 200,
+     "params": [{"name": "X-Requested-With", "in": "header", "field": "With", "schema": {"type": "string"}},
+                {"name": "Cookies", "in": "header", "field": "Other", "schema": {"type": "string"}}]}
+  ]
+}`
+
+// keyRecorder is an IdempotencyStore that records the keys it is asked for.
+type keyRecorder struct {
+	IdempotencyStore
+	mu   sync.Mutex
+	keys []string
+}
+
+func (k *keyRecorder) Begin(ctx context.Context, key string, claim IdempotencyEntry, lockTTL time.Duration) (IdempotencyEntry, bool, error) {
+	k.mu.Lock()
+	k.keys = append(k.keys, key)
+	k.mu.Unlock()
+	return k.IdempotencyStore.Begin(ctx, key, claim, lockTTL)
+}
+
+func (k *keyRecorder) last() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.keys) == 0 {
+		return ""
+	}
+	return k.keys[len(k.keys)-1]
+}
+
+// cookieHeaderRoutes are the routes of cookieHeaderManifest, each run by s.
+func cookieHeaderRoutes(s *sessions) []Route {
+	var routes []Route
+	for _, r := range [][3]string{{"raw.upper", "POST", "/upper"}, {"raw.lower", "PATCH", "/lower"}, {"raw.mixed", "POST", "/mixed"}, {"raw.both", "POST", "/both"}, {"raw.sid", "POST", "/sid"}, {"raw.plain", "POST", "/plain"}} {
+		routes = append(routes, Route{ID: r[0], Method: r[1], Path: r[2], Security: "none", Handle: s.handle})
+	}
+	return routes
+}
+
+func newCookieHeaders(t *testing.T, opts ...Option) (*Server, *sessions) {
+	t.Helper()
+	s := &sessions{}
+	srv, err := New(App{Manifest: []byte(cookieHeaderManifest), Routes: cookieHeaderRoutes(s)},
+		append([]Option{quiet(), withAPIKeys(testKey), withRateLimit(0, 0)}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, s
+}
+
+// sendCookies sends method to target from one address, with the Idempotency-Key
+// key and one Cookie field for each of cookies.
+func sendCookies(h http.Handler, method, target, key string, cookies ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(`{}`))
+	r.RemoteAddr = "198.51.100.7:4000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Idempotency-Key", key)
+	for _, c := range cookies {
+		r.Header.Add("Cookie", c)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// Anonymous callers behind one address with the same key but another Cookie
+// header never share a stored response on an endpoint that reads the whole
+// header, whatever the letter case of its name; the same header is replayed.
+func TestIdempotencyCookieHeaderScope(t *testing.T) {
+	for _, tc := range []struct{ method, target string }{
+		{"POST", "/upper"}, {"PATCH", "/lower"}, {"POST", "/mixed"}, {"POST", "/both"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			srv, s := newCookieHeaders(t, WithIdempotency(nil, 0))
+			h := srv.Handler()
+			fresh := func(w *httptest.ResponseRecorder, run int) bool {
+				return w.Code == 200 && w.Header().Get("Idempotent-Replayed") == "" && strings.Contains(w.Body.String(), fmt.Sprintf(`"run":%d`, run))
+			}
+			if w := sendCookies(h, tc.method, tc.target, "k", "sid=a; theme=dark"); !fresh(w, 1) {
+				t.Fatal(w.Code, w.Header(), w.Body)
+			}
+			// The same sid, but another cookie: on /both too, the whole
+			// header counts.
+			if w := sendCookies(h, tc.method, tc.target, "k", "sid=a; theme=light"); !fresh(w, 2) {
+				t.Errorf("another Cookie header got a stored response: %d %v %s", w.Code, w.Header(), w.Body)
+			}
+			if w := sendCookies(h, tc.method, tc.target, "k"); !fresh(w, 3) {
+				t.Errorf("no Cookie header got a stored response: %d %v %s", w.Code, w.Header(), w.Body)
+			}
+			// Split into two fields, as an HTTP/1.1 client may send it.
+			if w := sendCookies(h, tc.method, tc.target, "k", "sid=a", "theme=dark"); !fresh(w, 4) {
+				t.Errorf("two Cookie fields got a stored response: %d %v %s", w.Code, w.Header(), w.Body)
+			}
+			for i, cookies := range [][]string{{"sid=a; theme=dark"}, {"sid=a; theme=light"}, nil, {"sid=a", "theme=dark"}} {
+				w := sendCookies(h, tc.method, tc.target, "k", cookies...)
+				if w.Header().Get("Idempotent-Replayed") != "true" || !strings.Contains(w.Body.String(), fmt.Sprintf(`"run":%d`, i+1)) {
+					t.Errorf("%q was not replayed: %d %v %s", cookies, w.Code, w.Header(), w.Body)
+				}
+			}
+			if n := s.runs.Load(); n != 4 {
+				t.Errorf("the handler ran %d times, want 4", n)
+			}
+		})
+	}
+}
+
+// v111Key is the key derivation of v1.1.1, which keys of endpoints without a
+// Cookie header input keep byte for byte.
+func v111Key(caller, method, id, clientKey string, cookies []string) string {
+	h := sha256.New()
+	for _, part := range []string{caller, method, id, clientKey} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	if len(cookies) > 0 {
+		h.Write([]byte("cookies\x00"))
+		for _, v := range cookies {
+			h.Write([]byte(v))
+			h.Write([]byte{0})
+		}
+	}
+	scope := sha256.Sum256([]byte(caller))
+	return hex.EncodeToString(scope[:8]) + ":" + hex.EncodeToString(h.Sum(nil))[:47]
+}
+
+// Endpoints without a Cookie header input keep the keys of v1.1.1, so
+// replicas of both releases that share a store keep matching keys: those
+// that read no cookie (a header named Cookies is another header), and those
+// that read cookie:"name". The Cookie header changes the digest, never the
+// scope.
+func TestIdempotencyCookieHeaderKeys(t *testing.T) {
+	rec := &keyRecorder{IdempotencyStore: NewMemoryIdempotencyStore(0, 0)}
+	srv, _ := newCookieHeaders(t, WithIdempotency(rec, 0))
+	h := srv.Handler()
+	caller := "anonymous:" + clientkey.Of("198.51.100.7")
+	key := func(method, target, k string, cookies ...string) string {
+		t.Helper()
+		if w := sendCookies(h, method, target, k, cookies...); w.Code != 200 {
+			t.Fatal(target, w.Code, w.Body)
+		}
+		return rec.last()
+	}
+	for i, cookies := range [][]string{nil, {"sid=a; theme=dark"}, {"sid=a", "theme=light"}} {
+		k := fmt.Sprintf("plain-%d", i)
+		if got, want := key("POST", "/plain", k, cookies...), v111Key(caller, "POST", "raw.plain", k, nil); got != want {
+			t.Errorf("/plain with %q: key %q, want %q", cookies, got, want)
+		}
+	}
+	for i, tc := range []struct {
+		cookies []string
+		sid     string
+	}{{nil, "sid="}, {[]string{"sid=a; theme=dark"}, "sid=a"}, {[]string{"theme=light", "sid=b"}, "sid=b"}} {
+		k := fmt.Sprintf("sid-%d", i)
+		if got, want := key("POST", "/sid", k, tc.cookies...), v111Key(caller, "POST", "raw.sid", k, []string{tc.sid}); got != want {
+			t.Errorf("/sid with %q: key %q, want %q", tc.cookies, got, want)
+		}
+	}
+	// With the Cookie header, the key is new, keeps its scope, and depends on
+	// the header alone, not on how a request spells the parameter.
+	plain := v111Key(caller, "POST", "raw.upper", "u", nil)
+	a, b := key("POST", "/upper", "u", "sid=a"), key("POST", "/upper", "u", "sid=b")
+	if a == plain || a == b || scopeOf(a) != scopeOf(plain) || scopeOf(b) != scopeOf(plain) || len(a) != 64 {
+		t.Errorf("keys with the Cookie header %q %q", a, b)
+	}
+	if again := key("POST", "/upper", "u", "sid=a"); again != a {
+		t.Errorf("the same header made the key %q, then %q", a, again)
+	}
+	both := key("POST", "/both", "u", "sid=a")
+	if both == v111Key(caller, "POST", "raw.both", "u", []string{"sid=a"}) {
+		t.Error("/both kept the key of cookie:\"sid\" alone")
+	}
+}
+
+// The Cookie header goes into the key whole and unambiguously: every field,
+// in order, an absent header apart from an empty one, and nothing a cookie
+// name could spell.
+func TestCookieHeaderInput(t *testing.T) {
+	req := func(fields ...string) *http.Request {
+		r := httptest.NewRequest("POST", "/", nil)
+		for _, f := range fields {
+			r.Header.Add("Cookie", f)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		fields []string
+		want   string
+	}{
+		{nil, "Cookie:0"},
+		{[]string{""}, "Cookie:1:0:"},
+		{[]string{"", ""}, "Cookie:2:0::0:"},
+		{[]string{"sid=a; theme=dark"}, "Cookie:1:17:sid=a; theme=dark"},
+		{[]string{"sid=a", "theme=dark"}, "Cookie:2:5:sid=a:10:theme=dark"},
+		{[]string{"theme=dark", "sid=a"}, "Cookie:2:10:theme=dark:5:sid=a"},
+		{[]string{"a:1:b"}, "Cookie:1:5:a:1:b"},
+		{[]string{"a", "b"}, "Cookie:2:1:a:1:b"},
+	} {
+		if got := cookieHeader(req(tc.fields...)); got != tc.want {
+			t.Errorf("%q: %q, want %q", tc.fields, got, tc.want)
+		}
+	}
+	r := req("sid=a; theme=dark")
+	if got := cookieInputs(r, nil, false); got != nil {
+		t.Errorf("no cookie inputs: %q", got)
+	}
+	if got, want := cookieInputs(r, []string{"sid"}, false), cookieValues(r, []string{"sid"}); !slices.Equal(got, want) {
+		t.Errorf("cookie:\"sid\" alone: %q, want %q", got, want)
+	}
+	if got := cookieInputs(r, nil, true); !slices.Equal(got, []string{"Cookie:1:17:sid=a; theme=dark"}) {
+		t.Errorf("the header alone: %q", got)
+	}
+	if got := cookieInputs(r, []string{"sid", "theme"}, true); !slices.Equal(got, []string{"sid=a", "theme=dark", "Cookie:1:17:sid=a; theme=dark"}) {
+		t.Errorf("both: %q", got)
 	}
 }
 

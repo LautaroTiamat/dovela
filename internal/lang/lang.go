@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 )
 
 // Supported languages.
@@ -183,6 +184,9 @@ var builtin = map[string]map[string]string{
 	// Protocol checks of the middleware (HTTP_ALLOWED_HOSTS, compressed bodies).
 	"misdirected_request":          {English: "This server does not answer requests for this host.", Spanish: "Este servidor no atiende solicitudes para este host."},
 	"unsupported_content_encoding": {English: "Compressed request bodies are not accepted: send the body without Content-Encoding.", Spanish: "No se aceptan cuerpos de solicitud comprimidos: enviar el cuerpo sin Content-Encoding."},
+
+	// Uploads (dovela.Upload) whose Content-Type //dovela:accepts does not list.
+	"unsupported_upload_type": {English: "The request body must be a file of a type that this operation accepts.", Spanish: "El cuerpo de la solicitud debe ser un archivo de un tipo que esta operación acepte."},
 }
 
 // Builtin returns the message of one of Dovela's own errors in language tag.
@@ -197,6 +201,38 @@ func Builtin(tag, code, message string) string {
 		return t
 	}
 	return message
+}
+
+// builtinByEnglish maps the English message of each of Dovela's own errors to
+// its code. The messages are distinct (TestBuiltinMessagesDistinct).
+var builtinByEnglish = func() map[string]string {
+	out := make(map[string]string, len(builtin))
+	for code, m := range builtin {
+		out[m[English]] = code
+	}
+	return out
+}()
+
+// BuiltinMessage translates message into language tag when it is the English
+// message of one of Dovela's own errors, whatever its code; ok reports whether
+// it is one. The docs UI uses it for response descriptions, which carry the
+// message without the code.
+func BuiltinMessage(tag, message string) (t string, ok bool) {
+	code, ok := builtinByEnglish[message]
+	if !ok {
+		return message, false
+	}
+	return Builtin(tag, code, message), true
+}
+
+// BuiltinEnglish returns the English messages of Dovela's own errors, sorted.
+func BuiltinEnglish() []string {
+	out := make([]string, 0, len(builtinByEnglish))
+	for en := range builtinByEnglish {
+		out = append(out, en)
+	}
+	slices.Sort(out)
+	return out
 }
 
 var titles = map[string]map[int]string{

@@ -26,6 +26,24 @@ func TestEveryLanguageHasEveryMessage(t *testing.T) {
 	}
 }
 
+// Each built-in message names one code, so BuiltinMessage finds the right
+// translation from the message alone.
+func TestBuiltinMessagesDistinct(t *testing.T) {
+	seen := map[string]string{}
+	for code, m := range builtin {
+		if other, dup := seen[m[English]]; dup {
+			t.Errorf("%s and %s share the English message %q", code, other, m[English])
+		}
+		seen[m[English]] = code
+	}
+	if len(BuiltinEnglish()) != len(builtin) {
+		t.Errorf("BuiltinEnglish lists %d messages, want %d", len(BuiltinEnglish()), len(builtin))
+	}
+	if got, ok := BuiltinMessage(Spanish, "Mensaje propio."); ok || got != "Mensaje propio." {
+		t.Errorf("an application message was recognized as built-in: %q %v", got, ok)
+	}
+}
+
 func TestBuiltinKeepsApplicationMessages(t *testing.T) {
 	if got := Builtin(Spanish, "invalid_input", "The request input is not valid."); got == "The request input is not valid." {
 		t.Error("a built-in message was not translated")

@@ -113,6 +113,7 @@ Every input problem receives a problem document (`application/problem+json`) wit
 | 400 | `body_timeout` | The body did not arrive within `HTTP_READ_TIMEOUT` because the client sent it too slowly. |
 | 413 | `body_too_large` | The body is larger than `HTTP_MAX_BODY_BYTES`. |
 | 415 | `unsupported_content_encoding` | The body has a `Content-Encoding` other than `identity`. |
+| 415 | `unsupported_upload_type` | The body of an [upload](CONVENTIONS.md#uploads) is sent without `Content-Type`, or with a type that `//dovela:accepts` does not declare. The `Accept` header lists the accepted types. |
 | 503 | `overloaded` | The bodies being read already fill `HTTP_BODY_MEMORY` (see [Resilience](RESILIENCE.md#memory)). |
 
 [CONVENTIONS.md](CONVENTIONS.md#errors) explains how your own errors become problem documents.

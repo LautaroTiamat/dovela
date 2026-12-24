@@ -85,7 +85,9 @@ type fileServing struct {
 // media types that //dovela:file declares.
 //
 // Status 204, 205 and 304 are sent without a body, and so is a redirect (3xx)
-// whose File is the zero value. Otherwise the file must have one of the
+// whose File is the zero value; such a response is sent without the
+// handler's Content-Length, except a 304. A status under 200 or over 999 is
+// an error, and nothing is written. Otherwise the file must have one of the
 // declared types and at most HTTP_MAX_FILE_BYTES bytes, and header must not
 // set Content-Type, Content-Length or Content-Disposition, which Dovela
 // writes from the File; nor Content-Security-Policy or X-Frame-Options for a
@@ -94,19 +96,30 @@ type fileServing struct {
 // bodies (HTTP_BODY_MEMORY), the file takes room in that budget while it is
 // written, counting the room that the request's own body holds; with no room
 // within HTTP_QUEUE_TIMEOUT, nothing is written and ServeFile returns
-// ErrOverloaded (503 overloaded, with Retry-After). The handler has run by
-// then. An error of the connection while the bytes are written is not
-// returned: the client went away.
+// ErrOverloaded (503 overloaded, with Retry-After). When the request's
+// context ends while the file waits for room, it returns the context's
+// error instead: the client left (logged as 499) or the request's time is
+// up (503 timeout). The handler has run by then. An error of the connection
+// while the bytes are written is not returned: the client went away.
 func ServeFile(w http.ResponseWriter, r *http.Request, defaultStatus, status int, header http.Header, f File, types ...string) error {
 	if status == 0 {
 		status = defaultStatus
 	}
-	if status < 200 {
+	if status < 200 || status > 999 {
+		// net/http would panic on a status over 999, after the logs had
+		// recorded it as written: the client would get a broken 200.
 		return fmt.Errorf("dovela: status %d is not a final response", status)
 	}
 	if status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified ||
 		status >= 300 && status < 400 && f.Name == "" && f.ContentType == "" && len(f.Data) == 0 && !f.Inline {
-		mergeHeader(w.Header(), header)
+		h := w.Header()
+		mergeHeader(h, header)
+		// No body follows: a length from the handler would make the client
+		// wait for bytes that never come (net/http drops it only on 204
+		// and 304).
+		if status != http.StatusNotModified {
+			delete(h, "Content-Length")
+		}
 		w.WriteHeader(status)
 		return nil
 	}
@@ -147,9 +160,9 @@ func ServeFile(w http.ResponseWriter, r *http.Request, defaultStatus, status int
 	inline := f.Inline && passive
 	disposition := respond.Disposition(respond.FileName(f.Name), inline)
 	if serving != nil && r.Method != http.MethodHead {
-		release, ok := serving.srv.reserveFile(r.Context(), int64(len(f.Data)))
-		if !ok {
-			return ErrOverloaded
+		release, err := serving.srv.reserveFile(r.Context(), int64(len(f.Data)))
+		if err != nil {
+			return err
 		}
 		defer release()
 	}

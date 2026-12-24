@@ -58,6 +58,8 @@ func (o *orders) handle(w http.ResponseWriter, r *http.Request) error {
 		return fault.Unavailable("busy", "Try again.")
 	case strings.Contains(b, "panic"):
 		panic("kaboom")
+	case strings.Contains(b, "badstatus"):
+		w.WriteHeader(1000) // net/http panics: nothing is stored
 	case strings.Contains(b, "off"):
 		return fault.NotImplemented("orders_off", "Orders are not offered here.")
 	case strings.Contains(b, "legacy"):
@@ -240,6 +242,7 @@ func TestIdempotencyReleases(t *testing.T) {
 		{`{"item":"fail"}`, 500, 2},
 		{`{"item":"unavailable"}`, 503, 2},
 		{`{"item":"panic"}`, 500, 2},
+		{`{"item":"badstatus"}`, 500, 2},
 		{`{"item":"big"}`, 200, 2},
 		{`{"item":"invalid"}`, 400, 1},
 		{`{"item":"oversized"}`, 400, 2}, // an error too large to store
@@ -613,12 +616,12 @@ func TestIdempotencyAnonymousScope(t *testing.T) {
 func TestIdempotencyKeyFormat(t *testing.T) {
 	r := Route{ID: "orders.create", Method: "POST"}
 	ctx := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:billing"})
-	k1, k2 := idempotencyKey(ctx, r, "a", nil), idempotencyKey(ctx, r, "b", nil)
+	k1, k2 := idempotencyKey(ctx, r, "a", nil, nil), idempotencyKey(ctx, r, "b", nil, nil)
 	if len(k1) != 64 || scopeOf(k1) == "" || scopeOf(k1) != scopeOf(k2) || k1 == k2 {
 		t.Errorf("keys %q %q", k1, k2)
 	}
 	other := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:shop"})
-	if scopeOf(idempotencyKey(other, r, "a", nil)) == scopeOf(k1) {
+	if scopeOf(idempotencyKey(other, r, "a", nil, nil)) == scopeOf(k1) {
 		t.Error("two callers share a scope")
 	}
 }

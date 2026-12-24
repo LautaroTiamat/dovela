@@ -140,6 +140,11 @@ var catalog = map[string]map[string]string{
 		"ep.operation":        "Operation",
 		"ep.simulable":        "Simulable",
 		"ep.noIdempotency":    "Ignores Idempotency-Key",
+		"ep.idem":             "Accepts Idempotency-Key",
+		"ep.idem.title":       "Idempotency key",
+		"ep.idem.rules":       "1 to 255 printable ASCII characters",
+		"ep.idem.text":        "Optional. The request runs only once for each key. A repeated request with the same key gets the stored response.",
+		"ep.idem.replayed":    "true when this is the stored response of an earlier request with the same Idempotency-Key.",
 		"ep.request":          "Request",
 		"ep.in.path":          "Path parameters",
 		"ep.in.query":         "Query parameters",
@@ -156,6 +161,11 @@ var catalog = map[string]map[string]string{
 		"ep.file":             "File",
 		"ep.file.text":        "The response is a file. It is saved as an attachment unless the handler asks to show it and its type allows it. Types:",
 		"ep.file.disposition": "attachment, or inline for types that browsers show safely, with the file name.",
+		"ep.upload":           "File upload",
+		"ep.upload.text":      "The body is the file itself, with its media type as Content-Type. Content-Disposition may carry its name. Types:",
+		"try.upload":          "File",
+		"try.upload.type":     "Media type",
+		"try.upload.hint":     "The file is sent as the body. From here, files of up to 700 KiB; copy the request as cURL for larger ones.",
 		"ep.resHeaders":       "Headers",
 		"ep.stream":           "Event stream",
 		"ep.stream.text":      "The response stays open and sends server-sent events. The data of each is JSON:",
@@ -231,6 +241,7 @@ var catalog = map[string]map[string]string{
 		"try.token.hint":      "An access token from your identity provider. Kept only in this tab's memory; never stored.",
 		"try.token.scopes":    "It must grant:",
 		"try.cookies":         "This endpoint reads cookies. The console does not send cookies. Copy the request as cURL and set them there.",
+		"try.idempotency":     "Optional. Repeat a key to get the stored response. Simulations ignore it.",
 		"try.body.hint":       "JSON. Ctrl+Enter sends the request.",
 		"try.send":            "Send",
 		"try.simulate":        "Simulate",
@@ -451,6 +462,9 @@ var catalog = map[string]map[string]string{
 		"js.fileSize":         "Size: %s bytes",
 		"js.fileDisposition":  "Disposition: %s",
 		"js.fileHidden":       "The file is not shown here. Download it with curl or from your client.",
+		"js.pickFile":         "Choose the file to send.",
+		"js.fileTooLarge":     "The file is too large to send from here (at most %s bytes). Copy the request as cURL instead.",
+		"js.fileUnread":       "The file could not be read: %s",
 		"js.warnings":         "Warnings",
 		"js.trace":            "Trace",
 		"js.spans":            "%s spans",
@@ -715,6 +729,11 @@ var catalog = map[string]map[string]string{
 		"ep.operation":        "Operación",
 		"ep.simulable":        "Simulable",
 		"ep.noIdempotency":    "Ignora Idempotency-Key",
+		"ep.idem":             "Acepta Idempotency-Key",
+		"ep.idem.title":       "Clave de idempotencia",
+		"ep.idem.rules":       "De 1 a 255 caracteres ASCII imprimibles",
+		"ep.idem.text":        "Opcional. La solicitud se ejecuta una sola vez por clave. Una solicitud repetida con la misma clave recibe la respuesta guardada.",
+		"ep.idem.replayed":    "true cuando es la respuesta guardada de una solicitud anterior con la misma Idempotency-Key.",
 		"ep.request":          "Solicitud",
 		"ep.in.path":          "Parámetros de ruta",
 		"ep.in.query":         "Parámetros de consulta",
@@ -731,6 +750,11 @@ var catalog = map[string]map[string]string{
 		"ep.file":             "Archivo",
 		"ep.file.text":        "La respuesta es un archivo. Se guarda como adjunto, salvo que el handler pida mostrarlo y su tipo lo permita. Tipos:",
 		"ep.file.disposition": "attachment, o inline para los tipos que los navegadores muestran sin riesgo, con el nombre del archivo.",
+		"ep.upload":           "Subida de archivo",
+		"ep.upload.text":      "El cuerpo es el propio archivo, con su tipo de medio en Content-Type. Content-Disposition puede llevar su nombre. Tipos:",
+		"try.upload":          "Archivo",
+		"try.upload.type":     "Tipo de medio",
+		"try.upload.hint":     "El archivo se envía como cuerpo. Desde aquí, archivos de hasta 700 KiB; copia la solicitud como cURL para los más grandes.",
 		"ep.resHeaders":       "Cabeceras",
 		"ep.stream":           "Flujo de eventos",
 		"ep.stream.text":      "La respuesta queda abierta y envía eventos (server-sent events). Los datos de cada uno son JSON:",
@@ -803,6 +827,7 @@ var catalog = map[string]map[string]string{
 		"try.token.hint":      "Un token de acceso de tu proveedor de identidad. Se guarda solo en la memoria de esta pestaña; nunca se almacena.",
 		"try.token.scopes":    "Debe otorgar:",
 		"try.cookies":         "Este endpoint lee cookies. La consola no envía cookies; para enviarlas, se puede copiar la solicitud como cURL.",
+		"try.idempotency":     "Opcional. Al repetir una clave, se recibe la respuesta guardada. Las simulaciones la ignoran.",
 		"try.body.hint":       "JSON. Ctrl+Enter envía la solicitud.",
 		"try.send":            "Enviar",
 		"try.simulate":        "Simular",
@@ -1017,6 +1042,9 @@ var catalog = map[string]map[string]string{
 		"js.fileSize":         "Tamaño: %s bytes",
 		"js.fileDisposition":  "Disposición: %s",
 		"js.fileHidden":       "El archivo no se muestra aquí. Descárgalo con curl o desde tu cliente.",
+		"js.pickFile":         "Elige el archivo que quieres enviar.",
+		"js.fileTooLarge":     "El archivo es demasiado grande para enviarlo desde aquí (como máximo %s bytes). Copia la solicitud como cURL.",
+		"js.fileUnread":       "No se pudo leer el archivo: %s",
 		"js.warnings":         "Advertencias",
 		"js.trace":            "Traza",
 		"js.spans":            "%s spans",
@@ -1248,18 +1276,8 @@ func phrase(l, s string) string {
 		}
 	}
 	// The description of a response may be a built-in error message.
-	for _, code := range builtinCodes {
-		if t := lang.Builtin(l, code, s); t != s {
-			return t
-		}
+	if t, ok := lang.BuiltinMessage(l, s); ok {
+		return t
 	}
 	return s
-}
-
-var builtinCodes = []string{
-	"invalid_input", "invalid_json", "body_required", "body_too_large", "body_timeout", "unsupported_media_type",
-	"route_not_found", "invalid_api_key", "rate_limited", "timeout", "internal_error",
-	"cors_origin_not_allowed", "method_not_allowed", "database_unavailable", "transaction_conflict",
-	"invalid_token", "insufficient_scope", "auth_unavailable", "dependency_unavailable", "overloaded",
-	"invalid_cursor", "too_many_streams", "upgrade_required",
 }

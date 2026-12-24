@@ -14,6 +14,7 @@ package rt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -338,6 +339,12 @@ func jsonError(err error, tag string) error {
 	if fe, ok := fault.As(err); ok {
 		return fe
 	}
+	// The request's context ended while the body waited for room in the
+	// server's memory budget: the request is answered as its context says
+	// (499 for a client that left, 503 timeout), not as a bad body.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	var mbe *http.MaxBytesError
 	var syn *json.SyntaxError
 	var typ *json.UnmarshalTypeError
@@ -431,13 +438,18 @@ func WriteEmpty(w http.ResponseWriter, status int) error {
 // Cache-Control), except Vary, whose values are added so that the ones Dovela
 // needs (Origin, for CORS) stay, and Content-Type and Content-Length, which
 // always describe the JSON body. Status 204, 205 and 304 never carry a body,
-// nor does a redirect (3xx) whose body is the zero value; a 1xx status is not
-// a final response and is an error.
+// nor does a redirect (3xx) whose body is the zero value; such a response is
+// sent without the handler's Content-Length, except a 304, whose length may
+// describe the representation. A 1xx status is not a final response, and a
+// status over 999 is not an HTTP status: both are errors, and nothing is
+// written.
 func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http.Header, body any) error {
 	if status == 0 {
 		status = defaultStatus
 	}
-	if status < 200 {
+	if status < 200 || status > 999 {
+		// net/http would panic on a status over 999, after the logs had
+		// recorded it as written: the client would get a broken 200.
 		return fmt.Errorf("dovela: status %d is not a final response", status)
 	}
 	empty := status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified ||
@@ -462,6 +474,12 @@ func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http
 		h[ck] = append(h[ck], vs...)
 	}
 	if empty {
+		// No body follows: a length from the handler would make the client
+		// wait for bytes that never come (net/http drops it only on 204
+		// and 304).
+		if status != http.StatusNotModified {
+			delete(h, "Content-Length")
+		}
 		return WriteEmpty(w, status)
 	}
 	// The body sets its own length: a different one from the handler would

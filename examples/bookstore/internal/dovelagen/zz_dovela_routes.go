@@ -141,8 +141,31 @@ func dovelaRoute4(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute5 serves books.sell: POST /api/v1/books/{id}/sales.
+// dovelaRoute5 serves books.import: POST /api/v1/books/import.
 func dovelaRoute5(h *rest.BookHandler) dovela.Route {
+	return dovela.Route{
+		ID:       "books.import",
+		Method:   "POST",
+		Path:     "/api/v1/books/import",
+		Security: "apikey",
+		Handle: func(w http.ResponseWriter, r *http.Request) error {
+			var in rest.ImportBooksInput
+			if err := dovela.ReadUpload(r, &in.File, "text/csv"); err != nil {
+				return err
+			}
+			ctx, span := trace.Start(r.Context(), trace.LayerInbound, "BookHandler.ImportBooks")
+			out, err := h.ImportBooks(ctx, in)
+			span.End(err)
+			if err != nil {
+				return err
+			}
+			return rt.WriteJSON(w, 200, out)
+		},
+	}
+}
+
+// dovelaRoute6 serves books.sell: POST /api/v1/books/{id}/sales.
+func dovelaRoute6(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.sell",
 		Method:   "POST",
@@ -171,8 +194,8 @@ func dovelaRoute5(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute6 serves books.watch_stock: GET /api/v1/books/stock/events.
-func dovelaRoute6(h *rest.BookHandler) dovela.Route {
+// dovelaRoute7 serves books.watch_stock: GET /api/v1/books/stock/events.
+func dovelaRoute7(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.watch_stock",
 		Method:   "GET",
@@ -201,8 +224,8 @@ func dovelaRoute6(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute7 serves books.till: GET /api/v1/books/till.
-func dovelaRoute7(h *rest.BookHandler) dovela.Route {
+// dovelaRoute8 serves books.till: GET /api/v1/books/till.
+func dovelaRoute8(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.till",
 		Method:   "GET",
@@ -239,8 +262,8 @@ func dovelaRoute7(h *rest.BookHandler) dovela.Route {
 	}
 }
 
-// dovelaRoute8 serves books.delete: DELETE /api/v1/books/{id}.
-func dovelaRoute8(h *rest.BookHandler) dovela.Route {
+// dovelaRoute9 serves books.delete: DELETE /api/v1/books/{id}.
+func dovelaRoute9(h *rest.BookHandler) dovela.Route {
 	return dovela.Route{
 		ID:       "books.delete",
 		Method:   "DELETE",

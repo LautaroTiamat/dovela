@@ -37,6 +37,17 @@ type Request struct {
 	Query   map[string]string `json:"query"`
 	Headers map[string]string `json:"headers"`
 	Body    json.RawMessage   `json:"body,omitempty"`
+	// Upload is the file of an endpoint that takes one as its body
+	// (UploadTypes), sent as the whole body instead of Body.
+	Upload *Upload `json:"upload,omitempty"`
+}
+
+// Upload is a file to send as the body of a request: its bytes, its media
+// type and, optionally, its name, which goes in Content-Disposition.
+type Upload struct {
+	Name        string `json:"name,omitempty"`
+	ContentType string `json:"content_type"`
+	Data        []byte `json:"data"` // base64 in JSON
 }
 
 // Result is what happened.
@@ -188,9 +199,13 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 		ctx, socket = withSocket(ctx, messages...)
 	}
 	var body *bytes.Reader
-	if len(req.Body) > 0 && string(req.Body) != "null" {
+	upload := req.Upload != nil && len(ep.UploadTypes) > 0
+	switch {
+	case upload:
+		body = bytes.NewReader(req.Upload.Data)
+	case len(req.Body) > 0 && string(req.Body) != "null":
 		body = bytes.NewReader(req.Body)
-	} else {
+	default:
 		body = bytes.NewReader(nil)
 	}
 	hr, err := http.NewRequestWithContext(ctx, ep.Method, target, body)
@@ -202,7 +217,18 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 			hr.Header.Set(k, v)
 		}
 	}
-	if len(req.Body) > 0 {
+	switch {
+	case upload:
+		// The file as the client would send it: its own type, and its name
+		// in Content-Disposition, where dovela.ReadUpload finds it.
+		hr.Header.Set("Content-Type", req.Upload.ContentType)
+		hr.Header.Del("Content-Disposition")
+		if req.Upload.Name != "" {
+			if cd := mime.FormatMediaType("attachment", map[string]string{"filename": req.Upload.Name}); cd != "" {
+				hr.Header.Set("Content-Disposition", cd)
+			}
+		}
+	case len(req.Body) > 0:
 		hr.Header.Set("Content-Type", "application/json")
 	}
 	hr.RemoteAddr = remoteAddr
@@ -357,8 +383,9 @@ type recorder struct {
 	status      int
 	body        bytes.Buffer
 	wroteHeader bool
-	// file: the endpoint answers with files. A success that is one (it has
-	// Content-Disposition) is counted, not kept: discard, written.
+	// file: the endpoint answers with files. A response that is one (it has
+	// Content-Disposition), whatever its status, is counted, not kept:
+	// discard, written.
 	file    bool
 	discard bool
 	written int64
@@ -373,7 +400,9 @@ func (r *recorder) WriteHeader(status int) {
 		return
 	}
 	r.status, r.wroteHeader = status, true
-	r.discard = r.file && status >= 200 && status < 300 && r.header.Get("Content-Disposition") != ""
+	// Whatever its status: ServeFile sends a file with any final status,
+	// and only a file has Content-Disposition (never a problem document).
+	r.discard = r.file && status >= 200 && r.header.Get("Content-Disposition") != ""
 }
 
 // Flush does nothing: whoever reads the response gets it when it ends.

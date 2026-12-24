@@ -77,6 +77,7 @@ var Rules = []Rule{
 	{"DOV114", "Output that JSON cannot carry", "A handler output is, or contains, a reader, writer or closer (io.Reader, io.ReadCloser, *os.File, *bytes.Buffer...), which encoding/json writes as {} or null, so the client never gets its content (warning)."},
 	{"DOV115", "Header that Dovela sets", "//dovela:header declares Content-Type or Content-Length on an endpoint that answers JSON: Dovela sets them for the JSON body, so the values the handler sets are replaced (warning)."},
 	{"DOV116", "Cookie header as input", "An input field reads the whole Cookie header (header:\"Cookie\"); bind each cookie with cookie:\"name\" instead (warning)."},
+	{"DOV117", "Invalid upload", "An input field of type dovela.Upload, bound with body:\"\", needs //dovela:accepts with the exact media types it takes, and takes no validation rules; //dovela:accepts needs such a field and refuses forms (multipart/form-data, application/x-www-form-urlencoded). A dovela.Upload inside a JSON body is decoded from JSON, and text/plain accepted by an endpoint that reads a cookie can be sent by any site (warnings)."},
 	{"DOV200", "Port without implementation", "Every port must be implemented by the application layer (inbound) or an outbound adapter (outbound), or returned by an outbound constructor."},
 	{"DOV201", "Ambiguous implementation", "An inbound port is implemented by more than one application type."},
 	{"DOV202", "Unsupported port", "Ports must be non-generic interfaces with exported methods only."},

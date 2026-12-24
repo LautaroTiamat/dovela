@@ -71,6 +71,9 @@ type InputField struct {
 	Default string
 	Doc     string
 	Example string
+	// Upload reports a body of type dovela.Upload: the whole body is a file
+	// of one of the endpoint's UploadTypes, not JSON.
+	Upload bool
 }
 
 // ValidationRule is one rule of a validate tag.
@@ -315,7 +318,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		ep.Summary = humanize(snake(fn.Name()))
 	}
 	ep.Simulable = true
-	var replyDs, headerDs, scopeDs, fileDs []directive
+	var replyDs, headerDs, scopeDs, fileDs, acceptDs []directive
 	for _, d := range ds {
 		switch d.name {
 		case "security":
@@ -351,6 +354,8 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 			headerDs = append(headerDs, d)
 		case "file":
 			fileDs = append(fileDs, d)
+		case "accepts":
+			acceptDs = append(acceptDs, d)
 		case "deprecated":
 			ep.Deprecated = true
 		case "nosimulate":
@@ -477,6 +482,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		}
 	}
 	a.fileDirectives(r, fileDs)
+	a.uploadDirectives(r, acceptDs)
 	a.replyDirectives(r, replyDs, headerDs)
 	if r.Input != nil {
 		a.checkPathParams(rd, ep, r.Input)
@@ -786,6 +792,18 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 					a.d.errorf(f.Pos(), "DOV109", "send the data as query parameters, or use POST/PUT/PATCH", "%s endpoints cannot have a body (%s.%s)", ep.Method, n.Obj().Name(), f.Name())
 					continue
 				}
+				if isUpload(f.Type()) || isUploadPointer(f.Type()) {
+					// The bytes of a file, not JSON: no schema.
+					if !a.checkUploadField(f, n.Obj().Name(), rules) {
+						continue
+					}
+					if slices.ContainsFunc(in.Fields, func(o *InputField) bool { return o.Source == InBody }) {
+						a.d.errorf(f.Pos(), "DOV106", "group the body in one struct", "input %s has more than one body field", n.Obj().Name())
+					}
+					field.Upload = true
+					break
+				}
+				a.uploadInJSON(f.Pos(), n.Obj().Name(), f.Name(), f.Type())
 				if why := notJSON(f.Type(), map[types.Type]bool{}); why != "" {
 					a.d.errorf(f.Pos(), "DOV106", "bodies are decoded from JSON", "body field %s.%s has a type that cannot be decoded from JSON (%s)", n.Obj().Name(), f.Name(), why)
 					continue
@@ -851,8 +869,12 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				p := model.Param{Name: param, In: src, Field: gopath, Description: field.Doc, Required: src == InPath || hasRule(rules, "required")}
 				p.Schema = a.schemas.paramSchema(f.Type(), rules, field.Example, field.Default)
 				ep.Params = append(ep.Params, p)
+				// DOV703: cookies usually carry credentials, and the whole
+				// Cookie header carries every cookie of the host.
 				if src == InCookie {
-					a.cookieFields[f] = param // DOV703
+					a.cookieFields[f] = "the cookie " + param
+				} else if p.CookieHeader() {
+					a.cookieFields[f] = "the whole Cookie header"
 				}
 			}
 			in.Fields = append(in.Fields, field)

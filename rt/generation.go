@@ -18,7 +18,7 @@ const (
 	// Generation is the generation of the code this release of Dovela
 	// generates. It grows when the generator starts to use runtime API that
 	// earlier releases lack.
-	Generation = 2
+	Generation = 3
 	// MinGeneration is the oldest generated code this runtime runs. Within
 	// a major version it grows only when a security fix needs the code
 	// regenerated (see docs/COMPATIBILITY.md).

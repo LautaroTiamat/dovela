@@ -128,10 +128,12 @@
       {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
       <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
+      {{if .UploadTypes}}<li class="chip">{{$.Icon "upload"}}<span>{{$.T "ep.upload"}} ·{{range .UploadTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .FileTypes}}<li class="chip">{{$.Icon "download"}}<span>{{$.T "ep.file"}} ·{{range .FileTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
       {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
+      {{if .IdempotencyKey}}<li class="chip">{{$.Icon "key"}}<span>{{$.T "ep.idem"}}</span></li>{{end}}
     </ul>
   </header>
 
@@ -156,9 +158,29 @@
     </table>
     </div>
     {{end}}{{end}}
+    {{if idemKey .}}{{$any = true}}
+    <h3 class="h-sub">{{$.T "ep.idem.title"}}</h3>
+    <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th scope="col">{{$.T "col.name"}}</th><th scope="col">{{$.T "col.type"}}</th><th scope="col">{{$.T "col.rules"}}</th><th scope="col">{{$.T "col.description"}}</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="{{$.T "col.name"}}"><code class="pname">Idempotency-Key</code></td>
+          <td data-label="{{$.T "col.type"}}"><code class="type">string</code></td>
+          <td data-label="{{$.T "col.rules"}}"><span class="tag">{{$.T "ep.idem.rules"}}</span></td>
+          <td data-label="{{$.T "col.description"}}" class="td-desc">{{$.T "ep.idem.text"}}</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    {{end}}
     {{if .Body}}{{$any = true}}
     <h3 class="h-sub">{{$.T "ep.body"}} <span class="muted small">application/json{{if .Body.Name}} · <code>{{.Body.Name}}</code>{{end}}</span></h3>
     <div class="schema">{{$.TypeRef .Body}}</div>
+    {{end}}
+    {{if .UploadTypes}}{{$any = true}}
+    <h3 class="h-sub">{{$.T "ep.body"}} <span class="muted small">{{$.T "ep.upload"}}</span></h3>
+    <p class="muted small">{{$.T "ep.upload.text"}}{{range .UploadTypes}} <code>{{.}}</code>{{end}}</p>
     {{end}}
     {{if .Message}}{{$any = true}}
     <h3 class="h-sub">{{$.T "ep.message"}} <span class="muted small">JSON{{if .Message.Name}} · <code>{{.Message.Name}}</code>{{end}}</span></h3>
@@ -187,12 +209,13 @@
             {{end}}
           </ul>
           {{end}}
-          {{$file := fileReply $.Endpoint .}}
-          {{if or .Headers $file}}
+          {{$file := fileReply $.Endpoint .}}{{$replayed := replayed $.Endpoint .}}
+          {{if or .Headers $file $replayed}}
           <p class="muted small resp-label">{{$.T "ep.resHeaders"}}</p>
           <ul class="codes" role="list">
             {{if $file}}<li><code>Content-Disposition</code><span>{{$.T "ep.file.disposition"}}</span></li>{{end}}
             {{range .Headers}}<li><code>{{.Name}}</code>{{if .Description}}<span>{{.Description}}</span>{{end}}</li>{{end}}
+            {{if $replayed}}<li><code>Idempotent-Replayed</code><span>{{$.T "ep.idem.replayed"}}</span></li>{{end}}
           </ul>
           {{end}}
           {{if and $.Endpoint.Stream (eq .Status $.Endpoint.Status)}}<p class="muted small">{{if $.Endpoint.Message}}{{$.T "ep.socket.text"}}{{else}}{{$.T "ep.stream.text"}}{{end}}</p>{{end}}
@@ -239,13 +262,20 @@
           <span class="method {{methodClass .Method}}">{{.Method}}</span>
           <output id="console-url" class="console-url-text">{{.Path}}</output>
         </div>
-        {{range .Params}}{{if ne .In "cookie"}}
+        {{range .Params}}{{if and (ne .In "cookie") (not .CookieHeader)}}
         <div class="field">
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
         {{end}}{{end}}
-        {{if params . "cookie"}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
+        {{if idemKey .}}
+        <div class="field">
+          <label for="p-header-Idempotency-Key"><code>Idempotency-Key</code><span class="tag">{{$.T "ep.loc.header"}}</span></label>
+          <input id="p-header-Idempotency-Key" data-in="header" data-name="Idempotency-Key" type="text" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="idem-hint">
+          <p class="hint" id="idem-hint">{{$.T "try.idempotency"}}</p>
+        </div>
+        {{end}}
+        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>
@@ -264,6 +294,17 @@
             <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{$.T "login.show"}}" title="{{$.T "login.show"}}" aria-pressed="false">{{$.Icon "eye"}}</button>
           </div>
           <p class="hint" id="api-key-hint">{{$.T "try.key.hint"}}</p>
+        </div>
+        {{end}}
+        {{if .UploadTypes}}
+        <div class="field field-wide">
+          <label for="upload">{{$.T "try.upload"}}<span class="tag">{{$.T "ep.body"}}</span><span class="tag tag-req">{{$.T "schema.required"}}</span></label>
+          <input id="upload" type="file" accept="{{join .UploadTypes ","}}" aria-describedby="upload-hint" aria-required="true">
+          <p class="hint" id="upload-hint">{{$.T "try.upload.hint"}}</p>
+        </div>
+        <div class="field">
+          <label for="upload-type">{{$.T "try.upload.type"}}<span class="tag">Content-Type</span></label>
+          <select id="upload-type">{{range .UploadTypes}}<option>{{.}}</option>{{end}}</select>
         </div>
         {{end}}
         {{if or .Body .Message}}

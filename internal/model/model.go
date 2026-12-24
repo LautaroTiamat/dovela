@@ -138,16 +138,25 @@ type Endpoint struct {
 	Message *TypeRef `json:"message,omitempty"`
 	// FileTypes are the media types of the file that the endpoint answers
 	// with (//dovela:file), in the order declared. Output is then nil.
-	FileTypes  []string `json:"file_types,omitempty"`
-	UseCases   []string `json:"use_cases,omitempty"`
-	Errors     []string `json:"errors,omitempty"`
-	Responses  []Reply  `json:"responses"`
-	Flow       []Step   `json:"flow"`
-	Deprecated bool     `json:"deprecated,omitempty"`
-	Simulable  bool     `json:"simulable"`
+	FileTypes []string `json:"file_types,omitempty"`
+	// UploadTypes are the media types of the file that the endpoint takes as
+	// its whole body (a dovela.Upload body, //dovela:accepts), in the order
+	// declared. Body is then nil.
+	UploadTypes []string `json:"upload_types,omitempty"`
+	UseCases    []string `json:"use_cases,omitempty"`
+	Errors      []string `json:"errors,omitempty"`
+	Responses   []Reply  `json:"responses"`
+	Flow        []Step   `json:"flow"`
+	Deprecated  bool     `json:"deprecated,omitempty"`
+	Simulable   bool     `json:"simulable"`
 	// NoIdempotency reports //dovela:noidempotency on a POST or PATCH
 	// endpoint: the Idempotency-Key header is ignored, so every request runs.
 	NoIdempotency bool `json:"no_idempotency,omitempty"`
+	// IdempotencyKey reports that the docs list the Idempotency-Key header of
+	// the endpoint: dovela.json sets http.idempotency, and the endpoint is a
+	// POST or PATCH that is not NoIdempotency, a stream or a WebSocket. It
+	// only documents: HTTP_IDEMPOTENCY decides at run time.
+	IdempotencyKey bool `json:"idempotency_key,omitempty"`
 }
 
 // Param is a path, query, header or cookie parameter.
@@ -158,6 +167,20 @@ type Param struct {
 	Schema      Schema `json:"schema"`
 	Required    bool   `json:"required,omitempty"`
 	Description string `json:"description,omitempty"`
+}
+
+// CookieHeader reports whether p reads the whole Cookie header
+// (header:"Cookie", in any letter case, as header names are; DOV116 warns
+// about it). Such a parameter holds every cookie of the host, so it is
+// treated like a cookie parameter wherever cookies matter.
+func (p Param) CookieHeader() bool {
+	return p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), "Cookie")
+}
+
+// ReadsCookies reports whether e binds a cookie (cookie:"name") or the whole
+// Cookie header (see Param.CookieHeader).
+func (e *Endpoint) ReadsCookies() bool {
+	return slices.ContainsFunc(e.Params, func(p Param) bool { return p.In == "cookie" || p.CookieHeader() })
 }
 
 // TypeRef points to a schema; Name is set for named types (see Manifest.Schemas).
@@ -175,6 +198,33 @@ type Reply struct {
 	Body        *TypeRef `json:"body,omitempty"`
 	Problem     bool     `json:"problem,omitempty"`
 	Headers     []Header `json:"headers,omitempty"`
+}
+
+// Replayable reports whether the idempotency store can keep r, so that a
+// retry with the same Idempotency-Key gets it back: not a 5xx or 429, and not
+// an error answered before the key is claimed (authentication, CORS, the key
+// itself, a body that is too large, too slow or of a type not accepted).
+func (r Reply) Replayable() bool {
+	if r.Status >= 500 || r.Status == 429 {
+		return false
+	}
+	if !r.Problem || len(r.Codes) == 0 {
+		return true
+	}
+	for _, c := range r.Codes {
+		if !unclaimedCodes[c] {
+			return true
+		}
+	}
+	return false
+}
+
+// unclaimedCodes are the errors that an endpoint answers before it claims an
+// Idempotency-Key, so they are never stored.
+var unclaimedCodes = map[string]bool{
+	"invalid_api_key": true, "invalid_token": true, "insufficient_scope": true, "cors_origin_not_allowed": true,
+	"invalid_idempotency_key": true, "idempotency_in_progress": true, "idempotency_key_reused": true,
+	"body_too_large": true, "body_timeout": true, "unsupported_upload_type": true,
 }
 
 // Header is a response header that a handler documents with //dovela:header.

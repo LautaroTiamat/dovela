@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LautaroTiamat/dovela"
 	"github.com/LautaroTiamat/dovela/examples/bookstore/internal/domain"
@@ -197,6 +201,111 @@ func cell(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+// ImportBooksInput is the input of ImportBooks.
+type ImportBooksInput struct {
+	// File is the CSV file of the books.
+	File dovela.Upload `body:""`
+}
+
+// ImportResult tells how an import went.
+type ImportResult struct {
+	// Imported is the number of books added.
+	Imported int `json:"imported" example:"25"`
+}
+
+// maxImportRows caps the books of an import: the file is read in memory.
+const maxImportRows = 1000
+
+// importColumns are the columns of an import, as ExportBooks writes them
+// without the id.
+var importColumns = []string{"title", "author", "isbn", "price_cents", "stock"}
+
+// ImportBooks adds the books of a CSV file to the catalog.
+//
+// The first line names the columns: title, author, isbn, price_cents and
+// stock, in this order. A first column id, as in the export, is ignored.
+// Each other line is a book, with the rules of CreateBook. Either every book
+// is added or none is. A file holds at most 1,000 books.
+//
+//dovela:route POST /api/v1/books/import
+//dovela:accepts text/csv
+func (h *BookHandler) ImportBooks(ctx context.Context, in ImportBooksInput) (ImportResult, error) {
+	cmds, err := readBooks(in.File.Data)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	n, err := h.catalog.ImportBooks(ctx, cmds)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	return ImportResult{Imported: n}, nil
+}
+
+// readBooks reads the books of a CSV file, and checks each one as the body
+// of CreateBook is checked.
+func readBooks(data []byte) ([]ports.CreateBook, error) {
+	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\ufeff"))))
+	r.ReuseRecord = true
+	head, err := r.Read()
+	if err != nil {
+		return nil, domain.ErrInvalidBookList.WithDetail("the file has no header line")
+	}
+	skip := 0
+	if len(head) > 0 && head[0] == "id" {
+		skip = 1
+	}
+	if len(head) != skip+len(importColumns) || !slices.Equal(head[skip:], importColumns) {
+		return nil, domain.ErrInvalidBookList.WithDetail("the header must be " + strings.Join(importColumns, ","))
+	}
+	var cmds []ports.CreateBook
+	for line := 2; ; line++ {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, domain.ErrInvalidBookList.WithDetail("line " + strconv.Itoa(line) + " is not valid CSV")
+		}
+		if len(cmds) == maxImportRows {
+			return nil, domain.ErrInvalidBookList.WithDetail("the file has more than " + strconv.Itoa(maxImportRows) + " books")
+		}
+		cmd, why := bookOf(rec[skip:])
+		if why != "" {
+			return nil, domain.ErrInvalidBookList.WithDetail("line " + strconv.Itoa(line) + ": " + why)
+		}
+		cmds = append(cmds, cmd)
+	}
+	if len(cmds) == 0 {
+		return nil, domain.ErrInvalidBookList.WithDetail("the file has no books")
+	}
+	return cmds, nil
+}
+
+// isbnRe is the rule of NewBookRequest.ISBN.
+var isbnRe = regexp.MustCompile(`^[0-9]{13}$`)
+
+// bookOf reads the columns of one book, or says what is wrong with them.
+func bookOf(rec []string) (ports.CreateBook, string) {
+	title, author, isbn := strings.TrimSpace(rec[0]), strings.TrimSpace(rec[1]), strings.TrimSpace(rec[2])
+	switch {
+	case title == "" || utf8.RuneCountInString(title) > 200:
+		return ports.CreateBook{}, "the title must have 1 to 200 characters"
+	case author == "" || utf8.RuneCountInString(author) > 120:
+		return ports.CreateBook{}, "the author must have 1 to 120 characters"
+	case !isbnRe.MatchString(isbn):
+		return ports.CreateBook{}, "the ISBN must be 13 digits"
+	}
+	price, err := strconv.ParseInt(strings.TrimSpace(rec[3]), 10, 64)
+	if err != nil || price < 1 || price > 10000000 {
+		return ports.CreateBook{}, "price_cents must be a whole number from 1 to 10000000"
+	}
+	stock, err := strconv.Atoi(strings.TrimSpace(rec[4]))
+	if err != nil || stock < 0 || stock > 100000 {
+		return ports.CreateBook{}, "stock must be a whole number from 0 to 100000"
+	}
+	return ports.CreateBook{Title: title, Author: author, ISBN: isbn, PriceCents: price, Stock: stock}, ""
 }
 
 // SaleRequest is the body of a sale.

@@ -223,7 +223,7 @@ GET /api/v1/books/{id}            server   http.route, http.response.status_code
 | `dovela.memory.used` | gauge | `By` | | The memory in use at the last check, as the container measures it. |
 | `dovela.memory.pressure` | gauge | | | `1` while the memory in use is above 90 % of the limit and new requests receive `503 overloaded`. `0` otherwise. |
 | `dovela.memory.bodies` | gauge | `By` | | The memory used by the request bodies that are being read. |
-| `dovela.memory.refused` | counter | `{request}` | | Requests refused because of memory since the process started. |
+| `dovela.memory.refused` | counter | `{request}` | | Requests refused because of memory since the process started. A request whose client left, or whose time was up, while it waited for room is not counted, when the server can tell (see [memory](RESILIENCE.md#memory)). |
 | `db.client.connection.count` | up-down counter | `{connection}` | `db.client.connection.pool.name`, `db.client.connection.state` (`used`, `idle`) | With `ObservePool(name, db)`. |
 | `db.client.connection.max` | up-down counter | `{connection}` | `db.client.connection.pool.name` | The maximum number of connections in the pool (`0` means no limit). |
 | `db.client.connection.waits` | counter | `{wait}` | `db.client.connection.pool.name` | The number of times a query waited for a free connection. |

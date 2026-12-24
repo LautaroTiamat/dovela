@@ -619,6 +619,181 @@
         ]
       }
     },
+    "/api/v1/books/import": {
+      "post": {
+        "operationId": "books.import",
+        "tags": [
+          "Books"
+        ],
+        "summary": "Adds the books of a CSV file to the catalog.",
+        "description": "The first line names the columns: title, author, isbn, price_cents and stock, in this order. A first column id, as in the export, is ignored. Each other line is a book, with the rules of CreateBook. Either every book is added or none is. A file holds at most 1,000 books.",
+        "parameters": [
+          {
+            "name": "Content-Disposition",
+            "in": "header",
+            "description": "Optional. The name of the file, as in attachment; filename=\"books.csv\". The server keeps only the last element of the name, without control characters.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The file itself, as the whole body, with its media type as Content-Type.",
+          "content": {
+            "text/csv": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success: adds the books of a CSV file to the catalog.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_book_list",
+              "invalid_input"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "409": {
+            "description": "A book with this ISBN already exists.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "duplicate_isbn"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "415": {
+            "description": "The request body must be a file of a type that this operation accepts.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "unsupported_upload_type"
+            ]
+          },
+          "422": {
+            "description": "The price must be greater than zero.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_price"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "database_unavailable",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-dovela-errors": [
+          "duplicate_isbn",
+          "invalid_book_list",
+          "invalid_price"
+        ]
+      }
+    },
     "/api/v1/books/{id}/sales": {
       "post": {
         "operationId": "books.sell",
@@ -1132,6 +1307,20 @@
             "description": "Size is the page size.",
             "examples": [
               20
+            ]
+          }
+        }
+      },
+      "ImportResult": {
+        "type": "object",
+        "description": "Tells how an import went.",
+        "properties": {
+          "imported": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Imported is the number of books added.",
+            "examples": [
+              25
             ]
           }
         }

@@ -74,3 +74,4 @@
 1 trace.Start
 2 dovela.ServeFile
 2 rt.Cookie
+3 dovela.ReadUpload
