@@ -1290,6 +1290,18 @@
     var hintText = hint ? hint.textContent : "";
     var timer = 0;
     var editor = body ? jsonEditor(body, function () { clearTimeout(timer); checkBody(); }) : null;
+    // An endpoint that takes a file as its body (dovela.Upload): the file and
+    // the media type to send it with, which starts as the file's own when the
+    // endpoint accepts it. The docs take requests of up to 1 MiB, which holds
+    // a file of 700 KiB in base64.
+    var uploadEl = $("#upload", form), uploadType = $("#upload-type", form);
+    var accepted = Array.isArray(ep.upload) ? ep.upload : [];
+    var maxUpload = 700 * 1024;
+    if (uploadEl) uploadEl.addEventListener("change", function () {
+      var f = uploadEl.files && uploadEl.files[0];
+      uploadEl.removeAttribute("aria-invalid");
+      if (f && uploadType && accepted.indexOf(f.type) >= 0) uploadType.value = f.type;
+    });
 
     if (key && apiKey) key.value = apiKey;
     if (tokenEl && apiToken) tokenEl.value = apiToken;
@@ -1975,6 +1987,7 @@
           if (g[1].length) body.appendChild(block(t(g[0]), facts(g[1])));
         });
         if (ep.hasBody) body.appendChild(block(t("body"), el("p", "xf-note", "JSON")));
+        else if (accepted.length) body.appendChild(block(t("body"), el("p", "xf-note", accepted.join(", "))));
         if (usesKey || usesBearer) body.appendChild(block(t("auth"), el("p", "xf-note", authNote())));
       }
       function showPlanned(it, body) {
@@ -2262,6 +2275,14 @@
           got = true;
           body.appendChild(block(t(g[0]), facts(keys.map(function (k) { return [k, String(g[1][k])]; }))));
         });
+        if (sent.upload) {
+          // The file is described, never shown: its bytes are the reader's.
+          got = true;
+          var b64 = String(sent.upload.data || ""), size = Math.floor(b64.length * 3 / 4) - (/==$/.test(b64) ? 2 : /=$/.test(b64) ? 1 : 0);
+          body.appendChild(block(t("body"), facts([["Content-Type", sent.upload.content_type],
+            ["Content-Disposition", sent.upload.name ? 'attachment; filename="' + sent.upload.name + '"' : "-"],
+            ["Content-Length", String(size)]])));
+        }
         if (sent.body !== undefined) {
           got = true;
           body.appendChild(block(t("body"), jsonBlock(sent.body)));
@@ -2520,7 +2541,7 @@
     function simulate(button) {
       var c = collect();
       if (c.error) return showError(c.error);
-      run(button, "simulate", c.req, c.req);
+      withUpload(c.req, function (req) { run(button, "simulate", req, req); });
     }
 
     // send makes a real request: the server runs it through the application's
@@ -2530,14 +2551,32 @@
     function send(button) {
       var c = collect();
       if (c.error) return showError(c.error);
-      var payload = { path: c.req.path, query: c.req.query, headers: {} };
-      Object.keys(c.req.headers).forEach(function (k) { payload.headers[k] = c.req.headers[k]; });
-      if (key && key.value) payload.headers[ep.header] = key.value;
-      if (sentToken()) payload.headers.Authorization = "Bearer " + tokenEl.value.trim();
-      if (c.req.body !== undefined) payload.body = c.req.body;
-      run(button, "send", payload, c.req);
+      withUpload(c.req, function (req) {
+        var payload = { path: req.path, query: req.query, headers: {} };
+        Object.keys(req.headers).forEach(function (k) { payload.headers[k] = req.headers[k]; });
+        if (key && key.value) payload.headers[ep.header] = key.value;
+        if (sentToken()) payload.headers.Authorization = "Bearer " + tokenEl.value.trim();
+        if (req.body !== undefined) payload.body = req.body;
+        if (req.upload) payload.upload = req.upload;
+        run(button, "send", payload, req);
+      });
     }
 
+
+    // withUpload adds the chosen file to req, in base64, and calls next with
+    // it. An endpoint without an upload calls next at once.
+    function withUpload(req, next) {
+      if (!uploadEl) return next(req);
+      var f = uploadEl.files && uploadEl.files[0];
+      if (!f) { uploadEl.setAttribute("aria-invalid", "true"); return showError(t("pickFile")); }
+      if (f.size > maxUpload) { uploadEl.setAttribute("aria-invalid", "true"); return showError(t("fileTooLarge", String(maxUpload))); }
+      f.arrayBuffer().then(function (buf) {
+        var bytes = new Uint8Array(buf), bin = "";
+        for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        req.upload = { name: f.name, content_type: uploadType ? uploadType.value : f.type, data: btoa(bin) };
+        next(req);
+      }, function (e) { showError(t("fileUnread", e && e.message)); });
+    }
 
     // sentToken reports whether the console sends an access token.
     function sentToken() { return !!(usesBearer && tokenEl && tokenEl.value.trim()); }
@@ -2563,6 +2602,13 @@
       if (usesBearer && (sentToken() || !usesKey)) parts.push("-H", '"Authorization: Bearer $TOKEN"');
       else if (usesKey) parts.push("-H", '"' + ep.header + ': $API_KEY"');
       if (c.req.body !== undefined) parts.push("-H", q("Content-Type: application/json"), "--data", q(reindent(c.req.body, "")));
+      // An upload reads the file from disk: $FILE is its path, as the key is
+      // $API_KEY, and the type is the one chosen here.
+      if (uploadEl) {
+        var f = uploadEl.files && uploadEl.files[0];
+        parts.push("-H", q("Content-Type: " + (uploadType ? uploadType.value : accepted[0] || "")), "--data-binary", '"@$FILE"');
+        if (f && f.name) parts.push("-H", q("Content-Disposition: attachment; filename=\"" + f.name.replace(/["\\\r\n]/g, "_") + "\""));
+      }
       copy(parts.join(" "), $('[data-action="curl"]', form), t("curlCopied"));
     }
 

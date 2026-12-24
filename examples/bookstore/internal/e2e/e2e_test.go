@@ -205,6 +205,61 @@ func TestExport(t *testing.T) {
 	}
 }
 
+// The import takes a CSV file as the body: the export of the catalog goes
+// back in, a file of another type is refused before it is read, and a file
+// with a bad line adds nothing.
+func TestImport(t *testing.T) {
+	e := setup(t)
+	post := func(ct, body string, header map[string]string) (int, http.Header, map[string]any) {
+		h := map[string]string{"Content-Type": ct}
+		for k, v := range header {
+			h[k] = v
+		}
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/books/import", strings.NewReader(body))
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		res, err := e.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, res.Header, out
+	}
+	file := "\ufeffid,title,author,isbn,price_cents,stock\n" +
+		"1,Dune,Frank Herbert,9780441172719,1999,3\n" +
+		"2,Solaris,Stanislaw Lem,9780156027601,1599,5\n"
+	if status, _, out := post("text/csv; charset=utf-8", file, key); status != 200 || out["imported"] != float64(2) {
+		t.Fatalf("import: %d %v", status, out)
+	}
+	if status, _, out := e.call("GET", "/api/v1/books?author=Stanislaw+Lem", "", nil); status != 200 || out["total"] != float64(1) {
+		t.Fatalf("imported books: %d %v", status, out)
+	}
+	if status, hdr, out := post("application/json", `{}`, key); status != 415 || out["code"] != "unsupported_upload_type" || hdr.Get("Accept") != "text/csv" {
+		t.Errorf("JSON body: %d %v %v", status, hdr, out)
+	}
+	bad := "title,author,isbn,price_cents,stock\nNew,Someone,9780000000001,100,1\nBroken,Someone,123,100,1\n"
+	if status, _, out := post("text/csv", bad, key); status != 400 || out["code"] != "invalid_book_list" || !strings.Contains(out["detail"].(string), "line 3") {
+		t.Errorf("bad line: %d %v", status, out)
+	}
+	if status, _, out := e.call("GET", "/api/v1/books?author=Someone", "", nil); out["total"] != float64(0) {
+		t.Errorf("a file with a bad line added books: %d %v", status, out)
+	}
+	// One transaction: the new book before a taken ISBN is not kept.
+	dup := "title,author,isbn,price_cents,stock\nNew,Someone,9780000000001,100,1\nDune,Frank Herbert,9780441172719,1999,3\n"
+	if status, _, out := post("text/csv", dup, key); status != 409 || out["code"] != "duplicate_isbn" {
+		t.Errorf("taken ISBN: %d %v", status, out)
+	}
+	if status, _, out := e.call("GET", "/api/v1/books?author=Someone", "", nil); out["total"] != float64(0) {
+		t.Errorf("a failed import kept a book: %d %v", status, out)
+	}
+	if status, _, _ := post("text/csv", file, nil); status != 401 {
+		t.Errorf("import without a key: %d", status)
+	}
+}
+
 func (e *env) docsLogin() string {
 	e.t.Helper()
 	form := url.Values{"key": {docsKey}}

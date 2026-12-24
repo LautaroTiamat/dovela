@@ -30,6 +30,9 @@ type BookFilter struct {
 type Catalog interface {
 	// AddBook adds a book to the catalog.
 	AddBook(ctx context.Context, cmd CreateBook) (*domain.Book, error)
+	// ImportBooks adds several books atomically: all of them, or none. It
+	// returns how many it added.
+	ImportBooks(ctx context.Context, cmds []CreateBook) (int, error)
 	// Book returns one book.
 	Book(ctx context.Context, id int64) (*domain.Book, error)
 	// Books returns a page of books and the total that match the filter.

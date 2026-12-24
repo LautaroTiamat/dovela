@@ -461,7 +461,7 @@ func (a *analysis) portModels() []model.Port {
 					}
 				}
 			}
-			pm.Errors = sortedCodes(errs)
+			pm.Errors = a.documented(errs)
 			mp.Methods = append(mp.Methods, pm)
 		}
 		p.model = &mp

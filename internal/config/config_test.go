@@ -44,6 +44,8 @@ func TestParseRejects(t *testing.T) {
 		"keyword output":           {`"version": 1,`, `"version": 1, "output": "internal/type",`, "Go keyword"},
 		"keyword after its digits": {`"version": 1,`, `"version": 1, "output": "internal/1func",`, "Go keyword"},
 		"bad resilience":           {`"version": 1,`, `"version": 1, "resilience": {"retries": true},`, "unknown field"},
+		"bad http":                 {`"version": 1,`, `"version": 1, "http": {"idempotent": true},`, "unknown field"},
+		"http not an object":       {`"version": 1,`, `"version": 1, "http": true,`, "http"},
 	} {
 		_, err := config.Parse([]byte(strings.Replace(valid, c.old, c.new, 1)))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -59,6 +61,16 @@ func TestParseResilience(t *testing.T) {
 	}
 	if c, _ := config.Parse([]byte(valid)); c.Resilience.Breakers || c.Resilience.Overload {
 		t.Error("resilience is on by default")
+	}
+}
+
+func TestParseHTTP(t *testing.T) {
+	c, err := config.Parse([]byte(strings.Replace(valid, `"version": 1,`, `"version": 1, "http": {"idempotency": true},`, 1)))
+	if err != nil || !c.HTTP.Idempotency {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if c, _ := config.Parse([]byte(valid)); c.HTTP.Idempotency {
+		t.Error("http.idempotency is on by default")
 	}
 }
 

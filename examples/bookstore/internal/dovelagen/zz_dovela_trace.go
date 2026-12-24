@@ -111,6 +111,14 @@ func (d dovelaTraceCatalog) Books(p0 context.Context, p1 ports.BookFilter) ([]do
 	return r0, r1, r2
 }
 
+func (d dovelaTraceCatalog) ImportBooks(p0 context.Context, p1 []ports.CreateBook) (int, error) {
+	ctx, span := trace.Start(p0, trace.LayerApplication, "Catalog.ImportBooks")
+	span.Set("impl", d.impl)
+	r0, r1 := d.next.ImportBooks(ctx, p1)
+	span.End(r1)
+	return r0, r1
+}
+
 func (d dovelaTraceCatalog) RemoveBook(p0 context.Context, p1 int64) error {
 	ctx, span := trace.Start(p0, trace.LayerApplication, "Catalog.RemoveBook")
 	span.Set("impl", d.impl)

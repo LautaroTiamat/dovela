@@ -595,6 +595,21 @@ func TestConsumerErrors(t *testing.T) {
 	if err := c.Serve(t.Context(), files); err == nil || !strings.Contains(err.Error(), "topic pdf routes to invoices.pdf, which answers with a file") {
 		t.Fatalf("file operation: %v", err)
 	}
+	// Nor does a message carry an upload: a route to an operation that takes
+	// one is refused at startup too.
+	uploads, err := dovela.New(dovela.App{Manifest: []byte(`{"schema": 1, "generator": "dovela test",
+  "app": {"name": "Uploads", "version": "1.0.0", "module": "example.com/uploads"}, "security": {"api_key_header": "X-API-Key"},
+  "endpoints": [{"id": "books.import", "method": "POST", "path": "/import", "summary": "An import.", "security": "none", "status": 200,
+    "upload_types": ["text/csv"]}]}`), Routes: []dovela.Route{{ID: "books.import", Method: "POST", Path: "/import", Security: "none",
+		Handle: func(w http.ResponseWriter, r *http.Request) error { t.Error("the upload operation ran"); return nil }}}},
+		append(testSettings(apiKey).Options(), dovela.WithLogger(quiet()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ = NewConsumer(broker, "g", []Route{{Topic: "csv", Operation: "books.import"}})
+	if err := c.Serve(t.Context(), uploads); err == nil || !strings.Contains(err.Error(), "topic csv routes to books.import, which takes a file as its body") {
+		t.Fatalf("upload operation: %v", err)
+	}
 	// A failing subscription ends Serve with its error.
 	broker.subErr = errors.New("broker down")
 	c, _ = NewConsumer(broker, "g", []Route{{Topic: "a", Operation: "invoices.cancel"}})

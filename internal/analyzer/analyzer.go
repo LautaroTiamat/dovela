@@ -125,8 +125,8 @@ type analysis struct {
 	spotIdx    map[*ast.File]*spotIndex
 	fieldIdx   map[token.Pos]*ast.Field
 	modImports map[string][]string
-	// cookieFields are the input fields bound with cookie:"name", and the
-	// name of each: DOV703 reports them when they are logged.
+	// cookieFields are the input fields bound with cookie:"name" or
+	// header:"Cookie", and how DOV703 names each when it is logged.
 	cookieFields map[*types.Var]string
 
 	// Function values, generic instances and error helpers (dynamic.go).
@@ -135,6 +135,9 @@ type analysis struct {
 	inline       []*model.ErrorDef // errors created inside functions, by first creation
 	inlineByCode map[string]*model.ErrorDef
 	unreachedOK  map[string]bool // declared errors marked //dovela:unreached
+	// builtinWarned holds the positions where DOV401 reported an error
+	// created with one of Dovela's own codes.
+	builtinWarned map[token.Pos]bool
 	// Database statements (reachesDB): the functions whose body runs one,
 	// the callees of each function, and the functions found to reach one.
 	dbDirect    map[*types.Func]bool
@@ -152,26 +155,27 @@ func Run(opts Options) (*Result, error) {
 	}
 	a := &analysis{
 		opts: opts, root: root, module: module,
-		d:            &diags{root: root},
-		layerOf:      map[string]string{},
-		funcs:        map[*types.Func]*funcDecl{},
-		types_:       map[*types.TypeName]*typeDecl{},
-		cmaps:        map[*ast.File]ast.CommentMap{},
-		errVars:      map[*types.Var]*model.ErrorDef{},
-		cookieFields: map[*types.Var]string{},
-		ports:        map[*types.Named]*portInfo{},
-		models:       map[*types.Named]*model.Table{},
-		reachMemo:    map[*types.Func]map[string]bool{},
-		implMemo:     map[*types.Interface][]types.Type{},
-		accessMemo:   map[*types.Func][]model.TableAccess{},
-		useCases:     map[string]*model.UseCase{},
-		helpers:      map[*types.Func][]helperCode{},
-		inlineByCode: map[string]*model.ErrorDef{},
-		unreachedOK:  map[string]bool{},
-		dbDirect:     map[*types.Func]bool{},
-		calleesMemo:  map[*types.Func][]*types.Func{},
-		dbMemo:       map[*types.Func]bool{},
-		sqlHelpers:   map[*types.Func]*sqlHelperInfo{},
+		d:             &diags{root: root},
+		layerOf:       map[string]string{},
+		funcs:         map[*types.Func]*funcDecl{},
+		types_:        map[*types.TypeName]*typeDecl{},
+		cmaps:         map[*ast.File]ast.CommentMap{},
+		errVars:       map[*types.Var]*model.ErrorDef{},
+		cookieFields:  map[*types.Var]string{},
+		ports:         map[*types.Named]*portInfo{},
+		models:        map[*types.Named]*model.Table{},
+		reachMemo:     map[*types.Func]map[string]bool{},
+		implMemo:      map[*types.Interface][]types.Type{},
+		accessMemo:    map[*types.Func][]model.TableAccess{},
+		useCases:      map[string]*model.UseCase{},
+		helpers:       map[*types.Func][]helperCode{},
+		inlineByCode:  map[string]*model.ErrorDef{},
+		unreachedOK:   map[string]bool{},
+		builtinWarned: map[token.Pos]bool{},
+		dbDirect:      map[*types.Func]bool{},
+		calleesMemo:   map[*types.Func][]*types.Func{},
+		dbMemo:        map[*types.Func]bool{},
+		sqlHelpers:    map[*types.Func]*sqlHelperInfo{},
 	}
 	res := &Result{Root: root, Module: module}
 	cfg, err := config.Load(root)

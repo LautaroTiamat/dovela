@@ -41,7 +41,10 @@ type Route struct {
 	Operation string
 	// Header holds request headers added to every call, such as the API key
 	// header of a secured operation. Messages carry no credentials of their
-	// own: a message header never adds Authorization, an API key or a cookie.
+	// own: a message header never adds Authorization, Proxy-Authorization,
+	// the API key header or a cookie, even when the operation declares that
+	// header as a parameter. Header and Credentials are the only way to set
+	// them.
 	Header http.Header
 	// Credentials, when set, returns request headers added to every call
 	// after Header (replacing those of the same name). It is called for
@@ -268,6 +271,9 @@ func (c *Consumer) Serve(ctx context.Context, srv *dovela.Server) error {
 		if len(op.FileTypes) > 0 {
 			return fmt.Errorf("messaging: topic %s routes to %s, which answers with a file", t, r.Operation)
 		}
+		if len(op.UploadTypes) > 0 {
+			return fmt.Errorf("messaging: topic %s routes to %s, which takes a file as its body", t, r.Operation)
+		}
 	}
 	c.mu.Lock()
 	if c.closed || c.done != nil {
@@ -397,6 +403,21 @@ func retryable(status int) bool {
 // passedHeaders are the message headers every call receives.
 var passedHeaders = map[string]bool{"X-Request-Id": true, "Traceparent": true, "Tracestate": true, "Accept-Language": true}
 
+// credentialHeaders are the request headers that carry a caller's
+// credential, besides the API key header (apiKeyHeader). A message never
+// brings them, even to an operation that declares one as a parameter: only
+// Route.Header and Route.Credentials set them.
+var credentialHeaders = map[string]bool{"Authorization": true, "Proxy-Authorization": true, "Cookie": true}
+
+// apiKeyHeader is the API key header of srv, canonical.
+func apiKeyHeader(srv *dovela.Server) string {
+	h := srv.App().APIKeyHeader
+	if h == "" {
+		h = "X-API-Key"
+	}
+	return http.CanonicalHeaderKey(h)
+}
+
 // declared reports whether k is a header parameter of op.
 func declared(op dovela.Operation, k string) bool {
 	for _, p := range op.Params {
@@ -493,8 +514,12 @@ func (c *Consumer) handle(ctx context.Context, srv *dovela.Server, d Delivery, r
 			call.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
 		}
 	}
+	keyHeader := apiKeyHeader(srv)
 	for k, v := range d.Headers {
 		k = http.CanonicalHeaderKey(k)
+		if credentialHeaders[k] || k == keyHeader {
+			continue // the message's own credential: never used
+		}
 		if (passedHeaders[k] || declared(op, k)) && call.Header.Get(k) == "" {
 			call.Header.Set(k, v)
 		}

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/LautaroTiamat/dovela/internal/model"
+	"github.com/LautaroTiamat/dovela/internal/secretname"
 )
 
 // Security checks (rules DOV700 to DOV703). They look for common mistakes
@@ -284,75 +284,11 @@ func headerOf(parent, s ast.Stmt) bool {
 	return false
 }
 
-// secretWords are the names, as their words joined in lower case, that mark a
-// value as a secret: "Password", "password_hash", "APIKey", "x-api-key",
-// "client_secret". They are matched against the last words of a name, so
-// "PasswordChangedAt" and "TokenType" are not secrets.
-var secretWords = map[string]bool{
-	"password": true, "passwd": true, "passphrase": true, "pwd": true,
-	"passwordhash": true, "pwdhash": true,
-	"secret": true, "apikey": true, "privatekey": true, "secretkey": true, "signingkey": true,
-	"salt": true, "otp": true, "pin": true, "ssn": true, "cookie": true, "setcookie": true,
-	"cardnumber": true, "cvv": true, "cvc": true,
-}
-
-// notSecretTokens are the words that, before "token", name a value that is
-// not a credential: pagination cursors and anti-CSRF tokens.
-var notSecretTokens = map[string]bool{
-	"page": true, "next": true, "prev": true, "previous": true, "continuation": true,
-	"cursor": true, "sync": true, "resume": true, "csrf": true,
-}
-
 // secretName reports whether a Go identifier, JSON name or log key names a
-// secret.
-func secretName(name string) bool {
-	words := nameWords(name)
-	n := len(words)
-	if n == 0 {
-		return false
-	}
-	if words[n-1] == "token" {
-		return n == 1 || !notSecretTokens[words[n-2]]
-	}
-	for k := 1; k <= 3 && k <= n; k++ {
-		if secretWords[strings.Join(words[n-k:], "")] {
-			return true
-		}
-	}
-	return false
-}
+// secret. The heuristic lives in internal/secretname, which the server shares
+// for the idempotency keys of anonymous callers.
+func secretName(name string) bool { return secretname.Is(name) }
 
-// nameWords splits an identifier or key into lower-case words: camelCase,
-// acronyms (APIKey → api, key), snake_case, kebab-case and dotted names.
-func nameWords(s string) []string {
-	var words []string
-	rs := []rune(s)
-	start := -1
-	flush := func(end int) {
-		if start >= 0 && end > start {
-			words = append(words, strings.ToLower(string(rs[start:end])))
-		}
-		start = -1
-	}
-	for i, r := range rs {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			flush(i)
-			continue
-		}
-		if start < 0 {
-			start = i
-			continue
-		}
-		prev := rs[i-1]
-		switch {
-		case unicode.IsUpper(r) && (unicode.IsLower(prev) || unicode.IsDigit(prev)):
-			flush(i) // fooBar
-			start = i
-		case unicode.IsUpper(prev) && unicode.IsUpper(r) && i+1 < len(rs) && unicode.IsLower(rs[i+1]):
-			flush(i) // APIKey: the K starts a word
-			start = i
-		}
-	}
-	flush(len(rs))
-	return words
-}
+// nameWords splits an identifier or key into lower-case words (see
+// secretname.Words).
+func nameWords(s string) []string { return secretname.Words(s) }

@@ -113,6 +113,7 @@ Cada problema de entrada recibe un documento de problema (`application/problem+j
 | 400 | `body_timeout` | El cuerpo no llegó dentro de `HTTP_READ_TIMEOUT` porque el cliente lo envió demasiado lento. |
 | 413 | `body_too_large` | El cuerpo supera `HTTP_MAX_BODY_BYTES`. |
 | 415 | `unsupported_content_encoding` | El cuerpo tiene un `Content-Encoding` distinto de `identity`. |
+| 415 | `unsupported_upload_type` | El cuerpo de una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) se envía sin `Content-Type`, o con un tipo que `//dovela:accepts` no declara. La cabecera `Accept` enumera los tipos aceptados. |
 | 503 | `overloaded` | Los cuerpos que se están leyendo ya ocupan todo `HTTP_BODY_MEMORY` (ver [Resiliencia](RESILIENCE.md#memoria)). |
 
 [CONVENTIONS.md](CONVENTIONS.md#errores) explica cómo tus propios errores se convierten en documentos de problema.

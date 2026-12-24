@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -225,8 +226,27 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		po.set("schema", Schema(&s))
 		params = append(params, po)
 	}
+	if len(ep.UploadTypes) > 0 && !hasHeaderParam(ep, "Content-Disposition") {
+		// The name of an uploaded file (dovela.Upload.Name).
+		params = append(params, newObj().set("name", "Content-Disposition").set("in", "header").
+			set("description", uploadDisposition).set("schema", newObj().set("type", "string")))
+	}
+	idem := ep.IdempotencyKey
+	if idem && !hasHeaderParam(ep, idempotencyKeyHeader) {
+		params = append(params, newObj().set("name", idempotencyKeyHeader).set("in", "header").
+			set("description", "Runs the request only once for this key: a repeated request with the same key gets the stored response. Use a new key, such as a UUID, for each operation.").
+			set("schema", newObj().set("type", "string").set("minLength", 1).set("maxLength", 255).set("pattern", "^[ -~]+$")))
+	}
 	if len(params) > 0 {
 		op.set("parameters", params)
+	}
+	if len(ep.UploadTypes) > 0 {
+		// The bytes of a file, in one of the accepted types.
+		content := newObj()
+		for _, t := range ep.UploadTypes {
+			content.set(t, newObj().set("schema", newObj().set("type", "string").set("format", "binary")))
+		}
+		op.set("requestBody", newObj().set("required", true).set("description", uploadBody).set("content", content))
 	}
 	if ep.Body != nil {
 		op.set("requestBody", newObj().set("required", true).set("content",
@@ -273,7 +293,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		case r.Body != nil:
 			ro.set("content", newObj().set("application/json", newObj().set("schema", typeRef(r.Body))))
 		}
-		if len(r.Headers) > 0 || file {
+		// Responses that the idempotency store keeps can be replays; a 409 of
+		// a key in progress tells when to retry.
+		replayed := idem && r.Replayable()
+		retry := idem && r.Problem && slices.Contains(r.Codes, "idempotency_in_progress")
+		if len(r.Headers) > 0 || file || replayed || retry {
 			hs := newObj()
 			if file {
 				hs.set("Content-Disposition", newObj().set("description", fileDisposition).set("schema", newObj().set("type", "string")))
@@ -284,6 +308,14 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 					ho.set("description", h.Description)
 				}
 				hs.set(h.Name, ho.set("schema", newObj().set("type", "string")))
+			}
+			if replayed && !declaresHeader(&r, replayedHeader) {
+				hs.set(replayedHeader, newObj().set("description", "true when this is the stored response of an earlier request with the same Idempotency-Key.").
+					set("schema", newObj().set("type", "string").set("enum", []string{"true"})))
+			}
+			if retry && !declaresHeader(&r, "Retry-After") {
+				hs.set("Retry-After", newObj().set("description", "Sent with idempotency_in_progress: the seconds to wait before a retry.").
+					set("schema", newObj().set("type", "integer")))
 			}
 			ro.set("headers", hs)
 		}
@@ -509,3 +541,30 @@ func Tags(m *model.Manifest) []string {
 
 // fileDisposition documents the Content-Disposition of a file response.
 const fileDisposition = "attachment, or inline for types that browsers show safely, with the file name."
+
+// The descriptions of an upload (dovela.Upload): its body and the header
+// that names it.
+const (
+	uploadBody        = "The file itself, as the whole body, with its media type as Content-Type."
+	uploadDisposition = "Optional. The name of the file, as in attachment; filename=\"books.csv\". The server keeps only the last element of the name, without control characters."
+)
+
+// The headers of idempotency keys (dovela.WithIdempotency), which the docs
+// list when the manifest says that an endpoint accepts them.
+const (
+	idempotencyKeyHeader = "Idempotency-Key"
+	replayedHeader       = "Idempotent-Replayed"
+)
+
+// hasHeaderParam reports whether ep binds the header name itself.
+func hasHeaderParam(ep *model.Endpoint, name string) bool {
+	return slices.ContainsFunc(ep.Params, func(p model.Param) bool {
+		return p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), name)
+	})
+}
+
+// declaresHeader reports whether r documents the response header name
+// (//dovela:header).
+func declaresHeader(r *model.Reply, name string) bool {
+	return slices.ContainsFunc(r.Headers, func(h model.Header) bool { return strings.EqualFold(h.Name, name) })
+}

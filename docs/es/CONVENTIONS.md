@@ -24,7 +24,8 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
   "rules": { "allowUndocumented": false },
   "simulation": { "disabled": false },
   "database": { "outages": true, "conflicts": true },
-  "resilience": { "breakers": true, "overload": true }
+  "resilience": { "breakers": true, "overload": true },
+  "http": { "idempotency": true }
 }
 ```
 
@@ -42,6 +43,7 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
 | `database.conflicts` | Documenta `503 transaction_conflict` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `gormdovela` o `sqldovela` y un paquete de dialecto. Estos paquetes devuelven esa respuesta cuando el servidor de base de datos aborta una transacción por un conflicto con otra transacción (consulta [DATABASES.md](DATABASES.md#conflictos)). Desactivado por defecto. |
 | `resilience.breakers` | Genera un circuit breaker alrededor de cada llamada a un puerto de salida. También documenta `503 dependency_unavailable` en los endpoints que llaman a un puerto de salida. Consulta [RESILIENCE.md](RESILIENCE.md). Desactivado por defecto. Cuando está desactivado, el código generado no cambia. |
 | `resilience.overload` | Documenta `503 overloaded` en cada endpoint. Úsalo en los servicios que configuran `HTTP_MAX_IN_FLIGHT` o que se ejecutan con un límite de memoria, porque la guarda de memoria también devuelve esta respuesta. Solo cambia la documentación. Desactivado por defecto. |
+| `http.idempotency` | Documenta la cabecera `Idempotency-Key` en cada endpoint `POST` y `PATCH` que la acepta. También documenta la cabecera de respuesta `Idempotent-Replayed` y los errores `400 invalid_idempotency_key`, `409 idempotency_in_progress`, `422 idempotency_key_reused` y `503 dependency_unavailable`. Actívalo cuando el servicio se ejecuta con `HTTP_IDEMPOTENCY` activada (consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#en-la-documentación-y-en-openapi)). Solo cambia la documentación. Desactivado por defecto. |
 
 Los campos desconocidos se rechazan. Así se evita que una errata desactive una configuración sin aviso. El archivo se comprueba antes que nada, y sus problemas se informan como DOV001. El archivo debe cumplir estas reglas:
 
@@ -110,9 +112,9 @@ Devuelve la variable tal cual, o una copia con más contexto. Estos métodos cre
 - `.WithRetryAfter(5 * time.Second)` envía una cabecera `Retry-After`, redondeada hacia arriba a segundos enteros. Está pensada para `fault.Unavailable` y `fault.RateLimited`. Una duración de cero o menos quita la cabecera.
 - `.WithExtension("legacy_code", "204")` agrega un miembro al objeto `extensions` del documento de problema. Consulta [extensiones de error](#extensiones-de-error).
 
-También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
+También puedes construir una variable a partir de otra, como en `var ErrSoldOut = ErrOutOfStock.WithDetail("…")`. La nueva variable comparte el código de la original. Una variable que es otro error, como en `var ErrMissing = domain.ErrBookNotFound`, o que lo envuelve, como en `var ErrMissing = fmt.Errorf("catalog: %w", domain.ErrBookNotFound)`, también representa ese error. Con varios verbos `%w`, representa el error del primero. Una variable que el código asigna otra vez no es una copia: los endpoints que la devuelven documentan cada error guardado en ella. `errors.Is(err, ErrBookNotFound)` coincide con todas estas copias, porque compara códigos. Para las pruebas y los logs, `fault.CodeOf(err)` devuelve el código del primer error de `fault` en la cadena, o `""` si no hay ninguno. `fault.KindOf(err)` devuelve su tipo, o `fault.KindInternal` si no hay ninguno. `fault.As(err)` devuelve ese error de `fault` en sí, y `false` si no hay ninguno.
 
-El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Una comparación, como `errors.Is(err, ErrBookNotFound)` o `err == ErrBookNotFound`, no cuenta como devolver el error, salvo que la rama devuelva el error comparado. El analizador también sigue las funciones guardadas en tablas y en campos de structs, y las llamadas a través de parámetros de tipo (ver [DOV403](RULES.md)). Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, se documenta con su estado cuando su código es constante, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud. El análisis no depende de los valores. [Errores del código compartido](#errores-del-código-compartido) explica qué significa esto para el código que atiende a muchos recursos.
+El analizador sigue las llamadas desde cada handler hacia los casos de uso, los puertos y el dominio. Registra qué errores puede devolver cada endpoint. Esos errores aparecen en las respuestas del endpoint, en OpenAPI (`x-dovela-errors`) y como salidas en el diagrama de flujo. Una comparación, como `errors.Is(err, ErrBookNotFound)` o `err == ErrBookNotFound`, no cuenta como devolver el error, salvo que la rama devuelva el error comparado. El analizador también sigue las funciones y los errores guardados en tablas y en campos de structs, y las llamadas a través de interfaces y de parámetros de tipo (ver [DOV403](RULES.md) y [DOV404](RULES.md)). Un error creado dentro de una función, como en `return fault.NotFound("x", "…")`, se documenta con su estado cuando su código es constante, y se informa una advertencia DOV400. Cualquier otro error se convierte en un `500 internal_error`. La respuesta muestra solo un mensaje genérico, y el error se registra en el log con el ID de la solicitud. El análisis no depende de los valores. [Errores del código compartido](#errores-del-código-compartido) explica qué significa esto para el código que atiende a muchos recursos.
 
 ### Extensiones de error
 
@@ -261,7 +263,7 @@ La entrada es un tipo struct con nombre, pasado por valor. El tipo del handler, 
 - El **método** es `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` u `OPTIONS`. No importa si está en mayúsculas o en minúsculas.
 - La **ruta** usa los patrones de `net/http`. Estos incluyen `{id}`, `{path...}` (solo como último segmento) y `{$}` (solo al final). Un comodín debe ocupar un segmento entero, y su nombre debe ser un identificador de Go. No se admiten espacios, `?` ni `#`.
 - La **primera oración** del comentario de documentación se convierte en el resumen, sin el nombre del método al principio. Por ejemplo, `GetBook devuelve un libro.` da `Devuelve un libro.` El resto del comentario se convierte en la descripción. Las líneas en blanco separan párrafos.
-- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. Hay dos excepciones. Los valores de `Vary` se agregan a los propios del framework, así que se mantienen los valores que este necesita. `Content-Type` y `Content-Length` siempre describen el cuerpo JSON, así que los valores que fija el handler se reemplazan (DOV115). Para enviar otro tipo de contenido, devuelve un [archivo](#archivos). Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
+- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. Hay dos excepciones. Los valores de `Vary` se agregan a los propios del framework, así que se mantienen los valores que este necesita. `Content-Type` y `Content-Length` siempre describen el cuerpo JSON, así que los valores que fija el handler se reemplazan (DOV115). Para enviar otro tipo de contenido, devuelve un [archivo](#archivos). Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Una respuesta así se envía sin el `Content-Length` que fija el handler, porque no la sigue ningún cuerpo. Un `304` lo mantiene, porque allí puede describir la representación. Un `Status` menor que 200 o mayor que 999 no es un estado HTTP final: el cliente recibe `500 internal_error`, y el log dice por qué. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
 - **IDs y etiquetas.** El ID del endpoint tiene la forma `<recurso>.<acción>`. El recurso sale del nombre del tipo sin `Handler`, en plural y en snake case. La acción sale del nombre del método sin el recurso. Por ejemplo, `BookHandler.CreateBook` se convierte en `books.create`, y `BookHandler.ListBooks` se convierte en `books.list`. El ID es estable y aparece en OpenAPI, en las trazas y en los logs. Para cambiarlo, usa `//dovela:id books.add`. La etiqueta es el grupo del endpoint en la documentación. Por defecto, es el recurso en plural (`Books`). Para cambiarla, usa `//dovela:tag Name`.
 - Un método exportado de un tipo handler cuyo primer parámetro es un `context.Context` debe tener una ruta. Si no la tiene, se informa el error DOV102. Si el método no es un endpoint, márcalo con `//dovela:ignore`.
 
@@ -278,6 +280,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:response 304 Description` | Declara otro estado que devuelve el handler. Es un estado 2xx o 3xx, distinto del estado por defecto. Los estados 2xx distintos de 204 y 205 llevan la salida. Los estados 204, 205 y 304 nunca tienen cuerpo. Los demás estados 3xx solo tienen cuerpo cuando el handler lo fija. Repite la directiva para cada estado. Requiere un handler que devuelva `dovela.Response[T]`. |
 | `//dovela:header ETag Description` | Declara una cabecera de las respuestas de éxito. Repite la directiva para cada cabecera. Requiere un handler que devuelva `dovela.Response[T]`. |
 | `//dovela:file text/csv application/pdf` | Declara los tipos de contenido del archivo con el que responde el handler. Es obligatoria con `dovela.File`. Ver [Archivos](#archivos). |
+| `//dovela:accepts text/csv application/pdf` | Declara los tipos de contenido del archivo que el handler recibe como cuerpo. Es obligatoria con `dovela.Upload`. Ver [Subidas de archivos](#subidas-de-archivos). |
 | `//dovela:id resource.action` | Reemplaza el ID del endpoint. El ID tiene al menos dos palabras separadas por puntos. Cada palabra empieza con una letra minúscula y contiene solo letras minúsculas, dígitos y `_`. |
 | `//dovela:tag Name` | Reemplaza el grupo de la documentación. El nombre empieza con una letra, seguida de hasta 40 letras, dígitos, espacios, `_` o `-`. |
 | `//dovela:deprecated` | Marca el endpoint como obsoleto en la documentación y en OpenAPI. |
@@ -293,7 +296,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 
@@ -325,7 +328,7 @@ type SellBookInput struct {
 | `query:"name"` | parámetro de consulta | los mismos tipos, más punteros (valores opcionales) y slices (`?tag=a&tag=b`) |
 | `header:"Name"` | cabecera de la solicitud | los mismos tipos que query, salvo slices |
 | `cookie:"name"` | una cookie de la solicitud | los mismos tipos que header |
-| `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON |
+| `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON, o `dovela.Upload` para un archivo (ver [Subidas de archivos](#subidas-de-archivos)) |
 
 Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación no envía cookies, y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
 
@@ -418,9 +421,9 @@ func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) 
 - **Nombre.** Dovela conserva solo la parte del nombre que sigue a la última `/` o `\`. Los caracteres de control y de formato, y los caracteres `<>:"|?*`, se convierten en `_`. Nunca se eliminan, así que `report.pdf\x00.html` no se convierte en `report.pdf.html`. Se quitan los espacios y los puntos de los extremos, y un nombre de más de 255 bytes se recorta, conservando su extensión. Un nombre con caracteres fuera de ASCII se envía dos veces: como un nombre ASCII con `_` en su lugar, y como `filename*` en UTF-8 (RFC 8187). Un nombre vacío no envía nombre, y el navegador elige uno. Dovela no comprueba que la extensión del nombre coincida con el tipo de contenido.
 - **Mostrado o guardado.** Un archivo es un adjunto, que el navegador guarda. Con `Inline: true`, el navegador lo muestra, pero solo para PDF, texto plano, CSV e imágenes PNG, JPEG, GIF, WebP y AVIF. El navegador decide igual: Chrome y Firefox guardan un archivo CSV aunque sea en línea. No uses `Inline` para un PDF que subió un usuario: el navegador lo mostraría bajo la dirección de la API.
 - **Tipos activos.** Cualquier otro tipo, como HTML, SVG, XML o JavaScript, es siempre un adjunto, aun con `Inline`. Además recibe `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` y `X-Frame-Options: DENY`. Un navegador que muestra un archivo así de todos modos no ejecuta ningún script en él. Un handler que fija alguna de esas cabeceras en un archivo así recibe `500 internal_error`. El handler de un PDF, texto, CSV o imagen puede fijar las dos cabeceras, para mostrar el archivo en un marco de su propio front end. Conserva el resto de la política de la API y cambia solo `frame-ancestors`: envía `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'` con `X-Frame-Options: SAMEORIGIN`. Para un PDF en línea, conserva también `object-src 'self'`: `default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'`. Dovela envía tal cual la política que fija el handler, así que una política sin `default-src 'none'` pierde esa protección. Un PDF en línea sin política propia recibe `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, porque algunos navegadores muestran un PDF como un objeto de la página.
-- **Tamaño y tiempo.** `HTTP_MAX_FILE_BYTES` (16 MiB por defecto) es el archivo más grande con el que puede responder un handler. Un archivo más grande no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. El handler arma el archivo dentro de `HTTP_REQUEST_TIMEOUT`. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el tamaño del archivo se toma de ese presupuesto mientras se escribe. El espacio que ocupa el cuerpo de la misma solicitud cuenta para el archivo, así que un `POST` que responde con un archivo necesita espacio solo para el mayor de los dos. Cuando el presupuesto está lleno, el cliente recibe `503 overloaded` con `Retry-After`. Toda la respuesta debe escribirse dentro de `HTTP_WRITE_TIMEOUT` (35 segundos), que también cuenta el tiempo del handler. A 1 MB por segundo, 16 MiB tardan unos 17 segundos. Para archivos más grandes o clientes lentos, guarda el archivo en un almacenamiento de objetos y responde con una redirección `303`, como arriba.
+- **Tamaño y tiempo.** `HTTP_MAX_FILE_BYTES` (16 MiB por defecto) es el archivo más grande con el que puede responder un handler. Un archivo más grande no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. El handler arma el archivo dentro de `HTTP_REQUEST_TIMEOUT`. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el tamaño del archivo se toma de ese presupuesto mientras se escribe. El espacio que ocupa el cuerpo de la misma solicitud cuenta para el archivo, así que un `POST` que responde con un archivo necesita espacio solo para el mayor de los dos. Cuando el presupuesto está lleno, el cliente recibe `503 overloaded` con `Retry-After`. Un cliente que se desconecta mientras su archivo espera espacio queda en el log con `499`, y una solicitud cuyo `HTTP_REQUEST_TIMEOUT` vence mientras espera recibe `503 timeout`. Ninguno de los dos cuenta como un rechazo por memoria. Toda la respuesta debe escribirse dentro de `HTTP_WRITE_TIMEOUT` (35 segundos), que también cuenta el tiempo del handler. A 1 MB por segundo, 16 MiB tardan unos 17 segundos. Para archivos más grandes o clientes lentos, guarda el archivo en un almacenamiento de objetos y responde con una redirección `303`, como arriba.
 - **Solicitudes.** Una solicitud `HEAD` recibe las cabeceras sin los bytes. `Range` se ignora: el cliente siempre recibe el archivo completo con `200`. `Accept` se ignora, como en JSON. Para que el cliente elija un formato, usa un campo de entrada, como ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. Cuando `Data` ya está comprimido, el handler puede fijar `Content-Encoding`. `Content-Length` es entonces el tamaño de los bytes comprimidos.
-- **Documentación.** OpenAPI y la documentación describen la respuesta de éxito por tipo de contenido, como contenido binario, con su cabecera `Content-Disposition`. La consola de la documentación y las simulaciones muestran el nombre, el tipo y el tamaño del archivo, no sus bytes.
+- **Documentación.** OpenAPI y la documentación describen la respuesta de éxito por tipo de contenido, como contenido binario, con su cabecera `Content-Disposition`. La consola de la documentación y las simulaciones muestran el nombre, el tipo y el tamaño de un archivo, no sus bytes, sea cual sea el estado de la respuesta. Los errores son documentos de problema, y la consola los muestra como siempre.
 - **Transportes.** gRPC y la mensajería no llevan archivos. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
 
 Dovela acepta cualquier tipo de contenido: envía los bytes, y la aplicación los arma. Sirve cualquier biblioteca para PDF, hojas de cálculo o códigos de barras. Estos son los tipos habituales:
@@ -454,6 +457,71 @@ link.click();
 setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 ```
 
+### Subidas de archivos
+
+Un handler puede recibir un archivo como cuerpo de la solicitud, como un CSV para importar, un PDF o una imagen. Su entrada vincula un campo de tipo `dovela.Upload` con `body:""`. Una subida contiene el nombre, el tipo de contenido y los bytes del archivo. La directiva `//dovela:accepts` enumera los tipos de contenido que acepta el handler (DOV117).
+
+```go
+// ImportBooksInput is the input of ImportBooks.
+type ImportBooksInput struct {
+	// File is the CSV file of the books.
+	File dovela.Upload `body:""`
+}
+
+// ImportBooks adds the books of a CSV file to the catalog.
+//
+//dovela:route POST /api/v1/books/import
+//dovela:accepts text/csv
+func (h *BookHandler) ImportBooks(ctx context.Context, in ImportBooksInput) (ImportResult, error) {
+	rows, err := csv.NewReader(bytes.NewReader(in.File.Data)).ReadAll()
+	if err != nil {
+		return ImportResult{}, ErrInvalidBookList
+	}
+	n, err := h.catalog.ImportBooks(ctx, rows)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	return ImportResult{Imported: n}, nil
+}
+```
+
+El cliente envía los bytes del archivo como cuerpo, con el tipo de contenido del archivo en `Content-Type`. El nombre del archivo es opcional. Va en `Content-Disposition`.
+
+```sh
+curl -X POST https://api.example.com/api/v1/books/import \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: text/csv' \
+  -H 'Content-Disposition: attachment; filename="books.csv"' \
+  --data-binary @books.csv
+```
+
+- **Tipo.** `Content-Type` debe ser uno de los tipos que declara `//dovela:accepts`, enviado una sola vez. La comparación no distingue mayúsculas de minúsculas, y el tipo puede ir seguido de parámetros como un charset. `Upload.ContentType` contiene el tipo con sus parámetros, en una forma normalizada. Un tipo ausente, mal formado o no declarado recibe `415 unsupported_upload_type` antes de que se lea el cuerpo. La respuesta enumera los tipos aceptados en su cabecera `Accept` y en el detalle del problema. Un cuerpo JSON mantiene `400 unsupported_media_type`.
+- **Nombre.** `Upload.Name` es el parámetro `filename` de `Content-Disposition`. Un nombre en UTF-8 se puede enviar como `filename*` (RFC 8187). Dovela limpia el nombre como limpia `File.Name`: conserva solo la parte que sigue a la última `/` o `\`, y los caracteres de control y los caracteres `<>:"|?*` se convierten en `_`. También quita los espacios y los puntos del principio y del final, así que un nombre como `..` queda vacío. Un nombre de más de 255 bytes se acorta, y se conserva una extensión de hasta 16 bytes. El nombre queda vacío cuando el cliente no envía ninguno o cuando no queda nada. El nombre es solo una etiqueta: nunca lo uses como ruta, y nunca confíes en su extensión.
+- **Contenido.** Dovela comprueba el tipo que declara el cliente, no los bytes. Comprueba el contenido antes de confiar en él: analiza el CSV, decodifica la imagen o abre el PDF con una biblioteca pensada para archivos de usuarios. No devuelvas un archivo subido tal como llegó, porque puede contener HTML o un script. Si la aplicación debe devolver el archivo, responde con un `dovela.File` sin `Inline`, o guarda el archivo en un almacenamiento de objetos de otro dominio. Consulta [Archivos](#archivos).
+- **Tamaño y tiempo.** El archivo se lee en memoria, como un cuerpo JSON. `HTTP_MAX_BODY_BYTES` (1 MiB por defecto) es el archivo más grande, y uno más grande recibe `413 body_too_large`. Sube este valor en una aplicación que recibe archivos más grandes. El valor se aplica a todos los endpoints. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el archivo ocupa lugar en ese presupuesto, y una solicitud que no encuentra lugar a tiempo recibe `503 overloaded`. Un archivo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Un cuerpo vacío recibe `400 body_required`. Un cuerpo que termina antes de su `Content-Length` recibe `400 invalid_input`, así que el handler nunca recibe una parte de un archivo.
+- **Formularios.** Dovela no lee formularios (`multipart/form-data` ni `application/x-www-form-urlencoded`), y `//dovela:accepts` no puede declararlos. Una página de otro sitio puede enviar un formulario sin consultar antes al navegador, con las cookies del usuario. Un cuerpo crudo con su propio tipo no se puede enviar de esa forma, salvo `text/plain`. Por eso, DOV117 advierte cuando un endpoint que lee una cookie acepta `text/plain`.
+- **Idempotencia.** Con un `Idempotency-Key`, la huella de una subida cubre su tipo y su nombre, además de sus bytes. Una solicitud con un tipo no aceptado, un cuerpo vacío o un cuerpo demasiado grande o demasiado lento se rechaza antes de reservar la clave, así que la clave queda libre para un reintento corregido. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md).
+- **Reglas.** DOV117 informa una subida sin `//dovela:accepts`, la directiva sin una subida, un campo `*dovela.Upload`, reglas `validate` en una subida y tipos de contenido que no son exactos, como `text/*` o `text/csv; charset=utf-8`. Una subida junto a otro campo de cuerpo es un segundo cuerpo, que informa DOV106. Una subida en un endpoint `GET`, `HEAD` o `DELETE` es un cuerpo no permitido (DOV109). Un `dovela.Upload` dentro de un cuerpo JSON, como un campo de un struct, es una advertencia de DOV117: se decodifica desde JSON con sus datos en base64, y no recibe nombre ni tipo de contenido de la solicitud. Consulta [RULES.md](RULES.md#endpoints).
+- **Documentación.** OpenAPI describe el cuerpo de la solicitud por tipo de contenido, como contenido binario, con la cabecera opcional `Content-Disposition`. La consola de la documentación tiene un campo de archivo y una lista de los tipos aceptados. Envía archivos de hasta 700 KiB, y muestra su nombre, su tipo y su tamaño, nunca sus bytes. Las simulaciones hacen lo mismo.
+- **Transportes.** gRPC y la mensajería no llevan subidas. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
+
+Un front end envía el objeto de archivo de un `<input type="file">` como cuerpo de `fetch`. Fija `Content-Type` en el tipo que acepta el endpoint: los navegadores adivinan el tipo a partir de la extensión, y Windows puede informar un archivo CSV como `application/vnd.ms-excel`. Para un front end en otro origen, Dovela permite la cabecera de solicitud `Content-Disposition` por CORS cuando un endpoint recibe subidas.
+
+```js
+const file = document.querySelector("#books").files[0];
+const name = encodeURIComponent(file.name).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+const res = await fetch("/api/v1/books/import", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "text/csv",
+    "Content-Disposition": `attachment; filename*=UTF-8''${name}`,
+  },
+  body: file,
+});
+if (!res.ok) throw new Error(`import failed: ${res.status}`);
+```
+
 ### Respuestas documentadas
 
 Cada endpoint documenta su respuesta de éxito y los errores de tu código. También documenta los errores que el propio framework devuelve para ese endpoint.
@@ -463,6 +531,7 @@ Cada endpoint documenta su respuesta de éxito y los errores de tu código. Tamb
 | `invalid_input` | 400 | El endpoint tiene parámetros o un cuerpo, o es un WebSocket que recibe mensajes. |
 | `invalid_json`, `body_required` | 400 | El endpoint tiene un cuerpo, o es un WebSocket que recibe mensajes. |
 | `unsupported_media_type`, `body_timeout` | 400 | El endpoint tiene un cuerpo. |
+| `unsupported_upload_type` | 415 | El endpoint recibe una [subida de archivo](#subidas-de-archivos). |
 | `body_too_large` | 413 | El endpoint tiene un cuerpo. |
 | `invalid_api_key` | 401 | El endpoint acepta claves de API. |
 | `invalid_token` / `auth_unavailable` | 401 / 503 | El endpoint acepta tokens bearer. |
@@ -475,7 +544,7 @@ Cada endpoint documenta su respuesta de éxito y los errores de tu código. Tamb
 | `too_many_streams` | 429 | Streams de eventos y WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
 
-Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`.
+Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`. Un endpoint que recibe una [subida de archivo](#subidas-de-archivos) documenta `invalid_input`, `body_required`, `body_timeout`, `body_too_large` y `unsupported_upload_type`, pero no `invalid_json` ni `unsupported_media_type`.
 
 ### Solicitudes condicionales (ETag)
 
@@ -712,10 +781,10 @@ func (s *BookService) Books(ctx context.Context, p page.Request) (page.Result[do
 }
 ```
 
-Dos límites mantienen completa la documentación:
+Dos reglas mantienen la documentación completa y exacta:
 
 - **Dentro del código genérico, llega a un puerto a través de un parámetro de tipo.** El analizador sigue una llamada a través de un parámetro de tipo en cada instancia. Con `type getter[T any, S finder[T]] struct{ store S }`, donde `finder` es una interfaz genérica de la capa de aplicación, la instancia `getter[domain.Book, ports.BookStore]` documenta los errores del almacén de libros. Un campo cuyo tipo es una interfaz genérica con parámetros de tipo como argumentos, como en `store finder[T]`, puede contener cualquier implementación. El analizador no sigue una llamada a través de él, y DOV403 informa la llamada. Una llamada al puerto desde código concreto, como arriba, siempre se sigue.
-- **No guardes errores en campos de structs.** Devuelve la variable del error, o pásala como argumento, como hace `gormdovela.Get`. Un error guardado en un campo, como en `return nil, r.notFound`, llega al cliente, pero ningún endpoint lo documenta. Cuando solo un constructor nombra un error así, DOV404 lo informa.
+- **Devuelve la variable del error en lugar de un campo.** Un error guardado en un campo de un struct, como en `&repo[domain.Book]{notFound: domain.ErrBookNotFound}`, cuenta para cada lectura del campo, como en `return nil, r.notFound`. Cuando las instancias de un mismo tipo genérico guardan errores distintos en el mismo campo, cada endpoint que lee el campo los documenta todos. Devuelve la variable del error, o pásala como argumento, como hace `gormdovela.Get`, para que cada endpoint documente solo sus propios errores.
 
 ### Un generador propio
 
@@ -743,10 +812,11 @@ test -z "$(git status --porcelain)" || { git status --short; exit 1; }
 
 ### Errores del código compartido
 
-La documentación de los errores no depende de los valores. El analizador reúne todos los errores que una función puede devolver, sean cuales sean sus argumentos. Esto tiene tres consecuencias para el código compartido:
+La documentación de los errores no depende de los valores. El analizador reúne todos los errores que una función puede devolver, sean cuales sean sus argumentos. Esto tiene cuatro consecuencias para el código compartido:
 
 - **Un puerto compartido documenta los errores de todos los recursos.** Un puerto como `Masters.Create(ctx, resource, values)` atiende a todos los recursos. Cada endpoint que lo llama documenta los errores de todos los recursos. La documentación está completa, pero un endpoint puede listar errores que su recurso nunca devuelve.
 - **Una tabla de funciones documenta los errores de todas sus funciones.** El analizador sigue las funciones que las capas guardan en una variable de nivel de paquete o en un campo de un struct, como un `map[string]func(context.Context) error` con una función para cada recurso. Cada endpoint que lee la tabla documenta los errores de todas las funciones que contiene. DOV403 informa un valor de función que el analizador no puede seguir, como uno que fija `main`. Indica los errores de esa llamada con `//dovela:returns`. Un valor de función que no devuelve un error, como `conv` más arriba, nunca se informa.
+- **Una tabla de errores documenta todos sus errores.** Un error que las capas guardan en una variable de nivel de paquete o en un campo de un struct cuyo tipo contiene errores, como en `var byCode = map[int]error{1: ErrTooBig}`, cuenta para cada lectura de la variable o del campo. Una comparación con la tabla no cuenta, ni tampoco un bucle que solo compara sus valores, como en `for _, e := range retryable { if errors.Is(err, e) { return true } }`.
 - **Para los errores exactos de cada recurso, da a cada recurso su propio camino por el código.** Escribe un método de puerto, o un método de caso de uso, para cada recurso. Un generador puede escribir estos métodos.
 
 Una violación de una clave única o de una clave foránea que el adaptador de salida no traduce se convierte en `500 internal_error`. Tradúcela a un error del dominio declarado como variable de nivel de paquete. Así, cada endpoint que llega al adaptador lo documenta. Con GORM, `gormdovela.Applied` traduce las claves duplicadas (consulta [Funciones auxiliares de repositorio](#funciones-auxiliares-de-repositorio)), y `gorm.ErrForeignKeyViolated` informa una violación de clave foránea. Con `database/sql`, lee el número de error del driver. Estos números son 2601 y 2627 (clave duplicada) y 547 (clave foránea o restricción check) en SQL Server, 23505 y 23503 en PostgreSQL, y 1062, 1451 y 1452 en MySQL.

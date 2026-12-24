@@ -41,6 +41,22 @@ func (s *CatalogService) AddBook(ctx context.Context, cmd ports.CreateBook) (*do
 	return book, nil
 }
 
+// ImportBooks adds several books in one transaction: all of them, or none.
+func (s *CatalogService) ImportBooks(ctx context.Context, cmds []ports.CreateBook) (int, error) {
+	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		for _, cmd := range cmds {
+			if _, err := s.AddBook(ctx, cmd); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(cmds), nil
+}
+
 // Book returns one book.
 func (s *CatalogService) Book(ctx context.Context, id int64) (*domain.Book, error) {
 	return s.books.FindByID(ctx, id)

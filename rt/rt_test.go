@@ -1,7 +1,9 @@
 package rt_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -339,6 +341,27 @@ type timeoutReader struct{}
 
 func (timeoutReader) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
 
+// errReader fails every read with err.
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// A read that ended with the request's context (the server's body guard,
+// while the body waits for room in the memory budget) returns the context's
+// error, which the server answers as the context says (499, 503 timeout):
+// not invalid JSON, nor body_timeout.
+func TestDecodeJSONContextEnded(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded, fmt.Errorf("wrapped: %w", context.Canceled)} {
+		r := httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader(`{"name":`), errReader{want}))
+		r.Header.Set("Content-Type", "application/json")
+		var dst struct{ Name string }
+		err := rt.DecodeJSON(r, &dst)
+		if !errors.Is(err, want) || errors.Is(err, rt.ErrBodyTimeout) || errors.Is(err, rt.ErrInvalidJSON) {
+			t.Errorf("%v: got %v", want, err)
+		}
+	}
+}
+
 // A body that does not arrive in time is a timeout, not invalid JSON.
 func TestDecodeJSONBodyTimeout(t *testing.T) {
 	r := httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader(`{"name":`), timeoutReader{}))
@@ -346,5 +369,38 @@ func TestDecodeJSONBodyTimeout(t *testing.T) {
 	var dst struct{ Name string }
 	if err := rt.DecodeJSON(r, &dst); !errors.Is(err, rt.ErrBodyTimeout) {
 		t.Errorf("got %v, want body_timeout", err)
+	}
+}
+
+// A status over 999 is an error and writes nothing, as a 1xx status:
+// net/http would panic. Statuses up to 999 are written.
+func TestWriteResponseStatusRange(t *testing.T) {
+	for _, status := range []int{100, 199, 1000, 5000, -1} {
+		w := httptest.NewRecorder()
+		if err := rt.WriteResponse(w, 200, status, http.Header{"Location": {"/x"}}, struct{ A int }{1}); err == nil || w.Header().Get("Location") != "" {
+			t.Errorf("%d: %v %v", status, err, w.Header())
+		}
+	}
+	for _, status := range []int{200, 299, 599, 999} {
+		w := httptest.NewRecorder()
+		if err := rt.WriteResponse(w, 200, status, nil, struct{ A int }{1}); err != nil || w.Code != status || w.Body.String() != "{\"A\":1}\n" {
+			t.Errorf("%d: %v %d %q", status, err, w.Code, w.Body)
+		}
+	}
+}
+
+// An empty response drops the Content-Length of the handler, except a 304;
+// a redirect with a body keeps the length of its body.
+func TestWriteResponseEmptyContentLength(t *testing.T) {
+	h := http.Header{"Content-Length": {"10"}, "Location": {"/x"}}
+	for status, want := range map[int]string{301: "", 303: "", 307: "", 205: "", 204: "", 304: "10"} {
+		w := httptest.NewRecorder()
+		if err := rt.WriteResponse(w, 200, status, h, struct{ A int }{}); err != nil || w.Code != status || w.Header().Get("Content-Length") != want || w.Header().Get("Location") != "/x" {
+			t.Errorf("%d: %v %d %v", status, err, w.Code, w.Header())
+		}
+	}
+	w := httptest.NewRecorder()
+	if err := rt.WriteResponse(w, 200, 303, h, struct{ A int }{1}); err != nil || w.Header().Get("Content-Length") == "10" || w.Body.Len() == 0 {
+		t.Errorf("303 with a body: %v %v %q", err, w.Header(), w.Body)
 	}
 }

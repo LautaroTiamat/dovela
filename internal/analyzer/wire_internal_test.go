@@ -38,3 +38,35 @@ func TestParseErrPos(t *testing.T) {
 		}
 	}
 }
+
+// wrapArg reads a format of fmt.Errorf as fmt does.
+func TestWrapArg(t *testing.T) {
+	for format, want := range map[string]int{
+		"%w":             0,
+		"notes: %w":      0,
+		"%v: %w":         1,
+		"%w: %w":         0,
+		"%%w %w":         0,
+		"100%%: %v, %w":  1,
+		"%-8v %w":        1,
+		"%*v %w":         2,
+		"%.*v %w":        2,
+		"%6.2f %w":       1,
+		"%[2]w %[1]v":    1,
+		"%[1]v %v %w":    2,
+		"%[3]*v %w":      4,
+		"%v":             -1,
+		"no verbs":       -1,
+		"%[0]w":          -1,
+		"%[x]w":          -1,
+		"%[2w":           -1,
+		"%[2]3v %w":      -1,
+		"%[2].3v %w":     -1,
+		"trailing %":     -1,
+		"%v %[1]w %[2]v": 0,
+	} {
+		if got := wrapArg(format); got != want {
+			t.Errorf("wrapArg(%q) = %d, want %d", format, got, want)
+		}
+	}
+}

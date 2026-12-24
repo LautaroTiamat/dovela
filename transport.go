@@ -75,6 +75,11 @@ type Operation struct {
 	// with instead of a JSON body (//dovela:file), in the order declared.
 	// Output is then nil. Only HTTP carries files: Invoke refuses the call.
 	FileTypes []string
+	// UploadTypes are the media types of the file that the operation takes
+	// as its whole body instead of JSON (dovela.Upload, //dovela:accepts), in
+	// the order declared. Body is then nil. Only HTTP carries uploads: Invoke
+	// refuses the call.
+	UploadTypes []string
 }
 
 // Parameter is a path, query or header parameter of an operation.
@@ -245,13 +250,18 @@ type AppInfo struct {
 	Description string
 	// Module is the Go module path of the application.
 	Module string
+	// APIKeyHeader is the header that carries API keys (security.api_key_header
+	// of dovela.json, "X-API-Key" by default). Transports that carry headers
+	// of their own, such as messaging, use it to keep a credential that a
+	// message or a client brings apart from the other headers.
+	APIKeyHeader string
 }
 
 // App returns the identity of the application, for transports that name
 // their own contract after it (a gRPC package, a message topic).
 func (s *Server) App() AppInfo {
 	a := s.manifest.App
-	return AppInfo{Name: a.Name, Version: a.Version, Description: a.Description, Module: a.Module}
+	return AppInfo{Name: a.Name, Version: a.Version, Description: a.Description, Module: a.Module, APIKeyHeader: s.apiKeyHeader}
 }
 
 // ErrUnknownOperation is returned by Invoke for an operation the application
@@ -309,7 +319,7 @@ func (s *Server) buildOperations() {
 			Method: ep.Method, Path: ep.Path, Security: ep.Security, Scopes: append([]string(nil), ep.Scopes...),
 			Body: ref(ep.Body), Output: ref(ep.Output), Status: ep.Status, Errors: append([]string(nil), ep.Errors...),
 			Deprecated: ep.Deprecated, Stream: ep.Stream, Message: ref(ep.Message),
-			FileTypes: append([]string(nil), ep.FileTypes...),
+			FileTypes: append([]string(nil), ep.FileTypes...), UploadTypes: append([]string(nil), ep.UploadTypes...),
 		}
 		switch ep.Method {
 		case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
@@ -395,7 +405,8 @@ func invocationOf(ctx context.Context) *invocation {
 // complete middleware chain, and returns its response. It does not use the
 // network. The error is non-nil only for a call that cannot be made: an
 // unknown operation, a stream of events (ErrStreamOperation), an operation
-// that answers with a file (ErrFileOperation), a path parameter that is
+// that answers with a file (ErrFileOperation) or takes one as its body
+// (ErrUploadOperation), a path parameter that is
 // missing or is "." or "..", or path values that would give a path the
 // router cleans before routing (an empty, "." or ".." segment, or a trailing
 // slash, as in "a/" or "a//b"):
@@ -413,6 +424,9 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	}
 	if len(op.FileTypes) > 0 {
 		return nil, fmt.Errorf("%w: %s", ErrFileOperation, op.ID)
+	}
+	if len(op.UploadTypes) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrUploadOperation, op.ID)
 	}
 	var values map[string]string
 	for _, p := range op.Params {

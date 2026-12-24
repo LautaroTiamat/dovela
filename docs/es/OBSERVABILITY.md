@@ -223,7 +223,7 @@ GET /api/v1/books/{id}            server   http.route, http.response.status_code
 | `dovela.memory.used` | gauge | `By` | | La memoria en uso en la última comprobación, según la mide el contenedor. |
 | `dovela.memory.pressure` | gauge | | | `1` mientras la memoria en uso supera el 90 % del límite y las solicitudes nuevas reciben `503 overloaded`. `0` en otro caso. |
 | `dovela.memory.bodies` | gauge | `By` | | La memoria que ocupan los cuerpos de solicitud que se están leyendo. |
-| `dovela.memory.refused` | contador | `{request}` | | Solicitudes rechazadas por falta de memoria desde que arrancó el proceso. |
+| `dovela.memory.refused` | contador | `{request}` | | Solicitudes rechazadas por falta de memoria desde que arrancó el proceso. No cuenta una solicitud cuyo cliente se fue, o cuyo tiempo venció, mientras esperaba espacio, cuando el servidor puede saberlo (consulta [memoria](RESILIENCE.md#memoria)). |
 | `db.client.connection.count` | contador up-down | `{connection}` | `db.client.connection.pool.name`, `db.client.connection.state` (`used`, `idle`) | Con `ObservePool(name, db)`. |
 | `db.client.connection.max` | contador up-down | `{connection}` | `db.client.connection.pool.name` | La cantidad máxima de conexiones del pool (`0` significa sin límite). |
 | `db.client.connection.waits` | contador | `{wait}` | `db.client.connection.pool.name` | La cantidad de veces que una consulta esperó una conexión libre. |

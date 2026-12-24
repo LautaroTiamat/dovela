@@ -165,7 +165,13 @@ func encodesItself(t types.Type) bool {
 // fileInJSON returns the path of a dovela.File (or *dovela.File) inside t, as
 // encoding/json walks it, with "" for t itself.
 func fileInJSON(t types.Type, path string, seen map[types.Type]bool) (string, bool) {
-	if isFile(t) || isFilePointer(t) {
+	return findInJSON(t, func(t types.Type) bool { return isFile(t) || isFilePointer(t) }, path, seen)
+}
+
+// findInJSON returns the path of a type that match accepts inside t, as
+// encoding/json walks it, with "" for t itself.
+func findInJSON(t types.Type, match func(types.Type) bool, path string, seen map[types.Type]bool) (string, bool) {
+	if match(t) {
 		return path, true
 	}
 	if seen[t] {
@@ -177,19 +183,19 @@ func fileInJSON(t types.Type, path string, seen map[types.Type]bool) (string, bo
 		if isTime(x) || encodesItself(x) {
 			return "", false
 		}
-		return fileInJSON(x.Underlying(), path, seen)
+		return findInJSON(x.Underlying(), match, path, seen)
 	case *types.Pointer:
-		return fileInJSON(x.Elem(), path, seen)
+		return findInJSON(x.Elem(), match, path, seen)
 	case *types.Slice:
-		return fileInJSON(x.Elem(), fieldPath(path, "[]"), seen)
+		return findInJSON(x.Elem(), match, fieldPath(path, "[]"), seen)
 	case *types.Array:
-		return fileInJSON(x.Elem(), fieldPath(path, "[]"), seen)
+		return findInJSON(x.Elem(), match, fieldPath(path, "[]"), seen)
 	case *types.Map:
-		return fileInJSON(x.Elem(), fieldPath(path, "[key]"), seen)
+		return findInJSON(x.Elem(), match, fieldPath(path, "[key]"), seen)
 	case *types.Struct:
 		at, found := "", false
 		jsonFields(x, func(f *types.Var) bool {
-			at, found = fileInJSON(f.Type(), fieldPath(path, f.Name()), seen)
+			at, found = findInJSON(f.Type(), match, fieldPath(path, f.Name()), seen)
 			return !found
 		})
 		return at, found

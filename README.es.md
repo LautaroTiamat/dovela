@@ -8,7 +8,7 @@
 
 Dovela es un framework para aplicaciones de Go escritas con estilo hexagonal, es decir, con dominio, puertos, casos de uso y adaptadores. Convierte una aplicación de ese tipo en un servicio HTTP documentado y seguro. Tú escribes el código de negocio, y el framework genera el resto al compilar la aplicación:
 
-- **Rutas, enlazado de la entrada y validación.** Los handlers son métodos comunes. Para cada handler se genera un adaptador que lee los valores de la ruta, de la query, de las cabeceras, de las cookies y del cuerpo JSON. El adaptador valida los valores y escribe la respuesta. Un handler también puede responder con un archivo que arma en memoria, como una descarga CSV, PDF o XLSX. No se usa reflexión mientras se atienden las solicitudes.
+- **Rutas, enlazado de la entrada y validación.** Los handlers son métodos comunes. Para cada handler se genera un adaptador que lee los valores de la ruta, de la query, de las cabeceras, de las cookies y del cuerpo JSON. El adaptador valida los valores y escribe la respuesta. Un handler también puede responder con un archivo que arma en memoria, como una descarga CSV, PDF o XLSX, y puede recibir un archivo como cuerpo de la solicitud, como un CSV para importar. No se usa reflexión mientras se atienden las solicitudes.
 - **Conexión de dependencias.** El grafo de objetos se construye a partir de tus constructores `NewXxx` y se comprueba al compilar.
 - **Reglas de arquitectura.** El generador comprueba los imports entre capas, las firmas de los handlers, las declaraciones de errores, la documentación y el uso de la unidad de trabajo. Un error detiene la compilación con un mensaje al estilo del compilador de Go y una sugerencia para corregirlo. Algunas reglas, como las comprobaciones de seguridad, solo emiten advertencias.
 - **Documentación.** El framework genera un documento OpenAPI 3.1 y sirve una interfaz de documentación protegida con una clave. Para cada endpoint, la interfaz muestra sus entradas, respuestas y códigos de error, junto con un diagrama de flujo y un diagrama de secuencia de las llamadas que realiza. También muestra el modelo de datos, un mapa de la arquitectura y un catálogo de errores.
@@ -156,7 +156,7 @@ Los diagramas, incluidas las descargas en SVG y Mermaid, usan el idioma del lect
 
 Los comandos `init`, `generate`, `check`, `openapi` y `diagram` aceptan `-C <dir>` para ejecutarse en otro directorio del módulo. El comando `build` lo acepta como primer argumento. Los diagramas se generan en SVG, salvo que se indique `-format mermaid`.
 
-Cada versión también publica el comando como imagen de contenedor, `ghcr.io/lautarotiamat/dovela`, para los proyectos que no instalan herramientas de Go. Ejecútala en el directorio del módulo, por ejemplo `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.1 check`.
+Cada versión también publica el comando como imagen de contenedor, `ghcr.io/lautarotiamat/dovela`, para los proyectos que no instalan herramientas de Go. Ejecútala en el directorio del módulo, por ejemplo `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.2.0 check`.
 
 ## Módulos
 

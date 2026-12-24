@@ -21,6 +21,9 @@ var (
 	ErrInvalidPrice = fault.Unprocessable("invalid_price", "The price must be greater than zero.")
 	// ErrBookHasSales is returned when deleting a book that was already sold.
 	ErrBookHasSales = fault.Conflict("book_has_sales", "A book with recorded sales cannot be deleted.")
+	// ErrInvalidBookList is returned when a list of books to import cannot be
+	// read, or one of its books breaks a rule.
+	ErrInvalidBookList = fault.Invalid("invalid_book_list", "The file is not a valid list of books.")
 )
 
 // Book is a title of the catalog with its stock.

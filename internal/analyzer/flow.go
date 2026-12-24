@@ -46,7 +46,7 @@ func (a *analysis) collectUseCases() {
 					uc.Steps = w.block(fd.decl.Body.List, 0, "")
 					uc.Transactional = w.tx
 				}
-				uc.Errors = sortedCodes(a.reachImpl(impl, m.Name()))
+				uc.Errors = a.documented(a.reachImpl(impl, m.Name()))
 			}
 			a.useCases[id] = uc
 			a.ucOrder = append(a.ucOrder, id)
@@ -78,6 +78,9 @@ func (a *analysis) buildFlows() {
 			if ep.Body != nil {
 				gate = append(gate, "invalid_json")
 			}
+			if len(ep.UploadTypes) > 0 {
+				gate = append(gate, "unsupported_upload_type")
+			}
 		}
 		flow := []model.Step{{Kind: model.StepHandler, Text: text, Target: ep.Handler, Layer: model.LayerInbound, Errors: gate, Source: ep.Source}}
 		w := &flowWalker{a: a, fd: r.decl, expand: true, visiting: map[*types.Func]bool{r.Method: true}, inlined: new(int)}
@@ -101,7 +104,7 @@ func (a *analysis) buildFlows() {
 				ep.UseCases = append(ep.UseCases, s.Target)
 			}
 		}
-		ep.Errors = sortedCodes(a.reach(r.Method))
+		ep.Errors = a.documented(a.reach(r.Method))
 		r.db = a.reachesDB(r.Method)
 	}
 }
@@ -402,7 +405,7 @@ func (w *flowWalker) call(c *ast.CallExpr, depth int, cond string) []model.Step 
 			}
 			return out
 		}
-		return []model.Step{{Kind: model.StepCall, Text: text, Target: target, Layer: model.LayerOutbound, Condition: cond, Impl: strings.Join(impls, ", "), Tables: tables, Errors: sortedCodes(codes), Depth: depth, Source: src}}
+		return []model.Step{{Kind: model.StepCall, Text: text, Target: target, Layer: model.LayerOutbound, Condition: cond, Impl: strings.Join(impls, ", "), Tables: tables, Errors: w.a.documented(codes), Depth: depth, Source: src}}
 	}
 	for _, fn := range w.a.callees(info, c) {
 		switch w.a.layer(fn) {
@@ -425,7 +428,7 @@ func (w *flowWalker) call(c *ast.CallExpr, depth int, cond string) []model.Step 
 			if text == "" {
 				text = "Apply " + name
 			}
-			return []model.Step{{Kind: model.StepDomain, Text: text, Target: name, Layer: model.LayerDomain, Condition: cond, Errors: sortedCodes(w.a.reach(fn)), Depth: depth, Source: w.a.source(c.Pos())}}
+			return []model.Step{{Kind: model.StepDomain, Text: text, Target: name, Layer: model.LayerDomain, Condition: cond, Errors: w.a.documented(w.a.reach(fn)), Depth: depth, Source: w.a.source(c.Pos())}}
 		case model.LayerApplication, model.LayerInbound:
 			if steps, ok := w.inline(fn, depth, cond); ok {
 				return steps

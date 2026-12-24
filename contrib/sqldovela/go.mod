@@ -3,7 +3,7 @@ module github.com/LautaroTiamat/dovela/contrib/sqldovela
 go 1.26.0
 
 require (
-	github.com/LautaroTiamat/dovela v1.1.1
+	github.com/LautaroTiamat/dovela v1.2.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/microsoft/go-mssqldb v1.12.0
@@ -12,7 +12,7 @@ require (
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
-	github.com/LautaroTiamat/dovela/messaging v1.1.1
+	github.com/LautaroTiamat/dovela/messaging v1.2.0
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
 	github.com/golang-sql/sqlexp v0.1.0 // indirect

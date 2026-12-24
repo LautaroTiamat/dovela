@@ -167,6 +167,8 @@ func TestLogCookieInput(t *testing.T) {
 		"also a word":    {"SessionCookie string `cookie:\"sid\"`", `slog.Info("renew", "s", in.SessionCookie)`, 1},
 		"logsafe":        {"Session string `cookie:\"sid\"`", "//dovela:logsafe it is a public preference\n\tslog.Info(\"renew\", \"s\", in.Session)", 0},
 		"a header":       {"Session string `header:\"X-Session\"`", `slog.Info("renew", "s", in.Session)`, 0},
+		"Cookie header":  {"Raw string `header:\"Cookie\"`", `slog.Info("renew", "raw", in.Raw)`, 1},
+		"cookie header":  {"Raw string `header:\"cookie\"`", `slog.Info("renew", "raw", in.Raw)`, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -175,5 +177,20 @@ func TestLogCookieInput(t *testing.T) {
 			f.Replace(t, rest, "\tn, err := h.notes.Note(ctx, in.ID)", "\t"+c.log+"\n\tn, err := h.notes.Note(ctx, in.ID)")
 			expectRule(t, f, "DOV703", c.want)
 		})
+	}
+	// The whole Cookie header is named as such, not as a cookie.
+	f := withInput(t, "\t// The cookies.\n\tRaw string `header:\"Cookie\"`", "")
+	f.Replace(t, rest, "\t\"context\"\n", "\t\"context\"\n\t\"log/slog\"\n")
+	f.Replace(t, rest, "\tn, err := h.notes.Note(ctx, in.ID)", "\tslog.Info(\"renew\", \"raw\", in.Raw)\n\tn, err := h.notes.Note(ctx, in.ID)")
+	got := diagsOf(run(t, f), "DOV703")
+	if want := "a value that looks like a secret (the whole Cookie header) is written to the log"; len(got) != 1 || got[0].Message != want {
+		t.Errorf("DOV703: %v, want %q", got, want)
+	}
+	f = withInput(t, "\t// The session.\n\tSession string `cookie:\"sid\"`", "")
+	f.Replace(t, rest, "\t\"context\"\n", "\t\"context\"\n\t\"log/slog\"\n")
+	f.Replace(t, rest, "\tn, err := h.notes.Note(ctx, in.ID)", "\tslog.Info(\"renew\", \"s\", in.Session)\n\tn, err := h.notes.Note(ctx, in.ID)")
+	got = diagsOf(run(t, f), "DOV703")
+	if want := "a value that looks like a secret (the cookie sid) is written to the log"; len(got) != 1 || got[0].Message != want {
+		t.Errorf("DOV703: %v, want %q", got, want)
 	}
 }

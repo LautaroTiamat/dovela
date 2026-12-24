@@ -82,7 +82,7 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 			vg.bind(&bind, f)
 			vg.value(&check, f.Type, "in."+f.GoPath, strconv.Quote(f.Param), f.Rules, true)
 		}
-		if bodyField != nil {
+		if bodyField != nil && !bodyField.Upload {
 			vg.value(&check, bodyField.Type, "in."+bodyField.GoPath, `""`, bodyField.Rules, true)
 		}
 		needV := bind.Len() > 0 || check.Len() > 0
@@ -93,7 +93,10 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 			body.WriteString("q := r.URL.Query()\n")
 		}
 		body.WriteString(bind.String())
-		if bodyField != nil {
+		switch {
+		case bodyField != nil && bodyField.Upload:
+			fmt.Fprintf(&body, "if err := %s.ReadUpload(r, &in.%s%s); err != nil {\nreturn err\n}\n", dovelaN, bodyField.GoPath, fileTypesArgs(ep.UploadTypes))
+		case bodyField != nil:
 			fmt.Fprintf(&body, "if err := %s.DecodeJSON(r, &in.%s); err != nil {\nreturn err\n}\n", rt, bodyField.GoPath)
 		}
 		body.WriteString(check.String())
@@ -553,8 +556,9 @@ func (vg *validation) pattern(expr string) string {
 	return v
 }
 
-// fileTypesArgs returns the media types of a file endpoint as the last
-// arguments of dovela.ServeFile: `, "text/csv", "application/pdf"`.
+// fileTypesArgs returns the media types of a file or an upload as the last
+// arguments of dovela.ServeFile or dovela.ReadUpload:
+// `, "text/csv", "application/pdf"`.
 func fileTypesArgs(types []string) string {
 	var b strings.Builder
 	for _, t := range types {

@@ -34,6 +34,17 @@ type Config struct {
 	Simulation Simulation `json:"simulation"`
 	Database   Database   `json:"database,omitzero"`
 	Resilience Resilience `json:"resilience,omitzero"`
+	HTTP       HTTP       `json:"http,omitzero"`
+}
+
+// HTTP tunes what the docs say about the HTTP settings of the deployment.
+type HTTP struct {
+	// Idempotency documents the Idempotency-Key header, the
+	// Idempotent-Replayed response header and their errors on every POST and
+	// PATCH endpoint that accepts the header: not //dovela:noidempotency, not
+	// an event stream and not a WebSocket. Set it when the service runs with
+	// HTTP_IDEMPOTENCY on. It changes only the docs.
+	Idempotency bool `json:"idempotency,omitempty"`
 }
 
 // App identifies the application in the docs and the OpenAPI document.

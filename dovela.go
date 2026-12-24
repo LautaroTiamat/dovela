@@ -42,7 +42,7 @@ import (
 
 // Version is the version of this Dovela module. Generated code records the
 // generator version separately in the manifest.
-const Version = "1.1.1"
+const Version = "1.2.0"
 
 // App is what generated code hands to New.
 type App struct {
@@ -81,7 +81,10 @@ type Route struct {
 // replaces the header Dovela would send, except Vary, which is added to, and
 // Content-Type and Content-Length, which Dovela sets for the body. Status
 // 204, 205 and 304 are sent without a body, and so is a redirect (3xx) whose
-// Body is the zero value of T. With T = File, the body is a file (see File).
+// Body is the zero value of T; such a response drops the Content-Length of
+// Header, except a 304. A Status under 200 or over 999 is not a final HTTP
+// status: the client gets 500 internal_error, and the log says why. With
+// T = File, the body is a file (see File).
 type Response[T any] struct {
 	Status int         // the status; 0 uses the endpoint's default
 	Header http.Header // headers to send
@@ -742,8 +745,6 @@ func (m *missWriter) Write(b []byte) (int, error) {
 	return m.ResponseWriter.Write(b)
 }
 
-// trackingWriter remembers whether the response has started, so a late error
-// is logged instead of corrupting the response.
 // conditionalGET reports whether a route answers If-None-Match by itself: a
 // GET endpoint that documents an ETag response header (//dovela:header ETag).
 func (s *Server) conditionalGET(r Route) bool {
@@ -806,14 +807,18 @@ func (n *notModifiedWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (n *notModifiedWriter) Unwrap() http.ResponseWriter { return n.ResponseWriter }
 
+// trackingWriter remembers whether the response has started, so a late error
+// is logged instead of corrupting the response.
 type trackingWriter struct {
 	http.ResponseWriter
 	wrote bool
 }
 
 func (t *trackingWriter) WriteHeader(code int) {
-	t.wrote = true
+	// Once the call returns: a status that net/http refuses (it panics)
+	// starts nothing.
 	t.ResponseWriter.WriteHeader(code)
+	t.wrote = true
 }
 
 func (t *trackingWriter) Write(b []byte) (int, error) {

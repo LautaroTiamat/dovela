@@ -6,7 +6,8 @@
 //   - A handler is a method with a doc comment and //dovela:route. The first
 //     sentence of the comment is the endpoint summary; the rest, its description.
 //   - The input is a struct whose fields carry a source tag: path, query,
-//     header or body. Shape rules go in the validate tag.
+//     header, cookie or body. Read a cookie with cookie:"name", never with
+//     header:"Cookie". Shape rules go in the validate tag.
 //   - The comments of DTO fields are their docs; the example tag is the sample
 //     value of the docs and the try-it console.
 //   - DTOs are not domain entities: the functions below convert them. A DTO is

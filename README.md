@@ -8,7 +8,7 @@
 
 Dovela is a framework for Go applications written in a hexagonal style, with a domain, ports, use cases and adapters. It turns such an application into a documented and secure HTTP service. You write the business code, and the framework generates the rest when you build the application:
 
-- **Routes, input binding and validation.** Handlers are ordinary methods. For each handler, an adapter is generated that reads the values from the path, the query string, the headers, the cookies and the JSON body. The adapter validates the values and writes the response. A handler can also answer with a file that it builds in memory, such as a CSV, PDF or XLSX download. No reflection is used while serving requests.
+- **Routes, input binding and validation.** Handlers are ordinary methods. For each handler, an adapter is generated that reads the values from the path, the query string, the headers, the cookies and the JSON body. The adapter validates the values and writes the response. A handler can also answer with a file that it builds in memory, such as a CSV, PDF or XLSX download, and it can take a file as the request body, such as a CSV to import. No reflection is used while serving requests.
 - **Dependency wiring.** The object graph is built from your `NewXxx` constructors and checked at build time.
 - **Architecture rules.** The generator checks the imports between layers, the handler signatures, the error declarations, the documentation and the use of the unit of work. An error stops the build with a message in the style of the Go compiler and a suggested fix. Some rules, such as the security checks, only report warnings.
 - **Documentation.** The framework generates an OpenAPI 3.1 document and serves a documentation interface protected by a key. For each endpoint, the interface shows its inputs, responses and error codes, with a flow diagram and a sequence diagram of the calls it makes. It also shows the data model, an architecture map and a catalog of errors.
@@ -156,7 +156,7 @@ Diagrams, including the SVG and Mermaid downloads, use the language of the reade
 
 The `init`, `generate`, `check`, `openapi` and `diagram` commands accept `-C <dir>` to run in another directory of the module. The `build` command accepts it as its first argument. Diagrams are produced in SVG unless `-format mermaid` is given.
 
-Each release also publishes the command as a container image, `ghcr.io/lautarotiamat/dovela`, for projects that do not install Go tools. Run it in the directory of the module, for example `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.1.1 check`.
+Each release also publishes the command as a container image, `ghcr.io/lautarotiamat/dovela`, for projects that do not install Go tools. Run it in the directory of the module, for example `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.2.0 check`.
 
 ## Modules
 

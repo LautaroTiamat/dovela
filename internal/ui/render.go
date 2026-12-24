@@ -319,7 +319,7 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 	console := map[string]any{
 		"id": ep.ID, "method": ep.Method, "path": ep.Path, "security": ep.Security, "scopes": ep.Scopes,
 		"params": ep.Params, "hasBody": ep.Body != nil || ep.Message != nil, "simulable": ep.Simulable && p.Simulable, "stream": ep.Stream,
-		"file":   len(ep.FileTypes) > 0,
+		"file": len(ep.FileTypes) > 0, "upload": ep.UploadTypes,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
 		"cookies": curlCookies(ep),
 		// The whole Cookie header has no field either: "Copy as cURL" reads
@@ -562,6 +562,7 @@ func (d *docs) funcs() template.FuncMap {
 	return template.FuncMap{
 		"list":        func(xs ...string) []string { return xs },
 		"lower":       strings.ToLower,
+		"join":        strings.Join,
 		"value":       valueText,
 		"statusClass": func(code int) string { return "s" + strconv.Itoa(code/100) + "xx" },
 		"methodClass": func(m string) string { return "m-" + strings.ToLower(m) },
@@ -627,6 +628,18 @@ func (d *docs) funcs() template.FuncMap {
 		},
 		// fileReply: the reply carries the file that the endpoint answers with.
 		"fileReply": func(ep *model.Endpoint, r model.Reply) bool { return ep.FileReply(&r) },
+		// idemKey reports whether the page lists the Idempotency-Key header
+		// of ep, which the endpoint does not bind itself.
+		"idemKey": func(ep *model.Endpoint) bool {
+			return ep.IdempotencyKey && !slices.ContainsFunc(ep.Params, func(p model.Param) bool {
+				return p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), "Idempotency-Key")
+			})
+		},
+		// replayed reports whether r can be a stored response that a repeated
+		// Idempotency-Key replays: idempotency.go stores what is not 5xx or 429.
+		"replayed": func(ep *model.Endpoint, r model.Reply) bool {
+			return ep.IdempotencyKey && r.Replayable()
+		},
 		"params": func(ep *model.Endpoint, in string) []model.Param {
 			var out []model.Param
 			for _, p := range ep.Params {

@@ -55,3 +55,27 @@ func TestCookieHeader(t *testing.T) {
 		t.Error("an endpoint without parameters reads cookies")
 	}
 }
+
+// Replayable: stored responses can be replays; 5xx, 429 and errors answered
+// before the key is claimed cannot.
+func TestReplayable(t *testing.T) {
+	for _, c := range []struct {
+		r    Reply
+		want bool
+	}{
+		{Reply{Status: 201}, true},
+		{Reply{Status: 204}, true},
+		{Reply{Status: 400, Problem: true, Codes: []string{"invalid_input", "invalid_idempotency_key"}}, true},
+		{Reply{Status: 400, Problem: true, Codes: []string{"invalid_idempotency_key", "body_timeout"}}, false},
+		{Reply{Status: 401, Problem: true, Codes: []string{"invalid_api_key"}}, false},
+		{Reply{Status: 409, Problem: true, Codes: []string{"idempotency_in_progress"}}, false},
+		{Reply{Status: 409, Problem: true, Codes: []string{"idempotency_in_progress", "note_locked"}}, true},
+		{Reply{Status: 422, Problem: true, Codes: []string{"idempotency_key_reused"}}, false},
+		{Reply{Status: 429, Problem: true, Codes: []string{"rate_limited"}}, false},
+		{Reply{Status: 503, Problem: true, Codes: []string{"dependency_unavailable"}}, false},
+	} {
+		if got := c.r.Replayable(); got != c.want {
+			t.Errorf("%+v: Replayable %v, want %v", c.r, got, c.want)
+		}
+	}
+}

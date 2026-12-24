@@ -676,7 +676,7 @@ case 4: return nil, domain.ErrD2`, "")
 
 // TestErrorHelperCycleOnlyPath: a caller whose own kind is not a constant
 // documents its code with the kind that a call inside the cycle sets, and
-// the kind that is not a constant is still reported (DOV402).
+// the kind that is not a constant is still reported (DOV402), with that kind.
 func TestErrorHelperCycleOnlyPath(t *testing.T) {
 	t.Parallel()
 	res := cycleRun(t, "", `case 3: return nil, ow("note_ow")`, `
@@ -699,7 +699,7 @@ func ow(code string) error { return oc(code, someKind, true) }
 		t.Errorf("notes.get errors: %v", got)
 	}
 	catalogHas(t, res, "note_ow", "forbidden", "OC.")
-	want := "the kind of this error is not a constant, so no endpoint documents it"
+	want := "the kind of this error is not a constant, so endpoints document its codes only with the kind forbidden that a helper of its cycle sets"
 	if got := diagsOf(res, "DOV402"); len(got) != 1 || got[0].Message != want {
 		t.Errorf("DOV402: %v", got)
 	}
@@ -740,8 +740,8 @@ func vb(code string, n int) error { return va(code, fault.KindConflict, n) }
 	}
 	slices.Sort(got)
 	want := []string{
-		"the code of this error is a parameter of ub, which no function of the layers calls, so no endpoint documents it",
-		"the code of this error is a parameter of vc, which no function of the layers calls, so no endpoint documents it",
+		"the code of this error is a parameter of ub, and the analyzer follows no call of it, so no endpoint documents it",
+		"the code of this error is a parameter of vc, and the analyzer follows no call of it, so no endpoint documents it",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("DOV402:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

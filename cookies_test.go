@@ -194,10 +194,10 @@ func TestIdempotencyKeyPinned(t *testing.T) {
 	r := Route{ID: "orders.create", Method: "POST"}
 	ctx := ContextWithPrincipal(context.Background(), Principal{Scheme: "apikey", Subject: "apikey:billing"})
 	const v101 = "cb650d7c025b5a22:28087850422c2d6134205d7fd7d996a5c1bff9ea15b1345"
-	if got := idempotencyKey(ctx, r, "a", nil); got != v101 {
+	if got := idempotencyKey(ctx, r, "a", nil, nil); got != v101 {
 		t.Errorf("key %q, want %q", got, v101)
 	}
-	a, b := idempotencyKey(ctx, r, "a", []string{"sid=x"}), idempotencyKey(ctx, r, "a", []string{"sid=y"})
+	a, b := idempotencyKey(ctx, r, "a", []string{"sid=x"}, nil), idempotencyKey(ctx, r, "a", []string{"sid=y"}, nil)
 	if a == v101 || a == b || scopeOf(a) != scopeOf(v101) || scopeOf(b) != scopeOf(v101) || len(a) != 64 {
 		t.Errorf("keys with cookies %q %q", a, b)
 	}

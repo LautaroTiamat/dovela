@@ -204,7 +204,7 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 				} else if cookie, ok := a.cookieFields[valueVar(info, arg)]; ok {
 					// Cookies usually carry credentials, whatever the
 					// name of the field that binds them.
-					what = "the cookie " + cookie
+					what = cookie
 				} else {
 					continue
 				}

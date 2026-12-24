@@ -376,7 +376,7 @@ func TestServeFileCountsBodyRoom(t *testing.T) {
 		if w.Code != 200 || w.Body.Len() != budget || time.Since(start) > 2*time.Second {
 			t.Errorf("body of %d bytes: %d after %v: %.80s", len(body), w.Code, time.Since(start), w.Body)
 		}
-		if !srv.bodies.take(context.Background(), budget, 0) {
+		if srv.bodies.take(context.Background(), budget, 0) != nil {
 			t.Fatalf("body of %d bytes: the room was not given back", len(body))
 		}
 		srv.bodies.give(budget)
@@ -519,7 +519,7 @@ func TestServeFileMemoryBudget(t *testing.T) {
 	if w := get(); w.Code != 200 || w.Body.Len() != 200 {
 		t.Fatalf("file over the budget: %d", w.Code)
 	}
-	if !srv.bodies.take(context.Background(), 100, 0) {
+	if srv.bodies.take(context.Background(), 100, 0) != nil {
 		t.Fatal("the room of the file was not given back")
 	}
 	w := get()
@@ -530,7 +530,7 @@ func TestServeFileMemoryBudget(t *testing.T) {
 	if w := get(); w.Code != 200 {
 		t.Errorf("room again: %d", w.Code)
 	}
-	if !srv.bodies.take(context.Background(), 100, 0) {
+	if srv.bodies.take(context.Background(), 100, 0) != nil {
 		t.Fatal("the room of the file was not given back")
 	}
 	head := httptest.NewRecorder()
