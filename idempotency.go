@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -121,7 +122,9 @@ var (
 // went away, are not stored: the client may retry them. Simulations from the
 // docs never use the store. An endpoint with //dovela:noidempotency ignores
 // the header, so every request runs. On an endpoint that reads cookies
-// (cookie:"name"), the values of those cookies are part of the key.
+// (cookie:"name"), the values of those cookies are part of the key. On one
+// that reads the whole Cookie header (header:"Cookie", in any letter case),
+// the whole header is.
 func WithIdempotency(store IdempotencyStore, ttl time.Duration) Option {
 	return func(s *settings) {
 		if ttl < 0 {
@@ -156,6 +159,7 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 	}
 	keep := slices.Clone(replayedHeaders)
 	var cookies []string // the cookies the endpoint reads: part of the key
+	wholeCookie := false // the endpoint reads the whole Cookie header: part of the key
 	if ep, ok := s.manifest.Endpoint(r.ID); ok {
 		if ep.NoIdempotency {
 			return nil // //dovela:noidempotency: the header is ignored
@@ -170,6 +174,7 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			if p.In == "cookie" {
 				cookies = append(cookies, p.Name)
 			}
+			wholeCookie = wholeCookie || p.CookieHeader()
 		}
 		for _, rep := range ep.Responses {
 			for _, h := range rep.Headers {
@@ -199,7 +204,7 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		req.Body = membody.New(body)
 
 		ctx := req.Context()
-		key := idempotencyKey(ctx, r, vals[0], cookieValues(req, cookies))
+		key := idempotencyKey(ctx, r, vals[0], cookieInputs(req, cookies, wholeCookie))
 		claim := IdempotencyEntry{Fingerprint: requestFingerprint(req, body), Owner: rand.Text()}
 		existing, claimed, err := cfg.store.Begin(ctx, key, claim, lock)
 		if err != nil {
@@ -334,11 +339,13 @@ func readBody(req *http.Request) ([]byte, error) {
 // scope (16 hex digits) digests the caller alone, so the memory store can
 // share its room fairly among callers.
 //
-// cookies holds the values of the cookies the endpoint reads (cookie:"name"),
-// which may be the credential of a caller that Dovela cannot tell apart from
-// others behind the same address. They go into the digest, never into the
-// scope, which a client could then choose freely. Without cookies the key is
-// the one earlier releases derived, so replicas of both share their keys.
+// cookies holds the cookie inputs of the endpoint (cookieInputs): the values
+// of the cookies it reads (cookie:"name") and, when it reads the whole Cookie
+// header (header:"Cookie"), that header. They may be the credential of a
+// caller that Dovela cannot tell apart from others behind the same address.
+// They go into the digest, never into the scope, which a client could then
+// choose freely. Without cookies the key is the one earlier releases
+// derived, so replicas of both share their keys.
 func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies []string) string {
 	caller := "anonymous:" + clientkey.Of(ClientIP(ctx))
 	if p, ok := PrincipalFrom(ctx); ok {
@@ -381,6 +388,40 @@ func cookieValues(req *http.Request, names []string) []string {
 		out[i] = b.String()
 	}
 	return out
+}
+
+// cookieInputs returns the cookie inputs of an endpoint for its key: the
+// cookieValues of names and, when whole is true (the endpoint reads the whole
+// Cookie header), cookieHeader last. With neither it returns nil, so the key
+// stays the one of earlier releases; with names alone, it returns what they
+// derived from cookieValues.
+func cookieInputs(req *http.Request, names []string, whole bool) []string {
+	out := cookieValues(req, names)
+	if whole {
+		out = append(out, cookieHeader(req))
+	}
+	return out
+}
+
+// cookieHeader returns the whole Cookie header of req: every value of every
+// Cookie field, in order (an HTTP/1.1 client may send several fields; the
+// HTTP/2 server of net/http joins them into one), as "Cookie:<count>" and then
+// ":<length>:<value>" for each value. The lengths keep the boundaries
+// unambiguous, whatever the values hold, and tell an absent header
+// ("Cookie:0") from an empty one ("Cookie:1:0:"). No "name=..." of
+// cookieValues starts with "Cookie:", as ":" is not in a cookie name.
+func cookieHeader(req *http.Request) string {
+	vals := req.Header.Values("Cookie")
+	var b strings.Builder
+	b.WriteString("Cookie:")
+	b.WriteString(strconv.Itoa(len(vals)))
+	for _, v := range vals {
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(v)))
+		b.WriteByte(':')
+		b.WriteString(v)
+	}
+	return b.String()
 }
 
 // requestFingerprint digests what makes two requests the same: the path,

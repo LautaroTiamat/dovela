@@ -38,6 +38,19 @@ func TestCurlCookies(t *testing.T) {
 	if curlCookies(&model.Endpoint{}) != nil {
 		t.Error("arguments without cookies")
 	}
+	// curl drops every -b once a Cookie header is given, so an endpoint that
+	// also reads the whole header (in any letter case) gets no -b: $COOKIE
+	// carries the named cookies too. A header named Cookies is another one.
+	for _, name := range []string{"Cookie", "cookie", " cOOKIE "} {
+		both := &model.Endpoint{Params: []model.Param{{Name: "sid", In: "cookie"}, {Name: name, In: "header"}}}
+		if got := curlCookies(both); got != nil {
+			t.Errorf("header %q: got -b %q next to the Cookie header", name, got)
+		}
+	}
+	other := &model.Endpoint{Params: []model.Param{{Name: "sid", In: "cookie"}, {Name: "Cookies", In: "header"}}}
+	if got := curlCookies(other); !slices.Equal(got, []string{`'sid='"$COOKIE_SID"`}) {
+		t.Errorf("with a header named Cookies: got %q", got)
+	}
 
 	sh, err := exec.LookPath("sh")
 	if err != nil {

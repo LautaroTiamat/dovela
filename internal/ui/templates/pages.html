@@ -239,13 +239,13 @@
           <span class="method {{methodClass .Method}}">{{.Method}}</span>
           <output id="console-url" class="console-url-text">{{.Path}}</output>
         </div>
-        {{range .Params}}{{if ne .In "cookie"}}
+        {{range .Params}}{{if and (ne .In "cookie") (not .CookieHeader)}}
         <div class="field">
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
         {{end}}{{end}}
-        {{if params . "cookie"}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
+        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>

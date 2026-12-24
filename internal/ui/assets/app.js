@@ -2543,16 +2543,22 @@
     function sentToken() { return !!(usesBearer && tokenEl && tokenEl.value.trim()); }
 
     // POSIX shell quoting. Credentials and cookies never reach the clipboard:
-    // the command reads them from $API_KEY, $TOKEN or $COOKIE_<NAME> instead.
+    // the command reads them from $API_KEY, $TOKEN, $COOKIE_<NAME> or $COOKIE
+    // instead.
     function curl() {
       var c = collect();
       if (c.error) return showError(c.error);
       var q = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
       var parts = ["curl"].concat(ep.stream ? "-N" : [], ep.file ? "-OJ" : [], "-X", ep.method, q(location.origin + buildURL(c.req)));
       Object.keys(c.req.headers).forEach(function (k) { parts.push("-H", q(k + ": " + c.req.headers[k])); });
-      // Cookies, like credentials, come from $COOKIE_<NAME>; the server quotes
-      // their names (curlCookies).
-      (Array.isArray(ep.cookies) ? ep.cookies : []).forEach(function (a) { parts.push("-b", a); });
+      // Cookies, like credentials, come from $COOKIE_<NAME> (the server
+      // quotes their names: curlCookies), and the whole Cookie header
+      // (header:"Cookie") from $COOKIE. The console has no field for either.
+      // curl ignores -b once a Cookie header is given, so on an endpoint that
+      // reads the whole header, $COOKIE holds every cookie, the named ones
+      // included, and the command has no -b.
+      if (ep.cookieHeader) parts.push("-H", '"Cookie: $COOKIE"');
+      else (Array.isArray(ep.cookies) ? ep.cookies : []).forEach(function (a) { parts.push("-b", a); });
       // A token wins over a key on endpoints that accept either.
       if (usesBearer && (sentToken() || !usesKey)) parts.push("-H", '"Authorization: Bearer $TOKEN"');
       else if (usesKey) parts.push("-H", '"' + ep.header + ': $API_KEY"');

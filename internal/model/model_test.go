@@ -26,3 +26,32 @@ func TestPackageName(t *testing.T) {
 		}
 	}
 }
+
+// A header parameter named Cookie, in any letter case, reads every cookie of
+// the host; other headers, and cookie parameters, are not that header.
+func TestCookieHeader(t *testing.T) {
+	for _, tc := range []struct {
+		p           Param
+		header, any bool
+	}{
+		{Param{Name: "Cookie", In: "header"}, true, true},
+		{Param{Name: "cookie", In: "header"}, true, true},
+		{Param{Name: " COOKIE ", In: "header"}, true, true},
+		{Param{Name: "Cookies", In: "header"}, false, false},
+		{Param{Name: "Set-Cookie", In: "header"}, false, false},
+		{Param{Name: "Cookie", In: "query"}, false, false},
+		{Param{Name: "sid", In: "cookie"}, false, true},
+		{Param{Name: "Cookie", In: "cookie"}, false, true},
+	} {
+		if got := tc.p.CookieHeader(); got != tc.header {
+			t.Errorf("%+v: CookieHeader %v", tc.p, got)
+		}
+		ep := &Endpoint{Params: []Param{{Name: "id", In: "path"}, tc.p}}
+		if got := ep.ReadsCookies(); got != tc.any {
+			t.Errorf("%+v: ReadsCookies %v", tc.p, got)
+		}
+	}
+	if (&Endpoint{}).ReadsCookies() {
+		t.Error("an endpoint without parameters reads cookies")
+	}
+}

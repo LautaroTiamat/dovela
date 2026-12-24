@@ -565,15 +565,34 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 	}
 	// The helpers that create the error themselves come first, in the order
 	// of v1.1.0, so the helpers derived from them only add codes and kinds.
-	phases := [2]func(i int) bool{
+	// The helpers derived through a call inside a cycle (back) come last, so
+	// they only add kinds and messages to what v1.1.1 documents, and codes
+	// to calls inside functions that give no constant kind.
+	phases := [3]func(i int) bool{
 		func(i int) bool { return nodes[i].from < 0 },
-		func(i int) bool { return nodes[i].from >= 0 },
+		func(i int) bool { return nodes[i].from >= 0 && !nodes[i].back },
+		func(i int) bool { return nodes[i].back },
 	}
+	// An error is recorded once at a call, even when several helpers of its
+	// function create it with the same kind, and its DOV400 is reported once
+	// even when they create it with several kinds.
+	type inlineKey struct {
+		pos        token.Pos
+		code, kind string
+	}
+	inlined := map[inlineKey]bool{}
+	noted := map[inlineKey]bool{}
 	// A package-level variable whose value is the call of a helper declares
 	// the error of the helper: the one that it creates itself when it creates
 	// one, or the one of the only helper it passes its code on to. The
-	// errors of the other helpers of its function are compared with it.
+	// errors of the other helpers of its function are compared with it. An
+	// invalid code is reported once, even when another helper of the
+	// function reaches the variable too. declaredOK holds the variables that
+	// do declare an error: the helper can also fail to resolve, for example
+	// when the variable passes a kind that is not a constant, and the code can
+	// be invalid or declared by another variable.
 	declaredBy := map[*ast.CallExpr]int{}
+	declaredOK := map[*ast.CallExpr]bool{}
 	for _, in := range phases {
 		for _, fn := range helpers {
 			i := declaring(nodes, byFn[fn])
@@ -587,7 +606,10 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 				}
 				declaredBy[s.call] = i
 				if code, kind, msg, msgOK, at, ok := resolve(fn, nodes[i].h, s); ok {
-					a.helperError(hd, at, code, kind, msg, msgOK, declared)
+					declaredOK[s.call] = a.helperError(hd, at, code, kind, msg, msgOK, declared)
+					if !validCode(code) {
+						noted[inlineKey{pos: at, code: code}] = true
+					}
 				}
 			}
 		}
@@ -595,15 +617,21 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 	for _, f := range pending {
 		f()
 	}
-	// An error is recorded once at a call, even when several helpers of its
-	// function create it with the same kind, and its DOV400 is reported once
-	// even when they create it with several kinds.
-	type inlineKey struct {
-		pos        token.Pos
-		code, kind string
+	// A package-level variable that declares no error gets, from the
+	// helpers derived through a call inside a cycle, only kinds for a code
+	// that the helpers of v1.1.1 record at its call. Otherwise the variable
+	// would get an error of the catalog that no endpoint uses, and a DOV400
+	// that tells to move the error to a variable of its own. The same holds
+	// for a call inside the initializer of a variable, as in
+	// var errs = []error{locked("note_x")}. recorded holds the code
+	// arguments, since one call may pass several codes.
+	recorded := map[token.Pos]bool{}
+	codeAt := func(s callSite, code int) token.Pos {
+		if args := paramArgs(s.pkg.TypesInfo, s.call); code < len(args) {
+			return args[code].Pos()
+		}
+		return token.NoPos
 	}
-	inlined := map[inlineKey]bool{}
-	noted := map[inlineKey]bool{}
 	for _, in := range phases {
 		for _, fn := range helpers {
 			for _, i := range byFn[fn] {
@@ -615,12 +643,26 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 					nodes[i].used = true
 				}
 				for _, s := range sites {
-					if j, ok := declaredBy[s.call]; ok && j == i {
+					j, isDeclared := declaredBy[s.call]
+					if isDeclared && j == i {
+						continue
+					}
+					isVar := s.fd == nil && !declaredOK[s.call]
+					pos := codeAt(s, nodes[i].h.code)
+					if isVar && nodes[i].back && !recorded[pos] {
 						continue
 					}
 					code, kind, msg, msgOK, at, ok := resolve(fn, nodes[i].h, s)
 					if !ok {
 						continue
+					}
+					if isVar && !nodes[i].back {
+						recorded[pos] = true
+					}
+					// A helper derived through a call inside a cycle gives
+					// no message to a code recorded with another kind.
+					if def := a.inlineByCode[code]; nodes[i].back && def != nil && def.Kind != kind {
+						msgOK = false
 					}
 					k := inlineKey{at, code, kind}
 					if inlined[k] {
@@ -651,7 +693,13 @@ func (a *analysis) collectInlineErrors(declared map[string]*model.ErrorDef) {
 // codes, or was reported. more tells that its function also creates the
 // error with the same kind and another message, which adds nothing to the
 // endpoints. stop tells that its function assigns the code parameter, so no
-// helper is derived from it.
+// helper is derived from it. back tells that it is derived through a call
+// inside a cycle that passes the code back to a helper of its chain, or from
+// such a helper: it only adds kinds and messages to the calls of its
+// function, codes to those of them that give no constant kind, and kinds to
+// a package-level variable that declares no error only where the other
+// helpers record its code. It declares no error and is not
+// reported, so out and used are not kept for it.
 type helperNode struct {
 	fn   *types.Func
 	h    helperCode
@@ -661,6 +709,7 @@ type helperNode struct {
 	used bool
 	more bool
 	stop bool
+	back bool
 }
 
 // helperKey identifies a helperNode: one function may create errors in
@@ -712,13 +761,27 @@ type helperPass struct {
 // passes on in turn.
 //
 // A call that passes the code back to a helper of its own chain, in a
-// recursive helper or in helpers that call each other, derives nothing: as
-// in a recursive helper, the calls from outside the cycle name the codes, and
-// the kind and message that the helper itself creates the error with are kept.
-// A recursive helper that calls itself with another constant, to fill in a
-// default, is then not reported with two kinds. So a kind or a message that
-// a call further along the cycle sets is not followed to the helpers of the
-// cycle before that call.
+// recursive helper or in helpers that call each other, adds no helper in the
+// first pass: the calls from outside the cycle name the codes, and the kind
+// and message that the helper itself creates the error with are kept. This
+// first pass gives the helpers of v1.1.1, which alone declare errors and are
+// reported.
+//
+// A second pass then follows each such call in helpers that call each other,
+// a call in one function that passes the code back to a helper of another
+// function: the kind or the message that a call further along the cycle sets
+// reaches the helpers of the cycle before that call, as in func c(code
+// string, kind fault.Kind) error, which calls a(code), whose body is return
+// c(code, fault.KindConflict). Those helpers are marked back, and so is every
+// helper derived from them. A call of a recursive helper to itself that
+// passes the code back is not followed, even when it moves the code to
+// another code parameter: a helper that calls itself with another constant,
+// to fill in a default, as in if kind == 0 { return
+// ofKind(fault.KindConflict, code) }, replaces only a value that its callers
+// did not give, and is not reported with two kinds. The second pass follows
+// every other call of the helpers it adds, and a helper equal to one that
+// exists, or to one of its variantKey, adds nothing, so the work stays
+// bounded as in the first pass.
 func (a *analysis) helperGraph(base []helperNode, p *passer, warn func(pos token.Pos, hint, format string, args ...any)) []helperNode {
 	d := p.d
 	// The pairs that are code parameters of helpers, and the calls that
@@ -775,7 +838,11 @@ func (a *analysis) helperGraph(base []helperNode, p *passer, warn func(pos token
 		if derived {
 			vk := variantKey{helperShape{n.fn, n.h.code, n.h.kindArg, n.h.msgArg}, n.h.kind}
 			if i, ok := withMsg[vk]; ok {
-				nodes[i].more = true
+				// A helper of the second pass does not change what a
+				// helper of the first pass declares.
+				if !n.back {
+					nodes[i].more = true
+				}
 				return i, false
 			}
 			if n.h.msgOK {
@@ -803,43 +870,90 @@ func (a *analysis) helperGraph(base []helperNode, p *passer, warn func(pos token
 			queue = append(queue, i)
 		}
 	}
+	// derive returns the helper of the pair e.to that the call e derives
+	// from the helper n, or false when the call does not name its kind with
+	// a constant or a parameter.
+	derive := func(n int, e helperPass) (helperNode, bool) {
+		h := nodes[n].h
+		s, outer := e.s, pairs[e.to].fn
+		info := s.pkg.TypesInfo
+		args := paramArgs(info, s.call)
+		g := helperCode{code: pairs[e.to].code, kind: h.kind, kindArg: -1, msg: h.msg, msgOK: h.msgOK, msgArg: -1, at: args[h.code].Pos(), derived: true}
+		if h.kindArg >= 0 {
+			if h.kindArg >= len(args) {
+				return helperNode{}, false
+			}
+			if kv := p.param(info, args[h.kindArg], s.fd); kv != nil {
+				g.kindArg = paramIndex(outer, kv)
+			} else if g.kind = kindFromExpr(info, args[h.kindArg]); g.kind == "" {
+				warn(args[h.kindArg].Pos(), hintKindConst, "the kind of this error %s, so no endpoint documents it", kindTrouble(info, args[h.kindArg]))
+				return helperNode{}, false
+			}
+		}
+		if h.msgArg >= 0 && h.msgArg < len(args) {
+			if mv := p.param(info, args[h.msgArg], s.fd); mv != nil {
+				g.msg, g.msgOK, g.msgArg = "", false, paramIndex(outer, mv)
+			} else {
+				g.msg, g.msgOK = constString(info, args[h.msgArg])
+			}
+		}
+		return helperNode{fn: outer, h: g, pair: e.to, from: n}, true
+	}
+	// The first pass: the helpers of v1.1.1. The calls that pass the code
+	// back to a helper of another function of the cycle are kept for the
+	// second pass. A call of a function to itself is not kept, even when it
+	// moves the code to another parameter, as in rec(other, code, ...).
+	type backPass struct {
+		n int
+		e helperPass
+	}
+	var backs []backPass
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
-		h := nodes[n].h
 		for _, e := range passes[nodes[n].pair] {
 			if m := ancestor(n, e.to); m >= 0 {
 				nodes[n].out = append(nodes[n].out, m)
+				if pairs[e.to].fn != nodes[n].fn {
+					backs = append(backs, backPass{n, e})
+				}
 				continue
 			}
-			s, outer := e.s, pairs[e.to].fn
-			info := s.pkg.TypesInfo
-			args := paramArgs(info, s.call)
-			g := helperCode{code: pairs[e.to].code, kind: h.kind, kindArg: -1, msg: h.msg, msgOK: h.msgOK, msgArg: -1, at: args[h.code].Pos(), derived: true}
-			if h.kindArg >= 0 {
-				if h.kindArg >= len(args) {
-					nodes[n].used = true
-					continue
-				}
-				if kv := p.param(info, args[h.kindArg], s.fd); kv != nil {
-					g.kindArg = paramIndex(outer, kv)
-				} else if g.kind = kindFromExpr(info, args[h.kindArg]); g.kind == "" {
-					warn(args[h.kindArg].Pos(), hintKindConst, "the kind of this error %s, so no endpoint documents it", kindTrouble(info, args[h.kindArg]))
-					nodes[n].used = true
-					continue
-				}
+			g, ok := derive(n, e)
+			if !ok {
+				nodes[n].used = true
+				continue
 			}
-			if h.msgArg >= 0 && h.msgArg < len(args) {
-				if mv := p.param(info, args[h.msgArg], s.fd); mv != nil {
-					g.msg, g.msgOK, g.msgArg = "", false, paramIndex(outer, mv)
-				} else {
-					g.msg, g.msgOK = constString(info, args[h.msgArg])
-				}
-			}
-			m, isNew := add(helperNode{fn: outer, h: g, pair: e.to, from: n}, true)
+			m, isNew := add(g, true)
 			nodes[n].out = append(nodes[n].out, m)
 			if isNew {
 				queue = append(queue, m)
+			}
+		}
+	}
+	// The second pass: the helpers that those calls derive, and the helpers
+	// derived from them. A call of a function to itself is followed as in
+	// the first pass: not when it passes the code back to a helper of its
+	// chain.
+	follow := func(n int, e helperPass) {
+		g, ok := derive(n, e)
+		if !ok {
+			return
+		}
+		g.back = true
+		if m, isNew := add(g, true); isNew {
+			queue = append(queue, m)
+		}
+	}
+	for _, b := range backs {
+		follow(b.n, b.e)
+	}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		for _, e := range passes[nodes[n].pair] {
+			if pairs[e.to].fn != nodes[n].fn || ancestor(n, e.to) < 0 {
+				follow(n, e)
 			}
 		}
 	}
@@ -852,10 +966,19 @@ func (a *analysis) helperGraph(base []helperNode, p *passer, warn func(pos token
 // function creates the error in no other way. It returns -1 when there is
 // none. A helper with more, merged with another message of its kind, stands
 // for two ways, as two messages of a function that creates the error itself
-// do in v1.1.0, so it declares nothing either.
+// do in v1.1.0, so it declares nothing either. A helper of the second pass
+// of helperGraph (back) is left out: the variable declares what it declares
+// in v1.1.1, and the kinds that such a helper adds are compared with it.
+// When the variable declares nothing, such a helper adds kinds only to the
+// error that the other helpers record at the call of the variable.
 func declaring(nodes []helperNode, list []int) int {
-	own := -1
+	own, only, count := -1, -1, 0
 	for _, i := range list {
+		if nodes[i].back {
+			continue
+		}
+		count++
+		only = i
 		if nodes[i].from < 0 {
 			if own >= 0 {
 				return -1
@@ -863,8 +986,8 @@ func declaring(nodes []helperNode, list []int) int {
 			own = i
 		}
 	}
-	if own < 0 && len(list) == 1 && !nodes[list[0]].more {
-		return list[0]
+	if own < 0 && count == 1 && !nodes[only].more {
+		return only
 	}
 	return own
 }
@@ -961,7 +1084,9 @@ func (p *passer) writtenIn(fd *funcDecl) map[*types.Var]bool {
 // pass their codes on to one another in a cycle, and only a group that no
 // other helper is derived from is reported, since it depends on the helpers
 // it is derived from. In a group, each helper whose function creates the
-// error itself is reported; when there is none, the first helper is.
+// error itself is reported; when there is none, the first helper is. A
+// helper of the second pass of helperGraph (back) is never reported: a
+// helper of the first pass of its function and code parameter stands for it.
 func outermost(nodes []helperNode) []int {
 	// A helper is reached when a call names its codes, or when a helper
 	// derived from it is reached.
@@ -1009,7 +1134,7 @@ func outermost(nodes []helperNode) []int {
 	seenPair := map[int]bool{}
 	for i, n := range nodes {
 		g := group[i]
-		if reached[i] || derived[g] {
+		if n.back || reached[i] || derived[g] {
 			continue
 		}
 		if n.from >= 0 {
@@ -1083,15 +1208,16 @@ type helperDecl struct {
 // helperError records the error that a package-level variable declares by
 // calling an error helper: var ErrLocked = conflict("note_locked", "Locked.").
 // The code is checked at pos, the argument of the call. A message that is not
-// a constant leaves the message empty.
-func (a *analysis) helperError(hd helperDecl, pos token.Pos, code, kind, msg string, msgOK bool, declared map[string]*model.ErrorDef) {
+// a constant leaves the message empty. It reports whether the variable
+// declares the error: not when the code is invalid or already declared.
+func (a *analysis) helperError(hd helperDecl, pos token.Pos, code, kind, msg string, msgOK bool, declared map[string]*model.ErrorDef) bool {
 	if !validCode(code) {
 		a.d.warnf(pos, "DOV400", "codes are stable snake_case identifiers such as book_not_found", "invalid error code %q", code)
-		return
+		return false
 	}
 	if prev, dup := declared[code]; dup {
 		a.d.warnf(hd.name.Pos(), "DOV401", "codes identify errors for clients; give each error its own code", "error code %q is already declared by %s", code, prev.Var)
-		return
+		return false
 	}
 	def := &model.ErrorDef{
 		Code: code, Kind: kind, Status: kinds.StatusByName(kind),
@@ -1107,6 +1233,7 @@ func (a *analysis) helperError(hd helperDecl, pos token.Pos, code, kind, msg str
 	if hasDirective(hd.spec.Doc, "unreached") || hasDirective(hd.spec.Comment, "unreached") || len(hd.decl.Specs) == 1 && hasDirective(hd.decl.Doc, "unreached") {
 		a.unreachedOK[code] = true
 	}
+	return true
 }
 
 // paramOf returns the parameter of fd that e names, or nil.

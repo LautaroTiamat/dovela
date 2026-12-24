@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/lang"
-	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/internal/tracehook"
 	"github.com/LautaroTiamat/dovela/live"
@@ -208,9 +206,7 @@ func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 // as header names are; DOV116 warns about it).
 func (s *Server) readsCookies(id string) bool {
 	ep, ok := s.manifest.Endpoint(id)
-	return ok && slices.ContainsFunc(ep.Params, func(p model.Param) bool {
-		return p.In == "cookie" || p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), "Cookie")
-	})
+	return ok && ep.ReadsCookies()
 }
 
 // socket is what a stream has when it is a WebSocket.

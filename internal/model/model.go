@@ -160,6 +160,20 @@ type Param struct {
 	Description string `json:"description,omitempty"`
 }
 
+// CookieHeader reports whether p reads the whole Cookie header
+// (header:"Cookie", in any letter case, as header names are; DOV116 warns
+// about it). Such a parameter holds every cookie of the host, so it is
+// treated like a cookie parameter wherever cookies matter.
+func (p Param) CookieHeader() bool {
+	return p.In == "header" && strings.EqualFold(strings.TrimSpace(p.Name), "Cookie")
+}
+
+// ReadsCookies reports whether e binds a cookie (cookie:"name") or the whole
+// Cookie header (see Param.CookieHeader).
+func (e *Endpoint) ReadsCookies() bool {
+	return slices.ContainsFunc(e.Params, func(p Param) bool { return p.In == "cookie" || p.CookieHeader() })
+}
+
 // TypeRef points to a schema; Name is set for named types (see Manifest.Schemas).
 type TypeRef struct {
 	Name   string  `json:"name,omitempty"`

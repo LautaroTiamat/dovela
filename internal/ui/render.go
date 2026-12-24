@@ -322,7 +322,10 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 		"file":   len(ep.FileTypes) > 0,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
 		"cookies": curlCookies(ep),
-		"flow":    d.consoleFlow(ep, p.Lang),
+		// The whole Cookie header has no field either: "Copy as cURL" reads
+		// it from $COOKIE.
+		"cookieHeader": slices.ContainsFunc(ep.Params, model.Param.CookieHeader),
+		"flow":         d.consoleFlow(ep, p.Lang),
 	}
 	raw, _ := json.Marshal(console)
 	p.Console = template.JS(raw)
@@ -987,8 +990,14 @@ func (d *docs) writeExample(b *bytes.Buffer, s model.Schema, indent string, seen
 // an environment variable, so that cookie values never reach the clipboard,
 // as with keys and tokens. A cookie name is a token, which may hold ` $ ! and
 // ', so the name is single-quoted for a POSIX shell; the variable keeps only
-// A to Z, 0 to 9 and _ of it.
+// A to Z, 0 to 9 and _ of it. On an endpoint that also reads the whole Cookie
+// header (header:"Cookie") it returns nil: curl ignores every "-b name=value"
+// once a Cookie header is given, so $COOKIE carries all cookies there, the
+// named ones included.
 func curlCookies(ep *model.Endpoint) []string {
+	if slices.ContainsFunc(ep.Params, model.Param.CookieHeader) {
+		return nil
+	}
 	var out []string
 	seen := map[string]bool{}
 	for _, p := range ep.Params {
