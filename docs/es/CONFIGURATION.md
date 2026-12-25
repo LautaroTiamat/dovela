@@ -70,6 +70,8 @@ Una variable marcada con `secret:"true"` puede leerse desde un archivo. Así es 
 | `DOCS_ACCESS_KEY` | `DOCS_ACCESS_KEY_FILE` | `dovela` |
 | `DB_PASSWORD` | `DB_PASSWORD_FILE` | los paquetes de dialecto de `gormdovela` y `sqldovela` |
 | `DOCS_OIDC_CLIENT_SECRET` | `DOCS_OIDC_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_INTROSPECTION_CLIENT_SECRET` | `OIDC_INTROSPECTION_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_CLIENT_SECRET` | `OIDC_CLIENT_SECRET_FILE` | `oidcdovela` (`ClientSettings`) |
 | `REDIS_URL` | `REDIS_URL_FILE` | `redisdovela` |
 | `RABBITMQ_URL` | `RABBITMQ_URL_FILE` | `rabbitdovela` |
 | `KAFKA_PASSWORD` | `KAFKA_PASSWORD_FILE` | `kafkadovela` |
@@ -147,7 +149,7 @@ Las integraciones agregan sus propias reglas. `Run` las comprueba junto con las 
 | `gormdovela/sqlserver`, `sqldovela/sqlserver` | `DB_ENCRYPT` es `true` o `strict`, y `DB_TRUST_SERVER_CERTIFICATE` es false. |
 | `gormdovela/postgres`, `sqldovela/postgres` | `DB_SSLMODE` es `verify-full` o `verify-ca`. |
 | `gormdovela/mysql`, `sqldovela/mysql` | `DB_TLS` es `true`. |
-| `oidcdovela` | `OIDC_ISSUER`, `OIDC_JWKS_URL`, `DOCS_OIDC_ISSUER` y `DOCS_OIDC_REDIRECT_URL` usan `https`. |
+| `oidcdovela` | `OIDC_ISSUER`, `OIDC_EXTRA_ISSUERS`, `OIDC_JWKS_URL`, `OIDC_INTROSPECTION_URL`, `OIDC_TOKEN_URL`, `DOCS_OIDC_ISSUER` y `DOCS_OIDC_REDIRECT_URL` usan `https`. |
 | `redisdovela` | `REDIS_URL` incluye credenciales. Además usa `rediss://`, salvo con `REDIS_PLAINTEXT=true`. |
 | `grpcdovela` | `GRPC_TLS_CERT_FILE` y `GRPC_TLS_KEY_FILE` están definidas, o `grpcdovela.WithTLSConfig` aporta una configuración TLS, salvo con `GRPC_PLAINTEXT=true`. Esta comprobación la hace `grpcdovela.Setup`, porque solo esa función ve las opciones. |
 | `rabbitdovela` | `RABBITMQ_URL` incluye una cuenta distinta de `guest`, con contraseña. Además usa `amqps://`, salvo con `RABBITMQ_PLAINTEXT=true`. |
@@ -267,6 +269,12 @@ Sus `Settings` son los de `sqldovela/postgres` (`DB_SSLMODE`, `DB_SSL_ROOT_CERT`
 
 `oidcdovela.Settings` verifican los tokens de acceso enviados a los endpoints marcados con `//dovela:security bearer`. Funcionan con cualquier proveedor de OpenID Connect (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_SCOPES_CLAIM`…). La función está desactivada mientras `OIDC_ISSUER` no esté definida. Llama a `oidcdovela.Setup(svc, settings)` en la función de inicio. Los mismos settings también permiten que los lectores inicien sesión en la interfaz de documentación con sus propias cuentas (`DOCS_OIDC_CLIENT_ID`, `DOCS_OIDC_CLIENT_SECRET`, `DOCS_OIDC_REDIRECT_URL`…), uses o no tokens bearer. [Autenticación](AUTHENTICATION.md#tokens-bearer-con-openid-connect) lista todas las variables y la configuración para los proveedores habituales.
 
+Tres settings opcionales amplían la verificación. `OIDC_EXTRA_ISSUERS` acepta los tokens de más proveedores. `OIDC_AUDIENCE_CLAIM` lee la audiencia de un claim distinto de `aud`. `OIDC_INTROSPECTION_URL` verifica los tokens opacos preguntando al proveedor, con `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` y `OIDC_INTROSPECTION_CACHE`. Todos están desactivados por defecto, y no tienen efecto mientras `OIDC_ISSUER` no esté definida.
+
+## Tokens del servicio: oidcdovela.ClientSettings
+
+`oidcdovela.ClientSettings` configuran el cliente que el propio servicio usa en el proveedor (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE`). Son un struct aparte, que `oidcdovela.Settings` no contiene. Agrega un campo de este tipo a tu configuración para leer estas variables. Sin el campo, no se leen. Después, `oidcdovela.NewTokenSource(settings, client)` obtiene tokens de acceso para las llamadas que hace el servicio, por ejemplo en una ruta de mensajería. La función está desactivada mientras `OIDC_CLIENT_ID` no esté definida. Consulta [Autenticación](AUTHENTICATION.md#tokens-para-las-llamadas-del-propio-servicio).
+
 ## Límites de solicitudes compartidos: redisdovela
 
 `redisdovela.Settings` guardan en Redis o Valkey los límites de solicitudes de todas las réplicas (`REDIS_URL`, `REDIS_TIMEOUT`…). Así, un cliente tiene el mismo límite sin importar cuántas réplicas estén en funcionamiento. La función está desactivada mientras `REDIS_URL` no esté definida. Llama a `redisdovela.Setup(svc, settings)` en la función de inicio. Si Redis falla, cada réplica vuelve a usar sus propios límites. Cuando `HTTP_IDEMPOTENCY` está activada, `Setup` también guarda en Redis las `Idempotency-Key` (consulta [IDEMPOTENCY.md](IDEMPOTENCY.md)). [Resiliencia](RESILIENCE.md#límites-compartidos-redisdovela) lista todas las variables. `Setup` también envía al log del servicio los mensajes que la biblioteca go-redis escribe por su cuenta, como un fallo al conectar. Cada tipo de mensaje se registra como máximo una vez por minuto. La biblioteca tiene un único logger por proceso.
@@ -307,7 +315,8 @@ Para la mensajería, carga los siguientes settings junto con el resto de la conf
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Bases de datos: gormdovela](#bases-de-datos-gormdovela) |
 | `DB_*` de SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` de PostgreSQL y MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` y sus equivalentes de `gormdovela` | [Bases de datos](DATABASES.md#dialectos) |
-| `OIDC_*`, `DOCS_OIDC_*` | `oidcdovela.Settings` | [Autenticación](AUTHENTICATION.md#tokens-bearer-con-openid-connect) |
+| `OIDC_*` (salvo las de la fila siguiente), `DOCS_OIDC_*` | `oidcdovela.Settings` | [Autenticación](AUTHENTICATION.md#tokens-bearer-con-openid-connect) |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE` | `oidcdovela.ClientSettings` | [Autenticación](AUTHENTICATION.md#tokens-para-las-llamadas-del-propio-servicio) |
 | `REDIS_*` | `redisdovela.Settings` | [Resiliencia](RESILIENCE.md#límites-compartidos-redisdovela) |
 | `GRPC_*` | `grpcdovela.Settings` | [Transportes](TRANSPORTS.md#grpc-grpcdovela) |
 | `OUTBOX_*` | `messaging.RelaySettings` | [Transportes](TRANSPORTS.md#retransmitir) |

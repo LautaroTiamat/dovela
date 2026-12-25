@@ -13,6 +13,7 @@ Each endpoint declares how its callers authenticate. Dovela checks the credentia
 - [Object-level authorization](#object-level-authorization)
 - [Responses](#responses)
 - [Providers](#providers)
+- [Tokens for the service's own calls](#tokens-for-the-services-own-calls)
 - [Your own verifier](#your-own-verifier)
 - [Session renewal with a cookie](#session-renewal-with-a-cookie)
 - [Signing in to the docs](#signing-in-to-the-docs)
@@ -106,7 +107,7 @@ You can use any store. Implement `dovela.APIKeyRevocations` (`Revoked(ctx) ([]st
 
 ## Bearer tokens with OpenID Connect
 
-`contrib/oidcdovela` verifies JWT access tokens from any OpenID Connect provider. It checks the tokens locally with the provider's public keys. It does not call the provider on each request.
+`contrib/oidcdovela` verifies JWT access tokens from any OpenID Connect provider. It checks the tokens locally with the provider's public keys. It does not call the provider on each request, unless you turn on [introspection](#opaque-tokens-introspection) for opaque tokens.
 
 ```sh
 go get github.com/LautaroTiamat/dovela/contrib/oidcdovela
@@ -135,13 +136,15 @@ If `OIDC_ISSUER` is not set, `Setup` does nothing, unless the docs sign-in descr
 
 1. It is a signed JWT that uses an asymmetric algorithm from `OIDC_ALGORITHMS` (RS256 to EdDSA). `none` and HMAC are never accepted.
 2. Its signature verifies with one of the provider's keys, selected by `kid`.
-3. `iss` is the issuer, `aud` contains one of the audiences, `exp` is present and in the future, and `nbf` and `iat` are not in the future. All these times are checked with the tolerance of `OIDC_CLOCK_SKEW`.
+3. `iss` is the issuer, `aud` (or the claim of `OIDC_AUDIENCE_CLAIM`) contains one of the audiences, `exp` is present and in the future, and `nbf` and `iat` are not in the future. All these times are checked with the tolerance of `OIDC_CLOCK_SKEW`.
 4. It has a subject (`OIDC_SUBJECT_CLAIM`). When `OIDC_TOKEN_TYPE` is set, `typ` must match it.
 
 | Variable | Default | |
 |---|---|---|
 | `OIDC_ISSUER` | — | Enables token verification. It must be an absolute `http(s)` URL without credentials, query or fragment. In production, it must use `https`. |
+| `OIDC_EXTRA_ISSUERS` | — | More providers whose tokens are accepted, separated by commas. See [Several issuers](#several-issuers). |
 | `OIDC_AUDIENCE` | — | Required when the issuer is set. A comma-separated list. One of the values must be in `aud`. |
+| `OIDC_AUDIENCE_CLAIM` | `aud` | The claim that is compared with `OIDC_AUDIENCE`, for providers whose access tokens have no `aud`. A dot in the name reads a field inside an object. At most 128 bytes. See below. |
 | `OIDC_JWKS_URL` | from discovery | The URL of the key set. Set it to skip discovery, for example to use an address of the provider inside the cluster. In production, it must use `https`. |
 | `OIDC_SCOPES_CLAIM` | `scope,scp` | The claims that hold the scopes or roles. See below. |
 | `OIDC_SUBJECT_CLAIM` | `sub` | The claim used as `Principal.Subject`. In Microsoft Entra ID, the stable user identifier is in `oid`. |
@@ -150,14 +153,136 @@ If `OIDC_ISSUER` is not set, `Setup` does nothing, unless the docs sign-in descr
 | `OIDC_CLOCK_SKEW` | `30s` | The tolerance for the times in the token. The maximum is `5m`. `0s` means the default. |
 | `OIDC_HTTP_TIMEOUT` | `10s` | The time limit for each request to the provider, between `1ms` and `1m`. |
 | `OIDC_CA_FILE` | system CAs | A PEM file with the provider's CA, such as a corporate or cluster CA. It is added to the system CAs. |
+| `OIDC_INTROSPECTION_URL` | — | The provider's token introspection endpoint. Setting it makes the verifier accept tokens that are not JWTs. See [Opaque tokens: introspection](#opaque-tokens-introspection), which also describes `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` and `OIDC_INTROSPECTION_CACHE`. |
 
-`OIDC_AUDIENCE` and `OIDC_JWKS_URL` require `OIDC_ISSUER`. Setting either of them without the issuer is a configuration error.
+`OIDC_AUDIENCE` and `OIDC_JWKS_URL` require `OIDC_ISSUER`. Setting either of them without the issuer is a configuration error. `OIDC_AUDIENCE_CLAIM`, `OIDC_EXTRA_ISSUERS` and `OIDC_INTROSPECTION_URL` have no effect without the issuer. They are not an error, and `Setup` logs a warning that names the ones that are set.
 
-`Setup` and `oidcdovela.New` accept options. `oidcdovela.WithHTTPClient(c)` fetches the provider's documents with your own `*http.Client`, for example to use a proxy or client certificates. In that case `OIDC_CA_FILE` is not used, but `OIDC_HTTP_TIMEOUT` still limits each request. The verifier works on a copy of the client, so your client is never changed. Its `CheckRedirect` function still applies, after the redirect rule described below. `oidcdovela.WithLogger(log)` sets where the verifier writes its warnings. `Setup` uses the service's logger.
+`Setup` and `oidcdovela.New` accept options. `oidcdovela.WithHTTPClient(c)` fetches the provider's documents with your own `*http.Client`, for example to use a proxy or client certificates. In that case `OIDC_CA_FILE` is not used, but `OIDC_HTTP_TIMEOUT` still limits each request. The verifier works on a copy of the client, so your client is never changed. Its `CheckRedirect` function still applies, after the redirect rule described below. `oidcdovela.WithLogger(log)` sets where the verifier writes its warnings. `Setup` uses the service's logger. `oidcdovela.WithTokenCheck(check)` adds a check of your own to every accepted token (see [Revoking tokens and checks of your own](#revoking-tokens-and-checks-of-your-own)).
+
+**The audience claim.** Some providers do not write `aud` in their access tokens. AWS Cognito writes `client_id`, which is the app client that obtained the token. With `OIDC_AUDIENCE_CLAIM=client_id`, the verifier compares that claim with `OIDC_AUDIENCE`, and `aud` is not checked. `OIDC_AUDIENCE` then lists the app clients whose tokens the API accepts. The claim must hold a string or an array of strings. One of its values must be equal to one of the audiences, and the value is not split at spaces. A token without the claim is rejected, so the audience check cannot be turned off. Use only a claim that the provider sets and that the client cannot choose. A claim such as `scope` is not a limit on who the token is for.
 
 **Keys.** The keys are read from the discovery document (`OIDC_ISSUER/.well-known/openid-configuration`). The `issuer` in that document must match, and its `jwks_uri` must use `https`, unless the issuer itself uses `http`. The keys are cached for one hour. They are fetched again when a token names an unknown key, or when its signature does not verify with any of the keys, at most once every ten seconds. Because of this limit, a forged token causes no extra load on the provider. Keys with a `use` other than `sig` are ignored. A key that cannot be read is skipped with a warning. A private key published by mistake is used only as a public key. If the provider is down, the cached keys stay in use. If no key was ever loaded, tokens receive `503 auth_unavailable`, and `/readyz` reports the `oidc` check as failing until the keys load. Requests never wait for the hourly refresh. The expired keys keep verifying tokens while a single fetch runs in the background. Only the requests that need the fetch wait for it. These are requests made before any key was loaded, and requests whose key ID is not in the cache or whose signature does not verify with the cached keys. Each of them waits no longer than its own deadline.
 
 Without `OIDC_JWKS_URL`, the discovery document is read again at the first fetch of the keys after the address it gave is one hour old. The other fetches, such as those caused by unknown keys, do not read it again. This way, if a provider moves its `jwks_uri`, the service follows the change without extra requests. If the discovery document cannot be read at that moment, the key set URL it gave before stays in use, and a warning is logged. Redirects are followed for both documents. The only exception is a redirect from `https` to another scheme, which is rejected. The keys decide which tokens are accepted, so they are never read over plain `http` once `https` was requested.
+
+### Several issuers
+
+`OIDC_EXTRA_ISSUERS` lists more providers whose tokens the API accepts. Typical cases are several realms or tenants, and the old provider during a migration. The list is empty by default.
+
+```sh
+OIDC_ISSUER=https://idp.example.com/realms/shop
+OIDC_EXTRA_ISSUERS=https://idp.example.com/realms/partners,https://old-idp.example.com
+```
+
+- **Which keys verify a token.** The verifier reads `iss` from the token before it uses any key. The value must be exactly `OIDC_ISSUER` or one entry of the list. The signature is then verified only with the keys of that issuer. A token that names any other issuer is rejected, and nothing is fetched for it. Each issuer has its own discovery document, key set and cache. The limit of one fetch every ten seconds applies to each issuer.
+- **The subject.** Tokens of `OIDC_ISSUER` keep their subject, so the subjects that you already stored stay valid. The subject of a token of an extra issuer is `<issuer>#<subject>`, for example `https://idp.example.com/realms/partners#7f3a2c`. Two providers therefore never produce the same `Principal.Subject`, even when they issue the same `sub`. Per-caller rate limits, the audit log and idempotency keys use this subject, so callers of different issuers never share them. A token of `OIDC_ISSUER` whose subject starts with an extra issuer and `#` is rejected. `Principal.Claims` holds the claims as the provider signed them, with `iss` and the plain subject.
+- **What the issuers share.** Every issuer uses the same `OIDC_AUDIENCE`, `OIDC_AUDIENCE_CLAIM`, `OIDC_ALGORITHMS`, `OIDC_SCOPES_CLAIM`, `OIDC_SUBJECT_CLAIM`, `OIDC_TOKEN_TYPE`, `OIDC_CLOCK_SKEW`, `OIDC_HTTP_TIMEOUT` and `OIDC_CA_FILE`. `OIDC_JWKS_URL` applies to `OIDC_ISSUER` only. The extra issuers always use discovery.
+- **Trust.** Every listed issuer can grant every scope; list only providers that you trust as much as the first one. A provider decides what it writes in its tokens. The administrator of any listed issuer can therefore issue a token with any audience and any scope that this API accepts. The subject described above protects the records that you check by owner. It does not protect an operation that only a scope guards.
+- **Readiness.** The `oidc` readiness check reports the keys of `OIDC_ISSUER` only. While the keys of an extra issuer cannot be loaded, its tokens receive `503 auth_unavailable`, and a warning is logged with that issuer. The replica stays in rotation. An outage of the provider of one tenant therefore does not stop the other tenants.
+- **Startup.** `Setup` loads the keys of all the issuers at the same time, within one `OIDC_HTTP_TIMEOUT`. The log line `oidcdovela: bearer tokens on` names the extra issuers in `extra_issuers`.
+
+The list holds at most 16 issuers. Each one follows the rules of `OIDC_ISSUER`, has at most 255 bytes, does not contain `#`, and appears only once. A pattern that stands for many issuers, such as one issuer for each tenant of a provider, is not supported, because it would trust issuers that nobody listed. Settings for each issuer, such as its own audience or key set URL, need [your own verifier](#your-own-verifier). The docs sign-in does not use the list.
+
+### Opaque tokens: introspection
+
+Some providers issue access tokens that are not JWTs. Only the provider can tell whether such a token is valid. With `OIDC_INTROSPECTION_URL`, the verifier asks the provider's token introspection endpoint (RFC 7662) about these tokens. Introspection is off by default.
+
+```sh
+OIDC_INTROSPECTION_URL=https://idp.example.com/realms/shop/protocol/openid-connect/token/introspect
+OIDC_INTROSPECTION_CLIENT_ID=shop-api
+OIDC_INTROSPECTION_CLIENT_SECRET_FILE=/run/secrets/oidc_introspection_secret
+```
+
+| Variable | Default | |
+|---|---|---|
+| `OIDC_INTROSPECTION_URL` | — | Enables introspection. It follows the rules of `OIDC_ISSUER`. In production, it must use `https`. |
+| `OIDC_INTROSPECTION_CLIENT_ID` | — | The client that the service uses at the endpoint, sent with `client_secret_basic`. At most 255 bytes. It must be set together with the secret. |
+| `OIDC_INTROSPECTION_CLIENT_SECRET` | — | The secret of that client. To read it from a file instead, use `OIDC_INTROSPECTION_CLIENT_SECRET_FILE`. |
+| `OIDC_INTROSPECTION_CACHE` | `10s` | How long an answer of the provider is reused, between `1s` and `5m`. `0s` means the default. A revoked token may keep working for this long. |
+
+The client ID, the secret and the cache have no effect without `OIDC_INTROSPECTION_URL`. For the client ID and the secret, `Setup` logs a warning.
+
+**Which tokens.** A token that has the form of a JWT is verified locally, as described above. It is never sent to the endpoint, whatever the result. A JWT has three segments separated by dots, and its first segment is a JSON header in base64url. Every other token is introspected. A caller therefore cannot choose how a token is verified. `OIDC_TOKEN_TYPE` applies to JWTs only. An introspected token belongs to `OIDC_ISSUER`, and the extra issuers are never asked.
+
+**The request.** The service sends a `POST` with `token=<token>&token_type_hint=access_token`. It adds HTTP Basic credentials when the client ID is set. Without a client ID, `Setup` logs a warning, because most providers refuse a request without credentials. The request uses the same HTTP client as the keys (`OIDC_CA_FILE`, `WithHTTPClient`) and the limit of `OIDC_HTTP_TIMEOUT`. Redirects are not followed, so the token goes only to the address that you configured.
+
+**What is checked.** A token is accepted when the answer is a JSON object and all of the following conditions are true:
+
+1. `active` is the boolean `true`.
+2. `iss`, when present, is `OIDC_ISSUER`. `token_type`, when present, is `bearer`.
+3. `exp`, `nbf` and `iat`, when present, are numbers and pass the checks of a JWT with the tolerance of `OIDC_CLOCK_SKEW`. `exp` is optional here, because `active` is the provider's statement about expiry.
+4. `aud`, or the member named in `OIDC_AUDIENCE_CLAIM`, contains one of the audiences. This check is mandatory, because many providers answer `active: true` for any token of the realm. If the answers of your provider have no `aud`, set `OIDC_AUDIENCE_CLAIM=client_id`, which is a standard member of the answer.
+5. It has a subject (`OIDC_SUBJECT_CLAIM`).
+
+The scopes come from `OIDC_SCOPES_CLAIM`, as with a JWT. `Principal.Claims` holds the members of the answer.
+
+**Cache.** An accepted answer is reused for `OIDC_INTROSPECTION_CACHE`, and never past the `exp` of the token. The times are checked again on every request. A rejected token is remembered for the same period, so sending it again costs no request. Requests that carry the same token at the same time share one request to the provider. The cache holds SHA-256 digests of the tokens, never the tokens. Each request receives its own copy of the claims.
+
+**Known and unknown tokens.** A token that the provider accepted in the last ten minutes is known. Any other token that is not in the cache is unknown. Each kind has its own capacity for requests to the provider. A flood of invalid tokens therefore cannot delay the tokens that are in use.
+
+| Limit | Value |
+|---|---|
+| Answer of the endpoint | at most 64 KiB |
+| Accepted answers in the cache | at most 10,000, and 16 MiB in total |
+| Rejected tokens in the cache | at most 2,000 |
+| Known tokens | at most 10,000 |
+| Requests in progress for known tokens | at most 24 |
+| Requests in progress for unknown tokens | at most 8, and one for each client address (an IPv4 address or an IPv6 `/64`) |
+| Wait of an unknown token for its turn | at most 1 second, and at most 256 tokens wait at the same time |
+| Pause after failures | after 5 failed requests in a row for one kind of token, one request per second until the endpoint answers again |
+
+These limits are fixed. Requests that do not have a client address, such as the calls of a messaging route, count as one address.
+
+**When the provider fails.** The token cannot be verified when the endpoint is down, answers with an error, takes longer than `OIDC_HTTP_TIMEOUT`, or sends something that is not an answer. The request then receives `503 auth_unavailable` with `Retry-After: 5`. Nothing is cached, and a token is never accepted because the provider cannot be reached. A token whose answer is still in the cache keeps working until that answer expires. The failure is logged at `WARN` at most once a minute, without the token. When the endpoint answers `429`, the requests for unknown tokens pause at once, so that the tokens in use keep the capacity that is left. The `oidc` readiness check does not cover the endpoint, because it cannot ask without a token.
+
+With introspection, the capacity of the provider is part of the availability of the API. During a flood of invalid tokens from many addresses, a token that is used for the first time competes with the flood for the eight requests. It may receive `503`, and its client retries. A gateway that presents the tokens of many users from one address has its new tokens verified one at a time. If the gateway forwards the address of the client, list it in `HTTP_TRUSTED_PROXIES`.
+
+**Refresh tokens.** Some providers report refresh tokens as active. The checks of `token_type` and of the audience reject the usual cases. Test that your provider's refresh tokens are rejected. If they are not, add a check of your own, as the next section describes.
+
+**Open streams.** Event streams and WebSockets check their credentials again while they are open (see [Real time](REALTIME.md)). With introspection, each of these checks may be one request to the provider. While the endpoint cannot be reached, an open stream continues.
+
+In OpenAPI, the `bearer` scheme keeps `bearerFormat: JWT`. It is a hint for readers and does not limit the tokens that the API accepts.
+
+### Revoking tokens and checks of your own
+
+A JWT is valid until its `exp`, even after the user signs out or the account is disabled. There are two ways to shorten that time. The first one is a short token lifetime at the provider. The second one is a check of your own, which rejects tokens that the verifier accepted. `oidcdovela.WithTokenCheck` adds such a check. Typical uses are a list of revoked tokens (the `jti` claim), a disabled account and a claim that every token must have.
+
+```go
+// Revoked is your own list of revoked tokens, for example a Redis set.
+type Revoked interface {
+	Has(ctx context.Context, jti string) (bool, error)
+}
+
+func notRevoked(list Revoked) oidcdovela.Option {
+	return oidcdovela.WithTokenCheck(func(ctx context.Context, p dovela.Principal) error {
+		jti, _ := p.Claims["jti"].(string)
+		if jti == "" {
+			return errors.New("token without jti")
+		}
+		revoked, err := list.Has(ctx, jti)
+		switch {
+		case err != nil:
+			// The list cannot be read: 503, and the client retries.
+			return dovela.ErrAuthUnavailable.Wrap(err)
+		case revoked:
+			return errors.New("token revoked")
+		}
+		return nil
+	})
+}
+
+// in the start function
+_, err := oidcdovela.Setup(svc, c.Auth, notRevoked(list))
+```
+
+- The check runs on every request, after the verifier accepted the token. This includes the requests whose introspection answer came from the cache. It never runs for a token that the verifier rejected, so it cannot accept a token.
+- The check receives a copy of the caller, and `Scheme` is not set yet. Changes to the copy are discarded. A check can reject a token, but it cannot change the caller. It never receives the token itself.
+- An error rejects the token with `401 invalid_token`. Its text goes to the access log as `auth_error`, so it must not contain a secret. To choose another response, return `dovela.ErrAuthUnavailable` or another `*fault.Error` that is not `unauthenticated`, as [your own verifier](#your-own-verifier) does.
+- Decide what happens when your store fails. `ErrAuthUnavailable` rejects every token during the outage. A `nil` error accepts revoked tokens during it.
+- The check runs within the deadline of the request, on every request. Keep it fast, for example with a copy of the list in memory.
+- Several checks run in the order given, and the first error decides. The docs sign-in and the [token source](#tokens-for-the-services-own-calls) never run them.
+
+Dovela has no built-in list of revoked tokens. Such a list needs a shared store and a rule for outages, and both depend on the application. With introspection, the provider itself reports a revoked token, after at most `OIDC_INTROSPECTION_CACHE`.
 
 ## Scopes and roles
 
@@ -195,7 +320,7 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, in CreateOrderInput) (Or
 
 `caller.HasScope("orders:approve")` reports whether the caller holds a scope. Use it for decisions that depend on the data rather than on the endpoint. `//dovela:scope` already covers the endpoint itself.
 
-`Principal` describes the caller. `Scheme` is `apikey`, `bearer` or `simulation`. `Subject` is the subject of the token, `apikey:N` for the Nth key in `API_KEYS`, or `apikey:<name>` for a named key. None of these subjects reveals the key. `Scopes` holds the scopes. `Claims` holds the verified claims for your own checks, such as a tenant, and is nil for API keys. Pass the data that the use case needs as plain values. Services should not depend on how callers authenticate. `PrincipalFrom` returns `false` on endpoints with `//dovela:security none`. In handler tests, build the context with `dovela.ContextWithPrincipal`.
+`Principal` describes the caller. `Scheme` is `apikey`, `bearer` or `simulation`. `Subject` is the subject of the token, `apikey:N` for the Nth key in `API_KEYS`, or `apikey:<name>` for a named key. None of these subjects reveals the key. For a token of an issuer listed in `OIDC_EXTRA_ISSUERS`, the subject is `<issuer>#<subject>` (see [Several issuers](#several-issuers)). `Scopes` holds the scopes. `Claims` holds the verified claims for your own checks, such as a tenant, and is nil for API keys. Pass the data that the use case needs as plain values. Services should not depend on how callers authenticate. `PrincipalFrom` returns `false` on endpoints with `//dovela:security none`. In handler tests, build the context with `dovela.ContextWithPrincipal`.
 
 `apikey:N` follows the order of `API_KEYS`. Logs and per-caller rate limits use it. To rotate a key without changing the subjects of the other keys, replace the key in its current position. You can also add the new key at the end and remove the old one later.
 
@@ -233,7 +358,7 @@ func (s *OrderStore) Find(ctx context.Context, owner string, id int64) (*domain.
 | 401 | `invalid_api_key` | The API key is missing, wrong, expired or revoked. | `ApiKey header="X-API-Key"`, plus `Bearer` on endpoints that also accept tokens |
 | 401 | `invalid_token` | There is no token, or the token fails verification. Also when the request sends no credentials at all to an `apikey bearer` endpoint of a service with a token verifier. | `Bearer`, or `Bearer error="invalid_token"` when a token was sent, plus `ApiKey header="X-API-Key"` on endpoints that also accept keys |
 | 403 | `insufficient_scope` | A valid token, or a named API key with scopes, lacks a required scope. | `Bearer error="insufficient_scope", scope="…"` on endpoints that accept tokens. No header on `apikey` endpoints. |
-| 503 | `auth_unavailable` | The provider's keys cannot be loaded, or the verifier did not answer in time. | — (with `Retry-After: 5`) |
+| 503 | `auth_unavailable` | The provider's keys cannot be loaded, the introspection endpoint cannot verify the token, or the verifier did not answer in time. | — (with `Retry-After: 5`) |
 
 The header named in `ApiKey header="…"` is `security.apiKeyHeader`. The client never receives the reason why a token or key was rejected, such as an expired token, a wrong audience, an unknown key or a missing scope. The reason goes to the access log as `auth_error`. For accepted callers, and for callers rejected because of a missing scope, the access log also records `auth` (the scheme) and `subject`. Tokens and keys are never logged. When the [audit log](OBSERVABILITY.md#audit-log) is enabled, every `401` and `403` also produces an `audit` record.
 
@@ -248,11 +373,66 @@ Any provider works if it publishes an OpenID Connect discovery document and sign
 | Auth0 | `https://<tenant>.auth0.com/` (with the trailing slash) | The API identifier. |
 | Okta | `https://<org>.okta.com/oauth2/<server>` | The audience of the authorization server. |
 | Google | `https://accounts.google.com` | Your client ID. Google access tokens are opaque, so this setup verifies ID tokens. |
-| AWS Cognito | `https://cognito-idp.<region>.amazonaws.com/<pool>` | Access tokens carry `client_id` instead of `aud`. Use ID tokens, or write a custom verifier. |
+| AWS Cognito | `https://cognito-idp.<region>.amazonaws.com/<pool>` | Access tokens carry `client_id` instead of `aud`. Set `OIDC_AUDIENCE_CLAIM=client_id`, and list the app client IDs in `OIDC_AUDIENCE`. |
 
-Opaque access tokens, which are not JWTs, require token introspection. For them, write your own verifier, as described below.
+Opaque access tokens, which are not JWTs, require token introspection. Set `OIDC_INTROSPECTION_URL` when the provider has an introspection endpoint (see [Opaque tokens: introspection](#opaque-tokens-introspection)).
 
-Machine-to-machine callers obtain tokens from the same provider with the OAuth 2.0 client credentials grant. As a result, `bearer` alone covers both services and users.
+Machine-to-machine callers obtain tokens from the same provider with the OAuth 2.0 client credentials grant. As a result, `bearer` alone covers both services and users. A Dovela service obtains such a token with `oidcdovela.NewTokenSource`, as the next section describes.
+
+## Tokens for the service's own calls
+
+A service that calls a `bearer` operation needs a token of its own. A typical case is a consumer that turns messages into calls (see [Transports](TRANSPORTS.md#consuming)). `oidcdovela.NewTokenSource` obtains the token from the provider with the OAuth 2.0 client credentials grant. It keeps the token and asks for a new one shortly before the token expires.
+
+```go
+type Config struct {
+	dovela.Settings
+	Auth   oidcdovela.Settings
+	Client oidcdovela.ClientSettings // OIDC_CLIENT_*: the service's own client
+}
+
+func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
+	tokens, err := oidcdovela.NewTokenSource(c.Auth, c.Client, oidcdovela.WithLogger(svc.Logger))
+	if err != nil {
+		return nil, err
+	}
+	consumer, err := messaging.NewConsumer(broker, "billing", []messaging.Route{
+		{Topic: "orders.paid", Operation: "invoices.create", Credentials: tokens.Credentials},
+	})
+	if err != nil {
+		return nil, err
+	}
+	svc.Use(dovela.WithTransport(consumer))
+	return dovelagen.New(dovelagen.Deps{}, svc.Options()...)
+}
+```
+
+```sh
+OIDC_CLIENT_ID=billing-service
+OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
+OIDC_CLIENT_SCOPES=invoices:write
+```
+
+`ClientSettings` is not part of `oidcdovela.Settings`. Add the field to read `OIDC_CLIENT_*`; without it these variables are not read. Many applications already use the names `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` for their own code, and those applications are not affected.
+
+| Variable | Default | |
+|---|---|---|
+| `OIDC_CLIENT_ID` | — | The client of the service at the provider. Setting it enables the token source. At most 255 bytes. |
+| `OIDC_CLIENT_SECRET` | — | **Required** with the client ID. It is sent with `client_secret_basic`. To read it from a file instead, use `OIDC_CLIENT_SECRET_FILE`. |
+| `OIDC_TOKEN_URL` | from discovery | The token endpoint. When it is empty, the endpoint comes from the discovery document of `OIDC_ISSUER`. In production, it must use `https`. |
+| `OIDC_CLIENT_SCOPES` | — | The scopes to ask for, separated by commas or spaces. At most 32 names. |
+| `OIDC_CLIENT_AUDIENCE` | — | Sent as the `audience` parameter. Auth0 and other providers need it to issue a token for an API. At most 255 bytes. |
+
+`NewTokenSource(settings, client, options...)` takes the issuer, `OIDC_HTTP_TIMEOUT` and `OIDC_CA_FILE` from `oidcdovela.Settings`. The settings may be empty when `OIDC_TOKEN_URL` is set. A service that only calls others therefore needs neither `OIDC_ISSUER` nor `OIDC_AUDIENCE`. The options are `WithHTTPClient` and `WithLogger`. `NewTokenSource` does not contact the provider. It returns an error when the client is not configured or its settings are wrong, so that the service does not start. `oidcdovela.Setup` does not create a token source.
+
+`tokens.Token(ctx)` returns the token. `tokens.Credentials(ctx)` returns the header `Authorization: Bearer <token>`, and it has the type of `messaging.Route.Credentials`. For other calls, such as your own HTTP requests, use `Token`.
+
+- **Reuse.** The token is reused until 30 seconds before it expires, or until the last fifth of its lifetime if that is shorter. It is never reused for more than one hour. The lifetime is the `expires_in` of the answer. Without it, the lifetime comes from the `exp` of the token when the token is a JWT, and is 60 seconds otherwise.
+- **One request at a time.** Calls that need a new token at the same time share one request to the provider. Each call waits until its own context ends.
+- **When the provider fails.** If the previous token still has more than five seconds left, it is returned. Otherwise the call returns an error such as `oidcdovela: token endpoint: 400 Bad Request invalid_client`. The endpoint is then not asked again for one second. In a route, this error leaves the message for another attempt, and the message is not moved to the dead letters. Failures are logged at `WARN` at most once a minute.
+- **The answer.** The token must be a bearer token (`token_type`) of at most 8 KiB, and it must follow the syntax of an `Authorization` header. Any other answer is an error.
+- **The secret.** The secret is sent only to the token endpoint, and redirects are not followed. An endpoint read from discovery must use `https`, unless the issuer itself uses `http`. Errors and logs never contain the secret or a token. The secret file is read once, at startup.
+
+Client authentication with a private key JWT or with mutual TLS is not supported. The `resource` parameter of RFC 8707 is not supported either. For these cases, obtain the token in your own code and pass your function to `Route.Credentials`.
 
 ## Your own verifier
 
@@ -262,7 +442,7 @@ Machine-to-machine callers obtain tokens from the same provider with the OAuth 2
 type TokenVerifier func(ctx context.Context, token string) (dovela.Principal, error)
 ```
 
-You can register any other implementation with `dovela.WithBearer(v)`. Examples are token introspection, a static key or an internal session service. To choose the response, return `dovela.ErrAuthUnavailable` or another `*fault.Error` that is not `unauthenticated`. Any other error becomes `401 invalid_token`, and its text is written to the access log. For this reason, the error text must not contain the token. Dovela sets `Scheme` to `bearer` and checks the scopes. The verifier only reports them.
+You can register any other implementation with `dovela.WithBearer(v)`. Examples are a static key, an internal session service or a verifier with different settings for each issuer. To choose the response, return `dovela.ErrAuthUnavailable` or another `*fault.Error` that is not `unauthenticated`. Any other error becomes `401 invalid_token`, and its text is written to the access log. For this reason, the error text must not contain the token. Dovela sets `Scheme` to `bearer` and checks the scopes. The verifier only reports them.
 
 Before the verifier runs, the token must be at most 8 KiB and follow the syntax of an RFC 9110 `token68`. An empty or malformed token is rejected without calling the verifier.
 
@@ -374,8 +554,11 @@ The provider must include the roles in the **ID token**. In Keycloak, turn on *A
 ## Security notes
 
 - The size (8 KiB) and the syntax of tokens are checked before the verifier receives them.
-- `aud` is always checked. A token issued for another application of the same provider is rejected.
+- The audience is always checked: `aud`, or the claim that you set in `OIDC_AUDIENCE_CLAIM`. A token issued for another application of the same provider is rejected. This also applies to introspected tokens.
+- With `OIDC_EXTRA_ISSUERS`, every listed issuer can grant every scope; list only providers that you trust as much as the first one. A token is verified only with the keys of the issuer that it names. An issuer that is not listed is never contacted.
+- With introspection, a token is sent only to `OIDC_INTROSPECTION_URL`, never after a redirect. A token that has the form of a JWT is never sent. A revoked token may keep working for `OIDC_INTROSPECTION_CACHE`, and the capacity of the provider becomes part of the availability of the API.
+- The client secret of the token source is sent only to the token endpoint, never after a redirect. Its errors and logs never contain the secret or a token.
 - HMAC algorithms are rejected, so a public key cannot be used as a shared secret ("algorithm confusion"). Keys published as private keys are used only as public keys.
-- Responses from the provider are limited to 1 MiB.
+- Responses from the provider are limited to 1 MiB, and introspection answers to 64 KiB.
 - Browsers on other origins may send `Authorization` when an endpoint accepts bearer tokens and `HTTP_CORS_ORIGINS` allows the origin.
 - Dovela never authenticates with cookies. An endpoint that reads one is public as far as Dovela knows (see [Session renewal with a cookie](#session-renewal-with-a-cookie)).

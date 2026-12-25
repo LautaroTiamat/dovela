@@ -70,6 +70,8 @@ A variable marked `secret:"true"` can be read from a file. This is how Docker an
 | `DOCS_ACCESS_KEY` | `DOCS_ACCESS_KEY_FILE` | `dovela` |
 | `DB_PASSWORD` | `DB_PASSWORD_FILE` | the dialect packages of `gormdovela` and `sqldovela` |
 | `DOCS_OIDC_CLIENT_SECRET` | `DOCS_OIDC_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_INTROSPECTION_CLIENT_SECRET` | `OIDC_INTROSPECTION_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_CLIENT_SECRET` | `OIDC_CLIENT_SECRET_FILE` | `oidcdovela` (`ClientSettings`) |
 | `REDIS_URL` | `REDIS_URL_FILE` | `redisdovela` |
 | `RABBITMQ_URL` | `RABBITMQ_URL_FILE` | `rabbitdovela` |
 | `KAFKA_PASSWORD` | `KAFKA_PASSWORD_FILE` | `kafkadovela` |
@@ -147,7 +149,7 @@ The integrations add their own rules. `Run` checks them together with the rest:
 | `gormdovela/sqlserver`, `sqldovela/sqlserver` | `DB_ENCRYPT` is `true` or `strict`, and `DB_TRUST_SERVER_CERTIFICATE` is false. |
 | `gormdovela/postgres`, `sqldovela/postgres` | `DB_SSLMODE` is `verify-full` or `verify-ca`. |
 | `gormdovela/mysql`, `sqldovela/mysql` | `DB_TLS` is `true`. |
-| `oidcdovela` | `OIDC_ISSUER`, `OIDC_JWKS_URL`, `DOCS_OIDC_ISSUER` and `DOCS_OIDC_REDIRECT_URL` use `https`. |
+| `oidcdovela` | `OIDC_ISSUER`, `OIDC_EXTRA_ISSUERS`, `OIDC_JWKS_URL`, `OIDC_INTROSPECTION_URL`, `OIDC_TOKEN_URL`, `DOCS_OIDC_ISSUER` and `DOCS_OIDC_REDIRECT_URL` use `https`. |
 | `redisdovela` | `REDIS_URL` includes credentials. It also uses `rediss://`, unless `REDIS_PLAINTEXT=true`. |
 | `grpcdovela` | `GRPC_TLS_CERT_FILE` and `GRPC_TLS_KEY_FILE` are set, or `grpcdovela.WithTLSConfig` provides a TLS configuration, unless `GRPC_PLAINTEXT=true`. `grpcdovela.Setup` performs this check, because only this function sees the options. |
 | `rabbitdovela` | `RABBITMQ_URL` includes an account other than `guest`, with a password. It also uses `amqps://`, unless `RABBITMQ_PLAINTEXT=true`. |
@@ -267,6 +269,12 @@ Their `Settings` are the ones from `sqldovela/postgres` (`DB_SSLMODE`, `DB_SSL_R
 
 `oidcdovela.Settings` verify the access tokens sent to endpoints marked with `//dovela:security bearer`. They work with any OpenID Connect provider (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_SCOPES_CLAIM`…). The feature is off while `OIDC_ISSUER` is unset. Call `oidcdovela.Setup(svc, settings)` in the start function. The same settings also let readers sign in to the docs UI with their own accounts (`DOCS_OIDC_CLIENT_ID`, `DOCS_OIDC_CLIENT_SECRET`, `DOCS_OIDC_REDIRECT_URL`…), whether or not you use bearer tokens. [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) lists every variable and the settings for common providers.
 
+Three optional settings extend the verification. `OIDC_EXTRA_ISSUERS` accepts the tokens of more providers. `OIDC_AUDIENCE_CLAIM` reads the audience from a claim other than `aud`. `OIDC_INTROSPECTION_URL` verifies opaque tokens by asking the provider, with `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` and `OIDC_INTROSPECTION_CACHE`. All of them are off by default, and they have no effect while `OIDC_ISSUER` is unset.
+
+## Tokens of the service: oidcdovela.ClientSettings
+
+`oidcdovela.ClientSettings` configure the client that the service itself uses at the provider (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE`). They are a struct of their own, which `oidcdovela.Settings` does not contain. Add a field of this type to your configuration to read these variables. Without the field, they are not read. `oidcdovela.NewTokenSource(settings, client)` then obtains access tokens for the calls that the service makes, for example in a messaging route. The feature is off while `OIDC_CLIENT_ID` is unset. See [Authentication](AUTHENTICATION.md#tokens-for-the-services-own-calls).
+
 ## Shared rate limits: redisdovela
 
 `redisdovela.Settings` store the rate limits of all replicas in Redis or Valkey (`REDIS_URL`, `REDIS_TIMEOUT`…). A client therefore gets the same limit regardless of how many replicas run. The feature is off while `REDIS_URL` is unset. Call `redisdovela.Setup(svc, settings)` in the start function. If Redis fails, each replica falls back to its own limits. When `HTTP_IDEMPOTENCY` is on, `Setup` also stores the `Idempotency-Key`s in Redis (see [IDEMPOTENCY.md](IDEMPOTENCY.md)). [Resilience](RESILIENCE.md#shared-limits-redisdovela) lists every variable. `Setup` also sends to the service log the messages that the go-redis library writes on its own, such as a failed dial. Each kind of message is logged at most once a minute. The library has one logger per process.
@@ -307,7 +315,8 @@ For messaging, load the following settings with the rest of the configuration. T
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Databases: gormdovela](#databases-gormdovela) |
 | `DB_*` of SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` of PostgreSQL and MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` and their `gormdovela` counterparts | [Databases](DATABASES.md#dialects) |
-| `OIDC_*`, `DOCS_OIDC_*` | `oidcdovela.Settings` | [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) |
+| `OIDC_*` (except those of the next row), `DOCS_OIDC_*` | `oidcdovela.Settings` | [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE` | `oidcdovela.ClientSettings` | [Authentication](AUTHENTICATION.md#tokens-for-the-services-own-calls) |
 | `REDIS_*` | `redisdovela.Settings` | [Resilience](RESILIENCE.md#shared-limits-redisdovela) |
 | `GRPC_*` | `grpcdovela.Settings` | [Transports](TRANSPORTS.md#grpc-grpcdovela) |
 | `OUTBOX_*` | `messaging.RelaySettings` | [Transports](TRANSPORTS.md#relaying) |

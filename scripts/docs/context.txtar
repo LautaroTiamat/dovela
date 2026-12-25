@@ -178,6 +178,9 @@ var s dovela.Settings
 var billingKey, opsKey string
 -- docs/AUTHENTICATION.md: NewAPIKeyRevocations --
 var client *redis.Client
+-- docs/AUTHENTICATION.md: oidcdovela.WithTokenCheck(func( --
+var c struct{ Auth oidcdovela.Settings }
+var list Revoked
 -- docs/AUTHENTICATION.md: //dovela:scope orders:write --
 type Order struct{}
 type CreateOrderInput struct{}
@@ -195,6 +198,8 @@ type OrderHandler struct{ orders ports.Orders }
 type OrderStore struct{ db *sql.DB }
 
 func toOrder(*domain.Order) Order { return Order{} }
+-- docs/AUTHENTICATION.md: oidcdovela.NewTokenSource(c.Auth, c.Client --
+var broker messaging.Subscriber
 -- docs/AUTHENTICATION.md: h.sessions.Refresh(ctx, in.Session) --
 type AuthHandler struct{ sessions Sessions }
 
