@@ -153,9 +153,9 @@ El código generado no usa enlazado basado en reflexión ni `unsafe`. Cada archi
 | Regla | Advierte sobre | Se silencia con |
 |---|---|---|
 | DOV700 | Un endpoint que acepta tokens bearer y recibe un parámetro de ruta, donde ningún código alcanzable desde el handler lee la identidad del llamador (autorización a nivel de objeto rota). | `//dovela:shared` |
-| DOV701 | Texto SQL construido a partir de valores que no son constantes, con `+`, `fmt.Sprintf`, `strings.Join` o un builder. La regla cubre `database/sql`, sqlx, pgx y GORM. | `//dovela:trustedsql <reason>` |
+| DOV701 | Texto SQL construido a partir de valores que no son constantes, con `+`, `fmt.Sprintf`, `strings.Join` o un builder. La regla cubre `database/sql`, sqlx, pgx, GORM, squirrel y goqu, y las llamadas a las funciones de la propia aplicación que ejecutan el texto que reciben. También informa una cadena que no es una constante en una condición en línea de GORM, como en `db.First(&user, id)`. | `//dovela:trustedsql <reason>` |
 | DOV702 | Campos de respuesta cuyo nombre parece un secreto (`password`, `token`, `api_key`, `salt`, `card_number`…). | `//dovela:public` |
-| DOV703 | Valores cuyo nombre parece un secreto, pasados a `log` o `log/slog`. | `//dovela:logsafe <reason>` |
+| DOV703 | Valores cuyo nombre parece un secreto, y valores cuyo tipo tiene campos con ese tipo de nombre, pasados a `log`, `log/slog`, zap, zerolog o logrus, o impresos con `fmt.Print*`. | `//dovela:logsafe <reason>` |
 
 ### Versiones publicadas
 

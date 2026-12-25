@@ -153,9 +153,9 @@ The generated code does not use reflection-based binding or `unsafe`. Every gene
 | Rule | Warns about | Silence with |
 |---|---|---|
 | DOV700 | An endpoint that accepts bearer tokens and takes a path parameter, where no code reachable from the handler reads the caller's identity (broken object-level authorization). | `//dovela:shared` |
-| DOV701 | SQL text built from values that are not constants, with `+`, `fmt.Sprintf`, `strings.Join` or a builder. The rule covers `database/sql`, sqlx, pgx and GORM. | `//dovela:trustedsql <reason>` |
+| DOV701 | SQL text built from values that are not constants, with `+`, `fmt.Sprintf`, `strings.Join` or a builder. The rule covers `database/sql`, sqlx, pgx, GORM, squirrel and goqu, and the calls of the application's own functions that run the text they receive. It also reports a string that is not a constant in a GORM inline condition, as in `db.First(&user, id)`. | `//dovela:trustedsql <reason>` |
 | DOV702 | Response fields with names that suggest secrets (`password`, `token`, `api_key`, `salt`, `card_number`…). | `//dovela:public` |
-| DOV703 | Values with names that suggest secrets, passed to `log` or `log/slog`. | `//dovela:logsafe <reason>` |
+| DOV703 | Values with names that suggest secrets, and values whose type has fields with such names, passed to `log`, `log/slog`, zap, zerolog or logrus, or printed with `fmt.Print*`. | `//dovela:logsafe <reason>` |
 
 ### Releases
 

@@ -96,9 +96,9 @@ var Rules = []Rule{
 	{"DOV500", "Unit of work bypassed", "An outbound adapter uses *gorm.DB without gormdovela.Conn(ctx, db), or *sql.DB without sqldovela.Conn(ctx, db), so it ignores the request's transaction (and simulations would write data)."},
 	{"DOV600", "Undocumented exported symbol", "Exported types of the layers should have a doc comment."},
 	{"DOV700", "Object-level authorization not checked", "An endpoint that accepts bearer tokens addresses a resource by a path parameter, but nothing it calls reads the caller (dovela.PrincipalFrom), so any authenticated caller can reach any resource; mark it //dovela:shared when that is intended (warning)."},
-	{"DOV701", "SQL built from text", "SQL text passed to database/sql, sqlx, pgx or GORM is concatenated or formatted from values that are not constants, which risks SQL injection; mark it //dovela:trustedsql when the parts are trusted (warning)."},
+	{"DOV701", "SQL built from text", "SQL text passed to database/sql, sqlx, pgx, GORM, squirrel or goqu, or to a function of the layers that runs the text it receives, is concatenated or formatted from values that are not constants, or a GORM inline condition (First, Find, Delete...) gets a string that is not made of constants, which risks SQL injection; mark it //dovela:trustedsql when the parts are trusted (warning)."},
 	{"DOV702", "Secret in a response", "A field of a response type is named like a secret (password, token, api_key...); mark it //dovela:public when the client is meant to get it (warning)."},
-	{"DOV703", "Secret in a log", "A log call writes a value named like a secret (password, token, api_key...); mark it //dovela:logsafe when it is not one (warning)."},
+	{"DOV703", "Secret in a log", "A log call (log, log/slog, zap, zerolog, logrus, or fmt.Print* to the standard output) writes a value named like a secret (password, token, api_key...), or a whole value whose type has fields named like one; mark the statement, or the field, //dovela:logsafe when it is not one (warning)."},
 }
 
 type diags struct {

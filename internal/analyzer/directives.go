@@ -36,7 +36,7 @@ var knownDirectives = map[string]string{
 	"shared":        "handler method: //dovela:shared (every authenticated caller may access every resource; silences DOV700)",
 	"trustedsql":    "statement or function: //dovela:trustedsql reason (the SQL text is built from trusted parts; silences DOV701)",
 	"public":        "struct field: //dovela:public (the client is meant to get this value; silences DOV702)",
-	"logsafe":       "statement or function: //dovela:logsafe reason (the logged value is not a secret; silences DOV703)",
+	"logsafe":       "statement, function or struct field: //dovela:logsafe reason (the logged value, or the field of a logged struct, is not a secret; silences DOV703)",
 	"returns":       "statement or function: //dovela:returns code... (errors that a call the analyzer cannot follow returns; silences DOV403)",
 	"unreached":     "error variable: //dovela:unreached reason (no endpoint returns this error, on purpose; silences DOV404)",
 }

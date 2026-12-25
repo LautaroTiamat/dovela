@@ -145,6 +145,8 @@ type analysis struct {
 	dbMemo      map[*types.Func]bool
 	// sqlHelpers caches sqlHelper.
 	sqlHelpers map[*types.Func]*sqlHelperInfo
+	// sqlRunners caches sqlRunner; it is made on first use.
+	sqlRunners map[*types.Func]*sqlRunnerInfo
 }
 
 // Run analyzes the module that contains opts.Dir.

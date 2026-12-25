@@ -292,7 +292,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:shared` | Se usa en un handler. Declara que cualquier llamador autenticado puede acceder a cualquier recurso que el handler direcciona. Silencia DOV700. |
 | `//dovela:trustedsql reason` | Se usa en una sentencia o una función. Declara que el texto SQL se construye solo con partes de confianza, como una columna de una lista permitida. Silencia DOV701. |
 | `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. |
-| `//dovela:logsafe reason` | Se usa en una sentencia o una función. Declara que el valor registrado en el log no es un secreto. Silencia DOV703. |
+| `//dovela:logsafe reason` | Se usa en una sentencia, una función o un campo de struct. Declara que el valor registrado en el log no es un secreto. En un campo, declara que el campo no es un secreto cuando se registra un valor de su struct. Silencia DOV703. |
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 

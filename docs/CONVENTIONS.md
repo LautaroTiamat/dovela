@@ -292,7 +292,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:shared` | Used on a handler. Declares that every authenticated caller may access every resource that the handler addresses. Silences DOV700. |
 | `//dovela:trustedsql reason` | Used on a statement or a function. Declares that the SQL text is built only from trusted parts, such as a column from an allowlist. Silences DOV701. |
 | `//dovela:public` | Used on a struct field. Declares that the client is meant to receive this value, even though it looks like a secret. Silences DOV702. |
-| `//dovela:logsafe reason` | Used on a statement or a function. Declares that the logged value is not a secret. Silences DOV703. |
+| `//dovela:logsafe reason` | Used on a statement, a function or a struct field. Declares that the logged value is not a secret. On a field, declares that the field is not a secret when a value of its struct is logged. Silences DOV703. |
 | `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
 | `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 
