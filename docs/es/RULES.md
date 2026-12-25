@@ -100,23 +100,27 @@ Un nombre desconocido en una sentencia, un campo o un tipo produce una advertenc
 
 **DOV104 — ID de endpoint duplicado.** Dos endpoints tienen el mismo ID. Esto suele ocurrir a causa de `//dovela:id`.
 
-**DOV105 — Parámetros de path que no coinciden.** Un `{param}` de la ruta no tiene un campo de entrada con la etiqueta `path:"param"`, o un campo así nombra un parámetro que no está en la ruta. La regla también informa un handler sin entrada cuando su ruta tiene parámetros. Si esa ruta termina en `{$}`, el informe es una advertencia.
+**DOV105 — Parámetros de path que no coinciden.** Un `{param}` de la ruta no tiene un campo de entrada con la etiqueta `path:"param"`, o un campo así nombra un parámetro que no está en la ruta. La regla también informa un handler sin entrada cuando su ruta tiene parámetros. Si esa ruta termina en `{$}`, el informe es una advertencia. Un campo `path` que nombra un parámetro de la ruta y que DOV106 rechaza se informa solo con DOV106: su parámetro no cuenta además como faltante.
 
 **DOV106 — Campo de entrada inválido.** Un campo de entrada tiene uno de estos problemas:
 
 - Tiene una etiqueta de enlace pero no es exportado, o está oculto o promovido desde más de una struct incrustada.
 - No tiene etiqueta de enlace, o tiene más de una.
-- Su nombre de parámetro está vacío o es inválido. El nombre de una cookie debe ser un token: letras, dígitos y ``!#$%&'*+-.^_`|~``.
-- Su origen no admite su tipo (consulta [Entrada](CONVENTIONS.md#entrada)), o su tipo de elemento no es exportado.
+- Su nombre de parámetro está vacío o es inválido. El nombre de una cookie debe ser un token: letras, dígitos y ``!#$%&'*+-.^_`|~``. Un nombre de query puede contener `.`, `[` y `]` después de su primer carácter.
+- Su etiqueta tiene una opción desconocida o repetida, o que no corresponde al campo. `comma` se aplica a los slices de query, y `date` se aplica a `time.Time` en las etiquetas `path`, `query` y `cookie`.
+- Su origen no admite su tipo (consulta [Entrada](CONVENTIONS.md#entrada)), o su tipo de elemento no es exportado. En un tipo con `UnmarshalText`, esto incluye sus argumentos de tipo.
+- Es una lista con `comma`, una lista de cabecera o un slice de tipos con `UnmarshalText`, y no tiene `max` ni `len`.
 - Enlaza un parámetro que otro campo ya enlaza.
-- Fija un valor por defecto en un puntero o en un campo de path, o fija un valor por defecto que no se puede interpretar como el tipo del campo.
+- Fija un valor por defecto en un puntero, en un campo de path o en un tipo con `UnmarshalText`. O fija un valor por defecto que no se puede interpretar como el tipo del campo, o que tiene más elementos de los que admite la lista. El ejemplo de un campo con `date` también debe ser una fecha.
 - Es un cuerpo que no se puede decodificar desde JSON, o es un segundo campo de cuerpo.
 
 Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese tipo no se puede decodificar desde JSON.
 
 Una etiqueta `cookie` en un campo que también tiene otra etiqueta de enlace, en un campo no exportado, en una struct incrustada o en un campo oculto produce una advertencia, y la etiqueta se ignora. Antes de v1.1.0, la etiqueta no enlazaba nada, así que ese código conserva su significado.
 
-**DOV107 — Regla de validación inválida.** Una etiqueta `validate` usa una regla desconocida, o una regla que no corresponde al tipo del campo, como `email` en un `int`. Algunas reglas se aceptan pero nunca se comprueban, y estas producen una advertencia. Esto ocurre en dos casos. El primer caso es una regla que no corresponde, ubicada en el propio campo del cuerpo o dentro de una lista con nombre (`type Items []Item`). El segundo caso es una regla en un campo de una struct no exportada incrustada, cuando el tipo exterior tiene otro campo o método con el mismo nombre en Go. Consulta [VALIDATION.md](VALIDATION.md).
+Una etiqueta `header` cuyo nombre no es un nombre de cabecera válido, como `header:"X-Day,date"`, también produce una advertencia. Las etiquetas `header` no llevan opciones, así que toda la etiqueta es el nombre, y ninguna solicitud HTTP puede llevar una cabecera así. El campo sigue enlazando ese nombre, como antes de v1.3.0.
+
+**DOV107 — Regla de validación inválida.** Una etiqueta `validate` usa una regla desconocida, o una regla que no corresponde al tipo del campo, como `email` en un `int`. Algunas reglas se aceptan pero nunca se comprueban, y estas producen una advertencia. Esto ocurre en dos casos. El primer caso es una regla que no corresponde, ubicada en el propio campo del cuerpo o dentro de una lista con nombre (`type Items []Item`). El segundo caso es una regla en un campo de una struct no exportada incrustada, cuando el tipo exterior tiene otro campo o método con el mismo nombre en Go. Un parámetro de un tipo con `UnmarshalText` solo admite `required`, y cualquier otra regla en él es un error. Consulta [VALIDATION.md](VALIDATION.md).
 
 **DOV108 — Falta documentación.** Un endpoint, un puerto o un método de puerto no tiene comentario de documentación. Estos comentarios se convierten en la documentación de tu API. Para convertir este error en una advertencia, activa `rules.allowUndocumented`. Cuando un puerto obtiene un método al incrustar otra interfaz, el método toma su comentario de documentación de esa interfaz. La falta del comentario se informa allí, una sola vez. Los métodos de interfaces de otros paquetes, como `io.Reader`, no se comprueban, porque su documentación pertenece a esos paquetes.
 

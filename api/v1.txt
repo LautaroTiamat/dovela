@@ -132,6 +132,7 @@ github.com/LautaroTiamat/dovela/rt: func DecodeJSON(*net/http.Request, any) erro
 github.com/LautaroTiamat/dovela/rt: func DecodeMessage(*net/http.Request, []byte, any) error
 github.com/LautaroTiamat/dovela/rt: func Email(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Field(string, string) string
+github.com/LautaroTiamat/dovela/rt: func HeaderValues(net/http.Header, string, int) ([]string, int)
 github.com/LautaroTiamat/dovela/rt: func Index(string, int) string
 github.com/LautaroTiamat/dovela/rt: func Key[K comparable](string, K) string
 github.com/LautaroTiamat/dovela/rt: func Len(*Violations, string, string, int)
@@ -146,14 +147,17 @@ github.com/LautaroTiamat/dovela/rt: func Min[T Number](*Violations, string, T, T
 github.com/LautaroTiamat/dovela/rt: func NewViolations(*net/http.Request) *Violations
 github.com/LautaroTiamat/dovela/rt: func OneOf[T comparable](*Violations, string, T, ...T)
 github.com/LautaroTiamat/dovela/rt: func ParseBool[T ~bool](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseDate(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseFloat[T Float](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseInt[T Integer](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseString[T ~string](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseText(*Violations, string, string, encoding.TextUnmarshaler) bool
 github.com/LautaroTiamat/dovela/rt: func ParseTime(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseUint[T Unsigned](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func Pattern(*Violations, string, string, *regexp.Regexp)
 github.com/LautaroTiamat/dovela/rt: func RequiredLen(*Violations, string, int)
 github.com/LautaroTiamat/dovela/rt: func Required[T comparable](*Violations, string, T)
+github.com/LautaroTiamat/dovela/rt: func SplitValues(net/url.Values, string, string, int) ([]string, int)
 github.com/LautaroTiamat/dovela/rt: func URL(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Values(net/url.Values, string) []string
 github.com/LautaroTiamat/dovela/rt: func WriteEmpty(net/http.ResponseWriter, int) error

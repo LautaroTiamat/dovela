@@ -221,7 +221,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		}
 		s := pr.Schema
 		if s.Type == "array" && pr.In == "query" {
-			po.set("style", "form").set("explode", true)
+			// With a separator, one value holds the list: ?ids=1,2,3.
+			po.set("style", "form").set("explode", pr.Separator == "")
+		}
+		if s.Type == "array" && pr.In == "header" {
+			po.set("style", "simple").set("explode", false)
 		}
 		po.set("schema", Schema(&s))
 		params = append(params, po)

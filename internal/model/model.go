@@ -167,6 +167,10 @@ type Param struct {
 	Schema      Schema `json:"schema"`
 	Required    bool   `json:"required,omitempty"`
 	Description string `json:"description,omitempty"`
+	// Separator is set for a query list whose elements may arrive in one
+	// value: "," for ?ids=1,2,3. A list without it takes one element from
+	// each repeated parameter.
+	Separator string `json:"separator,omitempty"`
 }
 
 // CookieHeader reports whether p reads the whole Cookie header

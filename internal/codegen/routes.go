@@ -79,8 +79,12 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 			if f.Source == analyzer.InQuery {
 				hasQuery = true
 			}
-			vg.bind(&bind, f)
-			vg.value(&check, f.Type, "in."+f.GoPath, strconv.Quote(f.Param), f.Rules, true)
+			vg.bind(&bind, f, "q")
+			if f.Text {
+				vg.textValue(&check, f)
+			} else {
+				vg.value(&check, f.Type, "in."+f.GoPath, strconv.Quote(f.Param), f.Rules, true)
+			}
 		}
 		if bodyField != nil && !bodyField.Upload {
 			vg.value(&check, bodyField.Type, "in."+bodyField.GoPath, `""`, bodyField.Rules, true)
@@ -153,8 +157,14 @@ type validation struct {
 
 // ───────────────────────────── binding ─────────────────────────────
 
-// parseFunc returns the rt parser for a scalar parameter type.
-func (vg *validation) parseFunc(t types.Type) string {
+// parseFunc returns the rt parser for the scalar type t of the parameter f.
+func (vg *validation) parseFunc(f *analyzer.InputField, t types.Type) string {
+	switch {
+	case f.Text:
+		return vg.rt + ".ParseText"
+	case f.Date:
+		return vg.rt + ".ParseDate"
+	}
 	if isTimeType(t) {
 		return vg.rt + ".ParseTime"
 	}
@@ -173,41 +183,124 @@ func (vg *validation) parseFunc(t types.Type) string {
 	}
 }
 
-func (vg *validation) bind(b *strings.Builder, f *analyzer.InputField) {
+// bind emits the code that reads the parameter f into the input. values is
+// the Go expression of the url.Values that a query or a form field is read
+// from: "q" for the query of the request.
+func (vg *validation) bind(b *strings.Builder, f *analyzer.InputField, values string) {
 	target := "in." + f.GoPath
 	name := strconv.Quote(f.Param)
 	t := types.Unalias(f.Type)
+	if s, ok := t.(*types.Slice); ok && f.CountFirst() {
+		vg.bindCounted(b, f, s.Elem(), values)
+		return
+	}
 	switch f.Source {
 	case analyzer.InPath:
-		fmt.Fprintf(b, "%s(v, %s, r.PathValue(%s), &%s)\n", vg.parseFunc(t), name, name, target)
+		fmt.Fprintf(b, "%s(v, %s, r.PathValue(%s), &%s)\n", vg.parseFunc(f, t), name, name, target)
 		return
-	case analyzer.InQuery:
+	case analyzer.InQuery, analyzer.InForm:
 		if s, ok := t.(*types.Slice); ok {
 			elem := s.Elem()
 			b.WriteString("{\n")
-			fmt.Fprintf(b, "vals := %s.Values(q, %s)\n", vg.rt, name)
+			fmt.Fprintf(b, "vals := %s.Values(%s, %s)\n", vg.rt, values, name)
 			if f.Default != "" {
 				fmt.Fprintf(b, "if len(vals) == 0 {\nvals = []string{%s}\n}\n", strconv.Quote(f.Default))
 			}
 			fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}\n}\n}\n",
-				vg.im.typ(elem), vg.parseFunc(elem), vg.rt, name, target, target)
+				vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target)
 			return
 		}
-		fmt.Fprintf(b, "if raw, ok := %s.Lookup(q, %s); ok {\n", vg.rt, name)
+		fmt.Fprintf(b, "if raw, ok := %s.Lookup(%s, %s); ok {\n", vg.rt, values, name)
 	case analyzer.InHeader:
 		fmt.Fprintf(b, "if raw := r.Header.Get(%s); raw != \"\" {\n", name)
 	case analyzer.InCookie:
 		fmt.Fprintf(b, "if raw, ok := %s.Cookie(v, r, %s); ok {\n", vg.rt, name)
 	}
 	if p, ok := t.(*types.Pointer); ok {
-		fmt.Fprintf(b, "var x %s\nif %s(v, %s, raw, &x) {\n%s = &x\n}\n", vg.im.typ(p.Elem()), vg.parseFunc(p.Elem()), name, target)
+		fmt.Fprintf(b, "var x %s\nif %s(v, %s, raw, &x) {\n%s = &x\n}\n", vg.im.typ(p.Elem()), vg.parseFunc(f, p.Elem()), name, target)
 	} else {
-		fmt.Fprintf(b, "%s(v, %s, raw, &%s)\n", vg.parseFunc(t), name, target)
+		fmt.Fprintf(b, "%s(v, %s, raw, &%s)\n", vg.parseFunc(f, t), name, target)
 	}
 	if f.Default != "" {
-		fmt.Fprintf(b, "} else {\n%s(v, %s, %s, &%s)\n", vg.parseFunc(t), name, strconv.Quote(f.Default), target)
+		fmt.Fprintf(b, "} else {\n%s(v, %s, %s, &%s)\n", vg.parseFunc(f, t), name, strconv.Quote(f.Default), target)
 	}
 	b.WriteString("}\n")
+}
+
+// bindCounted emits the binding of a list in one of the forms that came with
+// v1.3.0 (a comma list, a header list, a list of text values, a list of a
+// form), whose elements have the type elem. The client chooses how many
+// elements it sends, on some transports with no other limit, so the code
+// counts them first: over the bound that the list declares, it records the
+// problem of the list and converts nothing.
+func (vg *validation) bindCounted(b *strings.Builder, f *analyzer.InputField, elem types.Type, values string) {
+	target := "in." + f.GoPath
+	name := strconv.Quote(f.Param)
+	n, rule, ok := f.ListBound()
+	if !ok {
+		// The analyzer requires the bound: never generate a list without it.
+		if vg.err == nil {
+			vg.err = fmt.Errorf("the list parameter %s of %s needs a max or len rule", f.Param, f.GoPath)
+		}
+		return
+	}
+	// n1 is a name that no imported package gets (see isReserved).
+	b.WriteString("{\n")
+	if f.Source == analyzer.InHeader {
+		fmt.Fprintf(b, "vals, n1 := %s.HeaderValues(r.Header, %s, %d)\n", vg.rt, name, n)
+	} else {
+		fmt.Fprintf(b, "vals, n1 := %s.SplitValues(%s, %s, %s, %d)\n", vg.rt, values, name, strconv.Quote(f.Split), n)
+	}
+	if f.Default != "" {
+		elems := f.Elems(f.Default)
+		for i, e := range elems {
+			elems[i] = strconv.Quote(e)
+		}
+		fmt.Fprintf(b, "if n1 == 0 {\nvals, n1 = []string{%s}, %d\n}\n", strings.Join(elems, ", "), len(elems))
+	}
+	over := "MaxItems"
+	if rule == "len" {
+		over = "LenItems"
+	}
+	fmt.Fprintf(b, "if n1 > %d {\n%s.%s(v, %s, n1, %d)\n} else if n1 > 0 {\n%s = make([]%s, 0, n1)\n", n, vg.rt, over, name, n, target, vg.im.typ(elem))
+	fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}\n}\n}\n}\n",
+		vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target)
+}
+
+// textValue emits the checks of the parameter f, whose values are read with
+// the UnmarshalText of their type: required and, for a list, the rules of the
+// list. It never descends into the type, which may be a struct of a library
+// with validate tags that mean something else.
+func (vg *validation) textValue(b *strings.Builder, f *analyzer.InputField) {
+	x, name := "in."+f.GoPath, strconv.Quote(f.Param)
+	required := hasRule(f.Rules, "required")
+	switch t := types.Unalias(f.Type).(type) {
+	case *types.Pointer:
+		if required {
+			fmt.Fprintf(b, "%s.Required(v, %s, %s)\n", vg.rt, name, x)
+		}
+	case *types.Slice:
+		var guarded strings.Builder // rules skipped for an empty list
+		for _, r := range f.Rules {
+			switch r.Name {
+			case "required":
+				fmt.Fprintf(b, "%s.RequiredLen(v, %s, len(%s))\n", vg.rt, name, x)
+			case "min":
+				fmt.Fprintf(&guarded, "%s.MinItems(v, %s, len(%s), %s)\n", vg.rt, name, x, number(r.Arg))
+			case "max":
+				fmt.Fprintf(&guarded, "%s.MaxItems(v, %s, len(%s), %s)\n", vg.rt, name, x, number(r.Arg))
+			case "len":
+				fmt.Fprintf(&guarded, "%s.LenItems(v, %s, len(%s), %s)\n", vg.rt, name, x, number(r.Arg))
+			}
+		}
+		if guarded.Len() > 0 {
+			fmt.Fprintf(b, "if len(%s) > 0 {\n%s}\n", x, guarded.String())
+		}
+	default:
+		if required {
+			vg.nonZero(b, t, x, name)
+		}
+	}
 }
 
 // ───────────────────────────── validation ─────────────────────────────

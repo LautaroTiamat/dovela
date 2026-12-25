@@ -65,6 +65,8 @@ const (
 	TypeFloat    = "type.float"
 	TypeBool     = "type.bool"
 	TypeTime     = "type.time"
+	TypeText     = "type.text"
+	TypeDate     = "type.date"
 	JSONType     = "json.type"
 	JSONUnknown  = "json.unknown"
 	JSONSyntax   = "json.syntax"
@@ -99,6 +101,8 @@ var messages = map[string]map[string]string{
 		TypeFloat:     "must be a number",
 		TypeBool:      "must be true or false",
 		TypeTime:      "must be an RFC 3339 date-time (2006-01-02T15:04:05Z)",
+		TypeText:      "is not a valid value",
+		TypeDate:      "must be an RFC 3339 date (2006-01-02)",
 		JSONType:      "must be of type %s",
 		JSONUnknown:   "is not a known field",
 		JSONSyntax:    "syntax error at byte %d",
@@ -127,6 +131,8 @@ var messages = map[string]map[string]string{
 		TypeFloat:     "debe ser un número",
 		TypeBool:      "debe ser true o false",
 		TypeTime:      "debe ser una fecha y hora RFC 3339 (2006-01-02T15:04:05Z)",
+		TypeText:      "no es un valor válido",
+		TypeDate:      "debe ser una fecha RFC 3339 (2006-01-02)",
 		JSONType:      "debe ser de tipo %s",
 		JSONUnknown:   "no es un campo conocido",
 		JSONSyntax:    "error de sintaxis en el byte %d",

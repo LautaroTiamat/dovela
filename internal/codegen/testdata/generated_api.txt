@@ -75,3 +75,7 @@
 2 dovela.ServeFile
 2 rt.Cookie
 3 dovela.ReadUpload
+4 rt.HeaderValues
+4 rt.ParseDate
+4 rt.ParseText
+4 rt.SplitValues
