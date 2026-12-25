@@ -16,10 +16,10 @@ import (
 // TestContractOfV120 compares the contract that the default settings give
 // with the one that v1.2.0 gave for the same applications: the .proto text
 // and the file descriptor that reflection serves (in hexadecimal), byte for
-// byte. The files of
-// testdata/v1.2.0 were recorded with the code of v1.2.0 (commit 43a7c6f) and
-// are never recorded again: an operation that a release already published
-// keeps its method, its messages, its fields and their numbers.
+// byte. The files of testdata/v1.2.0 were recorded with the code of v1.2.0
+// (commit 43a7c6f) and are never recorded again: an operation that a release
+// already published keeps its method, its messages, its fields and their
+// numbers.
 //
 // The applications are the shop of the other tests, which has a stream of
 // events, and the depot, whose first operations are the ones that v1.2.0

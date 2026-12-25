@@ -27,6 +27,13 @@
 //
 // The certificate files are read again when they change (checked at most
 // every 10 seconds), so a renewed certificate is served without a restart.
+// The file of GRPC_CLIENT_CA_FILE is read once, unless GRPC_CLIENT_CA_RELOAD
+// says how often to check it.
+//
+// Operations that take an upload or answer with a file are left out of the
+// contract unless GRPC_FILES publishes them, as streaming methods: the file
+// travels in parts, read and written under the limits and the memory budget
+// of HTTP bodies.
 package grpcdovela
 
 import (
@@ -37,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"runtime"
@@ -77,7 +85,7 @@ type Settings struct {
 	// TLSCertFile and TLSKeyFile are the PEM certificate and key of the
 	// server. Required in production unless Plaintext is set (or Setup gets
 	// WithTLSConfig). They are read again when they change; ClientCAFile
-	// is read once.
+	// is read once, unless ClientCAReload is set.
 	TLSCertFile string `env:"GRPC_TLS_CERT_FILE"`
 	TLSKeyFile  string `env:"GRPC_TLS_KEY_FILE"`
 	// ClientCAFile is a PEM file with the authorities of client
@@ -108,6 +116,22 @@ type Settings struct {
 	// ReadTimeout bounds the time a call takes to send its whole message,
 	// which is read before authentication.
 	ReadTimeout time.Duration `env:"GRPC_READ_TIMEOUT" default:"15s" min:"1ms"`
+	// ClientCAReload applies changes to the file of GRPC_CLIENT_CA_FILE without
+	// a restart: the file is checked at most this often, when a client connects.
+	// 0, the default, reads it once at startup; otherwise at least 1s. A
+	// connection that is already open is not checked again: with the reload on,
+	// connections are closed after about an hour, so a removed authority stops
+	// being usable after at most the interval, the hour and 30 seconds.
+	ClientCAReload time.Duration `env:"GRPC_CLIENT_CA_RELOAD" min:"0s"`
+	// Files publishes the operations that take an upload as their body or
+	// answer with a file, as streaming methods: the client sends an upload in
+	// parts and receives a file in parts (see docs/TRANSPORTS.md). False, the
+	// default, leaves them out of the contract.
+	Files bool `env:"GRPC_FILES"`
+	// WriteTimeout bounds the time a client takes to receive the file that a
+	// call answers with. After it the call is canceled. Until then the file
+	// holds its room in the memory budget of bodies (HTTP_BODY_MEMORY).
+	WriteTimeout time.Duration `env:"GRPC_WRITE_TIMEOUT" default:"35s" min:"1ms" max:"5m"`
 }
 
 // Enabled reports whether gRPC is configured.
@@ -153,6 +177,14 @@ func (s Settings) validate(st dovela.Settings) error {
 		errs = append(errs, msg("GRPC_MAX_MESSAGE_BYTES, GRPC_MAX_MESSAGE_ELEMENTS, GRPC_DECODE_MEMORY_BYTES, GRPC_MAX_CONCURRENT_STREAMS and GRPC_READ_TIMEOUT must be positive",
 			"GRPC_MAX_MESSAGE_BYTES, GRPC_MAX_MESSAGE_ELEMENTS, GRPC_DECODE_MEMORY_BYTES, GRPC_MAX_CONCURRENT_STREAMS y GRPC_READ_TIMEOUT deben ser positivos"))
 	}
+	if s.ClientCAFile != "" && s.ClientCAReload != 0 && s.ClientCAReload < time.Second {
+		// Without the CA file the interval is not used, and a setting that
+		// is not used never stops the startup.
+		errs = append(errs, msg("GRPC_CLIENT_CA_RELOAD must be 0 (off) or at least 1s", "GRPC_CLIENT_CA_RELOAD debe ser 0 (apagado) o al menos 1s"))
+	}
+	if s.WriteTimeout < 0 || s.WriteTimeout > maxWriteTimeout {
+		errs = append(errs, msg("GRPC_WRITE_TIMEOUT must be between 1ms and 5m", "GRPC_WRITE_TIMEOUT debe estar entre 1ms y 5m"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -172,8 +204,35 @@ func (s Settings) withDefaults() Settings {
 	if s.ReadTimeout == 0 {
 		s.ReadTimeout = 15 * time.Second
 	}
+	if s.WriteTimeout == 0 {
+		s.WriteTimeout = 35 * time.Second
+	}
 	return s
 }
+
+// maxWriteTimeout is the longest GRPC_WRITE_TIMEOUT: for that long, one
+// client that does not read holds the room of its file in the memory budget
+// that every request shares.
+const maxWriteTimeout = 5 * time.Minute
+
+// carries reports whether the contract has a method for op. An operation
+// that takes an upload or answers with a file is carried, as a streaming
+// method, only with Files. Streams of events and WebSockets are not carried.
+func (s Settings) carries(op dovela.Operation) bool {
+	switch {
+	case op.Stream:
+		return false
+	case len(op.FileTypes) > 0 || len(op.UploadTypes) > 0:
+		return s.Files
+	}
+	return true
+}
+
+// hardened reports whether the settings publish methods that keep a call open
+// while the client may still send: the receive path is then stricter for
+// every method (see Serve, decodeSlots and the handlers). Without them it is
+// the one of v1.2.0.
+func (s Settings) hardened() bool { return s.Files }
 
 // bytesPerElement is what an element of a request takes in memory once
 // decoded and converted, at worst (an empty message in a list or a
@@ -183,12 +242,24 @@ const bytesPerElement = 256
 // decodeSlots is how many requests are decoded and converted at once: as
 // many as DecodeMemoryBytes holds at MaxMessageElements each, at least one,
 // and at most max(4, GOMAXPROCS), which keeps the CPU busy.
+//
+// With the hardened receive path a request also counts for three times
+// MaxMessageBytes when that is more: while a message is decoded, the bytes
+// received and the decoded copy of its bytes and string fields exist
+// together. At the defaults the result is the same.
 func (s Settings) decodeSlots() int {
 	limit := max(4, runtime.GOMAXPROCS(0))
 	if s.MaxMessageElements <= 0 {
 		return limit
 	}
 	n := s.DecodeMemoryBytes / bytesPerElement / int64(s.MaxMessageElements)
+	if s.hardened() {
+		if size := int64(s.MaxMessageBytes); size > math.MaxInt64/3 {
+			n = 0
+		} else if size > 0 {
+			n = min(n, s.DecodeMemoryBytes/(3*size))
+		}
+	}
 	return int(max(1, min(n, int64(limit))))
 }
 
@@ -228,6 +299,9 @@ type Transport struct {
 	settings Settings
 	opts     options
 	creds    credentials.TransportCredentials
+	// reloadsCAs: the client CA file is read again (ClientCAReload), so the
+	// connections are closed after a time.
+	reloadsCAs bool
 
 	mu      sync.Mutex
 	gs      *grpc.Server
@@ -265,12 +339,23 @@ func New(s Settings, opts ...Option) (*Transport, error) {
 		cfg := t.opts.tls.Clone()
 		cfg.MinVersion = max(cfg.MinVersion, tls.VersionTLS12)
 		t.creds = credentials.NewTLS(cfg)
+		if s.ClientCAReload != 0 {
+			t.opts.logger.Warn("grpcdovela: GRPC_CLIENT_CA_RELOAD has no effect with WithTLSConfig")
+		}
 	case s.TLSCertFile != "" || s.TLSKeyFile != "":
-		cfg, err := tlsConfig(s)
+		cfg, err := tlsConfig(s, t.opts.logger)
 		if err != nil {
 			return nil, err
 		}
 		t.creds = credentials.NewTLS(cfg)
+		t.reloadsCAs = cfg.GetConfigForClient != nil
+	}
+	if s.ClientCAReload != 0 && s.ClientCAFile == "" && t.opts.tls == nil {
+		t.opts.logger.Warn("grpcdovela: GRPC_CLIENT_CA_RELOAD has no effect without GRPC_CLIENT_CA_FILE")
+	}
+	if s.Files && s.MaxMessageBytes > 1<<20 {
+		t.opts.logger.Warn("grpcdovela: GRPC_MAX_MESSAGE_BYTES bounds each part of an upload, not the file: it does not need to be raised for GRPC_FILES",
+			"max_message_bytes", s.MaxMessageBytes)
 	}
 	if t.opts.listener == nil && !s.Enabled() {
 		return nil, errors.New("grpcdovela: GRPC_PORT is not set")
@@ -278,7 +363,7 @@ func New(s Settings, opts ...Option) (*Transport, error) {
 	return t, nil
 }
 
-func tlsConfig(s Settings) (*tls.Config, error) {
+func tlsConfig(s Settings, log *slog.Logger) (*tls.Config, error) {
 	if s.TLSCertFile == "" || s.TLSKeyFile == "" {
 		return nil, errors.New("grpcdovela: GRPC_TLS_CERT_FILE and GRPC_TLS_KEY_FILE go together")
 	}
@@ -297,6 +382,15 @@ func tlsConfig(s Settings) (*tls.Config, error) {
 			return nil, fmt.Errorf("grpcdovela: %s holds no PEM certificate", s.ClientCAFile)
 		}
 		cfg.ClientCAs, cfg.ClientAuth = pool, tls.RequireAndVerifyClientCert
+		if s.ClientCAReload > 0 {
+			if len(pem) > maxClientCABytes {
+				return nil, fmt.Errorf("grpcdovela: %s is over 1 MiB, which GRPC_CLIENT_CA_RELOAD does not read", s.ClientCAFile)
+			}
+			// The values above stay as a second barrier: whatever the
+			// callback returns, client certificates are required and
+			// verified.
+			cfg.GetConfigForClient = newClientCAs(s.ClientCAFile, s.ClientCAReload, log, cfg, pem, pool).config
+		}
 	}
 	return cfg, nil
 }
@@ -410,11 +504,14 @@ func (t *Transport) Serve(ctx context.Context, srv *dovela.Server) error {
 	t.started = true
 	t.mu.Unlock()
 
-	c, err := describe(srv.App(), srv.Operations(), t.settings.Package, t.settings.Service)
+	c, err := describeFor(srv.App(), srv.Operations(), t.settings)
 	if err != nil {
 		return err
 	}
 	s := t.settings
+	if s.Files && dovela.Memory().Limit == 0 {
+		t.opts.logger.Warn("grpcdovela: GRPC_FILES without a known memory limit: files and uploads in memory are bounded only when MEMORY_LIMIT or HTTP_BODY_MEMORY is set")
+	}
 	opts := []grpc.ServerOption{
 		grpc.ForceServerCodecV2(newGuardedCodec(s.MaxMessageElements)),
 		grpc.MaxRecvMsgSize(s.MaxMessageBytes),
@@ -422,8 +519,15 @@ func (t *Transport) Serve(ctx context.Context, srv *dovela.Server) error {
 		grpc.InTapHandle(t.tap),
 		grpc.MaxHeaderListSize(64 << 10),
 		grpc.ConnectionTimeout(10 * time.Second),
-		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute}),
+		grpc.KeepaliveParams(t.keepalive()),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
+	}
+	if s.hardened() {
+		// A method that stays open while the client may still send (an upload
+		// that is not read yet) would let the client make the server hold what
+		// it sends up to the window of the stream, which grows to 16 MiB on
+		// its own: the window is fixed at 64 KiB.
+		opts = append(opts, grpc.InitialWindowSize(streamWindow))
 	}
 	if t.creds != nil {
 		opts = append(opts, grpc.Creds(t.creds))
@@ -464,6 +568,23 @@ func (t *Transport) Serve(ctx context.Context, srv *dovela.Server) error {
 	return nil
 }
 
+// streamWindow is the window of each stream with the hardened receive path:
+// what a client can send on a call that the server does not read.
+const streamWindow = 65535
+
+// keepalive returns the keepalive parameters of the server. A server that
+// reloads its client CA also closes each connection after about an hour
+// (gRPC adds up to 10 % at random), letting its calls finish for 30 seconds:
+// clients connect again and are verified against the authorities of that
+// moment.
+func (t *Transport) keepalive() keepalive.ServerParameters {
+	p := keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute}
+	if t.reloadsCAs {
+		p.MaxConnectionAge, p.MaxConnectionAgeGrace = clientCAConnAge, clientCAConnGrace
+	}
+	return p
+}
+
 // Shutdown stops taking calls and waits for the calls in progress until ctx
 // is done; then it closes the connections that remain.
 func (t *Transport) Shutdown(ctx context.Context) error {
@@ -495,7 +616,7 @@ func (t *Transport) Shutdown(ctx context.Context) error {
 // Proto returns the contract of srv's operations as a .proto file, for
 // clients that generate code (protoc, buf).
 func Proto(srv *dovela.Server, s Settings) (string, error) {
-	c, err := describe(srv.App(), srv.Operations(), s.Package, s.Service)
+	c, err := describeFor(srv.App(), srv.Operations(), s)
 	if err != nil {
 		return "", err
 	}

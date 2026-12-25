@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	pathpkg "path"
@@ -16,8 +17,10 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
+	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/membody"
 	"github.com/LautaroTiamat/dovela/internal/model"
+	"github.com/LautaroTiamat/dovela/internal/respond"
 )
 
 // Transports: other ways to reach the same endpoints.
@@ -73,12 +76,13 @@ type Operation struct {
 	Message *Schema
 	// FileTypes are the media types of the file that the operation answers
 	// with instead of a JSON body (//dovela:file), in the order declared.
-	// Output is then nil. Only HTTP carries files: Invoke refuses the call.
+	// Output is then nil. Invoke refuses the call unless it has a
+	// Call.FileSink to hand the file to.
 	FileTypes []string
 	// UploadTypes are the media types of the file that the operation takes
 	// as its whole body instead of JSON (dovela.Upload, //dovela:accepts), in
-	// the order declared. Body is then nil. Only HTTP carries uploads: Invoke
-	// refuses the call.
+	// the order declared. Body is then nil. Invoke refuses the call unless it
+	// brings the file in Call.Upload.
 	UploadTypes []string
 }
 
@@ -140,7 +144,8 @@ type Call struct {
 	// User-Agent here is what dovela.UserAgent reports to the operation;
 	// leave it out unless the transport knows the end user's one.
 	Header http.Header
-	// Body is the JSON request body; it is ignored by operations without one.
+	// Body is the JSON request body; it is ignored by operations without one,
+	// and by those that take a file as their body (see Upload).
 	Body []byte
 	// RemoteAddr is the network address of the caller ("203.0.113.7:5123"),
 	// for the rate limit per IP and the logs. Leave it empty for calls that
@@ -149,6 +154,33 @@ type Call struct {
 	RemoteAddr string
 	// Transport names the transport in logs and observers ("grpc").
 	Transport string
+
+	// Upload is the file of an operation that takes one as its whole body
+	// (Operation.UploadTypes): ContentType is its Content-Type and Name its
+	// file name, as an HTTP request would carry them, and Data its content.
+	// Nil, such an operation is refused with ErrUploadOperation. Operations
+	// without an upload ignore it.
+	Upload *Upload
+	// UploadBody, when not nil, is read for the content of Upload instead of
+	// Upload.Data. It is read as the body of an HTTP request is: only after
+	// the caller is authenticated and the media type is accepted, within the
+	// size limit and the memory budget of bodies. A transport that receives
+	// the file in parts sets it, so that it holds nothing for a caller that
+	// is refused. Read must return when the context given to Invoke ends; an
+	// error that wraps os.ErrDeadlineExceeded is answered 400 body_timeout.
+	// Invoke does not close it. It has no effect without Upload.
+	UploadBody io.Reader
+	// FileSink receives the file of an operation that answers with one
+	// (Operation.FileTypes). Nil, such an operation is refused with
+	// ErrFileOperation. It is called at most once, on the goroutine of
+	// Invoke, when the operation answers a file with a 2xx status: header
+	// holds the headers of the response, which must not be changed, and f
+	// the file, whose Data is valid only during the call. While FileSink
+	// runs, the file is counted in the memory budget of bodies, as it is
+	// while an HTTP response is written: return when the file is sent, and
+	// bound that time. Its error does not change the Result. Operations
+	// without a file ignore it.
+	FileSink func(header http.Header, f File) error
 }
 
 // Result is the outcome of an invocation, as the HTTP response would be.
@@ -159,7 +191,8 @@ type Result struct {
 	// X-Request-Id…), without Content-Length: the body is all in Body.
 	Header http.Header
 	// Body is the response body: the operation's JSON output on success, a
-	// problem document (RFC 9457) otherwise.
+	// problem document (RFC 9457) otherwise. It is nil when the operation
+	// answered with a file, which went to Call.FileSink.
 	Body []byte
 }
 
@@ -405,7 +438,8 @@ func invocationOf(ctx context.Context) *invocation {
 // complete middleware chain, and returns its response. It does not use the
 // network. The error is non-nil only for a call that cannot be made: an
 // unknown operation, a stream of events (ErrStreamOperation), an operation
-// that answers with a file (ErrFileOperation) or takes one as its body
+// that answers with a file called without Call.FileSink (ErrFileOperation)
+// or one that takes a file as its body called without Call.Upload
 // (ErrUploadOperation), a path parameter that is
 // missing or is "." or "..", or path values that would give a path the
 // router cleans before routing (an empty, "." or ".." segment, or a trailing
@@ -414,6 +448,12 @@ func invocationOf(ctx context.Context) *invocation {
 // failures included, is a Result.
 //
 // The context carries cancellation and deadlines into the handler.
+//
+// An upload (Call.Upload) is checked and read as over HTTP: its media type
+// first (415 unsupported_upload_type), then its content, within
+// HTTP_MAX_BODY_BYTES and the memory budget of bodies. A file goes to
+// Call.FileSink from inside the response, while it holds its room in that
+// budget, and never into the Result.
 func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	op, ok := s.Operation(c.Operation)
 	if !ok {
@@ -422,12 +462,43 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	if op.Stream {
 		return nil, fmt.Errorf("%w: %s", ErrStreamOperation, op.ID)
 	}
-	if len(op.FileTypes) > 0 {
+	if len(op.FileTypes) > 0 && c.FileSink == nil {
 		return nil, fmt.Errorf("%w: %s", ErrFileOperation, op.ID)
 	}
-	if len(op.UploadTypes) > 0 {
+	if len(op.UploadTypes) > 0 && c.Upload == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUploadOperation, op.ID)
 	}
+	inv := &invocation{target: op.ID, transport: c.Transport, internal: c.RemoteAddr == ""}
+	req, err := s.invocationRequest(ctx, c, op, inv)
+	if err != nil {
+		return nil, err
+	}
+	w := &resultWriter{header: http.Header{}, status: http.StatusOK}
+	if len(op.FileTypes) > 0 {
+		w.sink = c.FileSink
+	}
+	s.handler.ServeHTTP(w, req)
+	if w.broken {
+		return s.brokenFile(req, op, w), nil
+	}
+	// The length of the body is len(Body); a Content-Length would only
+	// be there for large bodies (see internal/respond).
+	delete(w.header, "Content-Length")
+	return &Result{Status: w.status, Header: w.header, Body: w.body.Bytes()}, nil
+}
+
+// Bounds of the media type and the name of Call.Upload, which become request
+// headers: over HTTP the limit of the headers bounds them, and here nothing
+// else does. A name keeps its end, where the base name and the extension are.
+const (
+	maxInvokedUploadType = 255
+	maxInvokedUploadName = 1024
+)
+
+// invocationRequest builds the request of a call: the URL of the operation
+// with its path and query parameters, the body and the headers. Its errors
+// are those of a call that cannot be made.
+func (s *Server) invocationRequest(ctx context.Context, c Call, op Operation, inv *invocation) (*http.Request, error) {
 	var values map[string]string
 	for _, p := range op.Params {
 		if p.In != "path" {
@@ -459,8 +530,9 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	if q := c.Query.Encode(); q != "" {
 		target += "?" + q
 	}
+	upload := len(op.UploadTypes) > 0 && c.Upload != nil
 	var body []byte
-	if op.Body != nil {
+	if op.Body != nil && !upload {
 		// An operation with a body is always sent one, as JSON, so an empty
 		// body is answered body_required like over HTTP.
 		body = c.Body
@@ -468,17 +540,26 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 			body = []byte{}
 		}
 	}
-	inv := &invocation{target: op.ID, transport: c.Transport, internal: c.RemoteAddr == ""}
 	// The body is already in memory: DecodeJSON takes it as it is.
 	var rd io.Reader = http.NoBody
-	if len(body) > 0 {
+	length := int64(len(body))
+	switch {
+	case upload && c.UploadBody != nil:
+		// The file is read through the guard of bodies as it arrives, after
+		// the caller is authenticated and its media type accepted.
+		rd, length = io.NopCloser(c.UploadBody), -1
+	case upload:
+		// The body is there also when the file is empty, so that the
+		// operation answers for it (body_required) as it does over HTTP.
+		rd, length = membody.New(c.Upload.Data), int64(len(c.Upload.Data))
+	case len(body) > 0:
 		rd = membody.New(body)
 	}
 	req, err := http.NewRequestWithContext(context.WithValue(ctx, invocationKey{}, inv), op.Method, target, rd)
 	if err != nil {
 		return nil, fmt.Errorf("dovela: invoke %s: %w", op.ID, err)
 	}
-	req.ContentLength = int64(len(body))
+	req.ContentLength = length
 	for k, vs := range c.Header {
 		if invocableHeader(k) {
 			for _, v := range vs {
@@ -489,13 +570,31 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if upload {
+		// The type and the name of the file are those of Call.Upload alone:
+		// a header of the call (gRPC metadata, a message header) never
+		// chooses them. A type that cannot be a header is left out, and the
+		// operation answers 415 for it.
+		req.Header.Del("Content-Type")
+		if ct := c.Upload.ContentType; ct != "" && len(ct) <= maxInvokedUploadType {
+			req.Header.Set("Content-Type", ct)
+		}
+		req.Header.Del("Content-Disposition")
+		name := c.Upload.Name
+		if len(name) > maxInvokedUploadName {
+			name = name[len(name)-maxInvokedUploadName:]
+		}
+		if name = respond.FileName(name); name != "" {
+			req.Header.Set("Content-Disposition", respond.Disposition(name, false))
+		}
+	}
+	if len(op.FileTypes) > 0 {
+		// The sink always gets the whole file.
+		req.Header.Del("Range")
+		req.Header.Del("If-Range")
+	}
 	req.RemoteAddr = c.RemoteAddr
-	w := &resultWriter{header: http.Header{}, status: http.StatusOK}
-	s.handler.ServeHTTP(w, req)
-	// The length of the body is len(Body); a Content-Length would only
-	// be there for large bodies (see internal/respond).
-	delete(w.header, "Content-Length")
-	return &Result{Status: w.status, Header: w.header, Body: w.body.Bytes()}, nil
+	return req, nil
 }
 
 // fillPath puts the values of the path parameters, through enc, in place of
@@ -553,13 +652,28 @@ func invocableHeader(k string) bool {
 	return !strings.HasPrefix(k, "X-Forwarded-")
 }
 
-// resultWriter buffers the response of an invocation.
+// resultWriter buffers the response of an invocation. With a sink, it hands
+// a file to it instead: the first Write of a 2xx response that has a
+// Content-Disposition, which only a file has. ServeFile and the replay of a
+// stored response write the whole file in that one Write, so the sink runs
+// while ServeFile holds the room of the file in the memory budget of bodies,
+// and the bytes are never copied here.
 type resultWriter struct {
 	header      http.Header
 	status      int
 	body        bytes.Buffer
 	wroteHeader bool
+
+	sink      func(http.Header, File) error // Call.FileSink of an operation that answers with a file
+	decided   bool                          // the first Write told what the response is
+	delivered bool                          // the sink was called
+	dropped   bool                          // a file with a status that is not 2xx: not delivered, not kept
+	broken    bool                          // a file written in more than one Write
 }
+
+// errFileInParts is the error of a Write of a file response that is not the
+// whole file: Invoke hands a file over in one piece.
+var errFileInParts = errors.New("dovela: a file response was written in parts")
 
 func (w *resultWriter) Header() http.Header { return w.header }
 
@@ -571,7 +685,68 @@ func (w *resultWriter) WriteHeader(status int) {
 
 func (w *resultWriter) Write(b []byte) (int, error) {
 	w.wroteHeader = true
-	return w.body.Write(b)
+	if w.sink == nil {
+		return w.body.Write(b)
+	}
+	return w.writeFile(b)
+}
+
+// writeFile is Write for an operation that answers with a file.
+func (w *resultWriter) writeFile(b []byte) (int, error) {
+	switch {
+	case w.broken:
+		return 0, errFileInParts
+	case w.delivered:
+		w.broken = true
+		return 0, errFileInParts
+	case w.dropped:
+		return len(b), nil
+	case w.decided:
+		return w.body.Write(b)
+	}
+	w.decided = true
+	disposition := w.header.Get("Content-Disposition")
+	if disposition == "" {
+		// Not a file: a problem document, or what a handler wrote itself.
+		return w.body.Write(b)
+	}
+	if w.status < 200 || w.status > 299 {
+		// A file sent with an error status: the status tells the caller.
+		w.dropped = true
+		return len(b), nil
+	}
+	if cl := w.header.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(b)) {
+		w.broken = true
+		return 0, errFileInParts
+	}
+	w.delivered = true
+	f := File{ContentType: w.header.Get("Content-Type"), Data: b}
+	// ParseMediaType decodes a name sent as filename* (RFC 8187).
+	if d, params, err := mime.ParseMediaType(disposition); err == nil {
+		f.Name, f.Inline = params["filename"], d == "inline"
+	}
+	if err := w.sink(w.header, f); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// brokenFile is the result of a call whose file response was written in
+// parts, which this runtime does not do: nothing more was delivered, and the
+// caller is told that what it may have received is not the file. The handler
+// has run, so it is a result and not an error.
+func (s *Server) brokenFile(req *http.Request, op Operation, w *resultWriter) *Result {
+	id := w.header.Get("X-Request-Id")
+	s.settings.logger.ErrorContext(req.Context(), "dovela: a file response was written in parts, which Invoke does not carry", "operation", op.ID, "request_id", id)
+	p, _ := s.describe(req.WithContext(lang.With(req.Context(), s.settings.language)), errInternal)
+	p.RequestID = id
+	body, _ := json.Marshal(p)
+	h := w.header
+	for _, k := range []string{"Content-Length", "Content-Disposition", "Etag", "Last-Modified"} {
+		delete(h, k)
+	}
+	h["Content-Type"] = []string{"application/problem+json"}
+	return &Result{Status: http.StatusInternalServerError, Header: h, Body: append(body, '\n')}
 }
 
 // Ready runs the readiness checks (WithHealthCheck), as /readyz does, and

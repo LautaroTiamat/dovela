@@ -14,10 +14,13 @@ import (
 
 type receiveKey struct{}
 
-// receive is the time a call has left to send its message.
+// receive is the time a call has left to send its message, and the way to
+// end the call: canceling its context unblocks what waits for the client,
+// to send or to receive.
 type receive struct {
-	timer *time.Timer
-	stop  func() bool
+	timer  *time.Timer
+	stop   func() bool
+	cancel context.CancelFunc
 }
 
 // tap runs when a call arrives, before its message does, and returns the
@@ -32,7 +35,15 @@ func (t *Transport) tap(ctx context.Context, info *tap.Info) (context.Context, e
 		return ctx, nil
 	}
 	timer := time.AfterFunc(t.settings.ReadTimeout, cancel)
-	return context.WithValue(ctx, receiveKey{}, receive{timer, context.AfterFunc(ctx, func() { timer.Stop() })}), nil
+	return context.WithValue(ctx, receiveKey{}, receive{timer, context.AfterFunc(ctx, func() { timer.Stop() }), cancel}), nil
+}
+
+// canceler returns the function that cancels the call of ctx, or nil when
+// ctx does not come from tap (an interceptor replaced the context of the
+// call with one of its own).
+func canceler(ctx context.Context) context.CancelFunc {
+	r, _ := ctx.Value(receiveKey{}).(receive)
+	return r.cancel
 }
 
 // received tells the timer of tap that the message arrived.

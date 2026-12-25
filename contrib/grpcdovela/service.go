@@ -25,13 +25,19 @@ import (
 )
 
 // serviceDesc builds the grpc.ServiceDesc of the contract: one unary handler
-// per operation, each running Server.Invoke.
+// per operation, each running Server.Invoke, and one stream handler for each
+// operation with an upload or a file (files.go).
 func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *grpc.ServiceDesc {
 	sd := &grpc.ServiceDesc{ServiceName: c.pkg + "." + c.service, HandlerType: (*any)(nil), Metadata: c.file}
 	for _, m := range c.methods {
 		md := c.methodDesc(m)
 		full := "/" + sd.ServiceName + "/" + m.name
-		h := &handler{c: c, m: m, srv: srv, log: log, in: md.Input(), out: md.Output(), gate: g}
+		h := &handler{c: c, m: m, srv: srv, log: log, in: md.Input(), out: md.Output(), gate: g, lateTimer: c.set.hardened()}
+		if m.streaming() {
+			h.transfer = newTransfer(h)
+			sd.Streams = append(sd.Streams, grpc.StreamDesc{StreamName: m.name, Handler: h.stream, ClientStreams: m.upload, ServerStreams: m.file})
+			continue
+		}
 		sd.Methods = append(sd.Methods, grpc.MethodDesc{
 			MethodName: m.name,
 			Handler: func(_ any, ctx context.Context, dec func(any) error, ic grpc.UnaryServerInterceptor) (_ any, err error) {
@@ -41,9 +47,17 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 				if err := dec(in); err != nil {
 					return nil, err
 				}
-				received(ctx)
+				if !h.lateTimer {
+					received(ctx)
+				}
 				if err := h.gate.enter(ctx); err != nil {
 					return nil, err
+				}
+				if h.lateTimer {
+					// The time to send the message also covers the wait for
+					// the gate: a message that waits longer is dropped with
+					// its call.
+					received(ctx)
 				}
 				err = in.decode()
 				if in.refused != nil || err != nil {
@@ -81,6 +95,11 @@ type handler struct {
 	log     *slog.Logger
 	in, out protoreflect.MessageDescriptor
 	gate    gate
+	// lateTimer: the hardened receive path, where the read timeout of a call
+	// stops once it has its slot of the gate, not before.
+	lateTimer bool
+	// transfer is set for a method with an upload or a file.
+	transfer *transfer
 }
 
 // call converts and runs a request that went through the interceptors.
@@ -129,6 +148,11 @@ func (h *handler) invoke(ctx context.Context, call dovela.Call, err error) (any,
 	if !res.OK() {
 		return nil, problemStatus(res.Problem(), h.srv.App().Name)
 	}
+	return h.output(ctx, res)
+}
+
+// output turns the JSON of a successful result into the response message.
+func (h *handler) output(ctx context.Context, res *dovela.Result) (*dynamicpb.Message, error) {
 	out := dynamicpb.NewMessage(h.out)
 	if h.out.FullName() == wktEmpty || len(res.Body) == 0 {
 		return out, nil

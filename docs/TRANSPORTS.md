@@ -46,11 +46,42 @@ if p := res.Problem(); p != nil {  // the operation answered with a problem
 - `Result.Header` holds the response headers without `Content-Length`. The whole body is in `Result.Body`.
 - A body sent with a `Content-Encoding` header other than `identity` is refused with `415 unsupported_content_encoding`, as over HTTP. Send the body uncompressed. `HTTP_ALLOWED_HOSTS` does not apply, because a call has no host.
 - An operation that streams events or that is a WebSocket (`Operation.Stream`, see [Real time](REALTIME.md)) cannot be called. The call returns `ErrStreamOperation`. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup.
-- An operation that answers with a [file](CONVENTIONS.md#files) (`Operation.FileTypes` lists its media types) cannot be called either. The call returns `ErrFileOperation`, and nothing runs. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup. Upgrade `grpcdovela` and `messaging` together with the root module. An older `grpcdovela` lists such an operation, and every call to it fails with `InvalidArgument`. An older `messaging` accepts the route, and its messages go to the dead letters.
-- An operation that takes an [upload](CONVENTIONS.md#uploads) as its body (`Operation.UploadTypes` lists its media types) cannot be called either. The call returns `ErrUploadOperation`, and nothing runs. Its `Body` is nil, because the body is not JSON. `grpcdovela` and `messaging` treat these operations as they treat file responses, with the same need to upgrade them together with the root module.
+- An operation that answers with a [file](CONVENTIONS.md#files) (`Operation.FileTypes` lists its media types) can be called only with `Call.FileSink`, a function that receives the file. Without it, the call returns `ErrFileOperation`, and nothing runs.
+  - The function is called at most once, when the operation answers a file with a 2xx status. It receives the response headers and the file. `File.Data` is valid only during the call, and `Result.Body` is nil.
+  - While the function runs, the file is counted in the memory budget of bodies (`HTTP_BODY_MEMORY`), as it is while an HTTP response is written. Return when the file is sent, and bound that time. With no room in the budget, the operation answers `503 overloaded` and the function is not called.
+  - A file larger than `HTTP_MAX_FILE_BYTES` is answered with the same `500` as over HTTP. The `Range` and `If-Range` headers of the call are dropped, so the function always receives the whole file.
+- An operation that takes an [upload](CONVENTIONS.md#uploads) as its body (`Operation.UploadTypes` lists its media types) can be called only with `Call.Upload`, which holds the media type, the name and the content of the file. Without it, the call returns `ErrUploadOperation`, and nothing runs. `Operation.Body` is nil for these operations, because the body is not JSON, and `Call.Body` is ignored.
+  - The file is checked and read as over HTTP. Its media type comes first (`415 unsupported_upload_type`). Its content is read next, within `HTTP_MAX_BODY_BYTES` and the memory budget of bodies. An empty file answers `400 body_required`.
+  - The media type and the name come only from `Call.Upload`. A `Content-Type` or `Content-Disposition` in `Call.Header` is ignored. A media type longer than 255 bytes is not accepted, and only the last 1024 bytes of a name are used.
+  - A transport that receives the file in parts sets `Call.UploadBody`, a reader that takes the place of `Upload.Data`. It is read only after the caller is authenticated and the media type is accepted, so the transport holds nothing for a caller that is refused. Its `Read` must return when the context of the call ends. An error that wraps `os.ErrDeadlineExceeded` is answered `400 body_timeout`.
+- `grpcdovela` carries files and uploads when `GRPC_FILES` is set (see [Files and uploads](#files-and-uploads)). Otherwise it leaves these operations out of its contract. A messaging route to one of them is refused at startup. Upgrade `grpcdovela` and `messaging` together with the root module. An older `grpcdovela` lists such an operation, and every call to it fails with `InvalidArgument`. An older `messaging` accepts the route, and its messages go to the dead letters.
 - When the audit log is on (`AUDIT_LOG`), calls are recorded like HTTP requests, together with their `transport`.
 - When `RemoteAddr` is empty, as for a caller in the same process, the IP rate limit does not apply. The per-caller limit still applies.
 - `Transport` names the transport that carried the call. It appears in the access log (`transport`), in `RequestEvent.Transport` for observers, and as the `dovela.transport` attribute of `oteldovela` spans and metrics. HTTP requests leave it empty.
+
+The following function calls an operation that takes a file and answers with another:
+
+```go
+func convert(ctx context.Context, server *dovela.Server, csv []byte) ([]byte, error) {
+	var pdf []byte
+	res, err := server.Invoke(ctx, dovela.Call{
+		Operation: "reports.convert",
+		Upload:    &dovela.Upload{ContentType: "text/csv", Name: "report.csv", Data: csv},
+		FileSink: func(_ http.Header, f dovela.File) error {
+			pdf = bytes.Clone(f.Data) // f.Data is valid only during the call
+			return nil
+		},
+		Transport: "cli",
+	})
+	if err != nil {
+		return nil, err // the call cannot be made: nothing ran
+	}
+	if p := res.Problem(); p != nil {
+		return nil, fmt.Errorf("%d %s: %s", p.Status, p.Code, p.Detail)
+	}
+	return pdf, nil
+}
+```
 
 A `dovela.Transport` is any type with the methods `Name`, `Serve(ctx, srv)` and `Shutdown(ctx)`. Register it with `dovela.WithTransport(t)`, or with `svc.Use(dovela.WithTransport(t))` in the start function. `ListenAndServe` then does the following:
 
@@ -84,6 +115,7 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `GRPC_PORT` | `0` | Port of the gRPC server, from `0` to `65535`. `0` turns the server off. |
 | `GRPC_TLS_CERT_FILE`, `GRPC_TLS_KEY_FILE` | | PEM certificate and key. They must be set together. They are required in production, unless you use `GRPC_PLAINTEXT` or `grpcdovela.WithTLSConfig`. |
 | `GRPC_CLIENT_CA_FILE` | | Certificate authorities for client certificates. When it is set, clients must present a certificate (mutual TLS). It requires the two variables above. |
+| `GRPC_CLIENT_CA_RELOAD` | `0` | How often, at most, the file of `GRPC_CLIENT_CA_FILE` is checked for changes when a client connects. `0` reads the file once, at startup. Any other value must be at least `1s`. With the reload on, the server closes each connection after about an hour (see [below](#the-contract)). |
 | `GRPC_PLAINTEXT` | `false` | Serves without TLS in production. Use it behind a proxy or service mesh that terminates TLS. |
 | `GRPC_REFLECTION` | on in development | Server reflection, used by `grpcurl`, Postman and other tools. It is on by default only with `APP_ENV=development`, because it lists every operation to anyone who can connect. |
 | `GRPC_PACKAGE` | `<app>.v<major>` | Protobuf package, written as lowercase words separated by dots, such as `bookstore.v1`. The default uses the name and the major version of the application (`dovela.json`). If there is no version, or the version is `0.x`, the default uses `v1`. |
@@ -92,15 +124,25 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `GRPC_MAX_MESSAGE_ELEMENTS` | `100000` | Maximum number of fields, list elements and map entries in a request, including nested ones. Larger requests receive `RESOURCE_EXHAUSTED` before they are decoded. |
 | `GRPC_DECODE_MEMORY_BYTES` | `268435456` | Memory available for decoding requests before authentication. The server decodes as many requests at once as fit in this memory, counting `GRPC_MAX_MESSAGE_ELEMENTS` for each one (about 256 bytes per element). With the defaults, this memory holds 10 requests. The number is at least 1. It is never more than the number of CPUs, or 4 on machines with fewer CPUs. Other requests wait. |
 | `GRPC_MAX_CONCURRENT_STREAMS` | `100` | Maximum number of calls in progress on one connection. |
-| `GRPC_READ_TIMEOUT` | `15s` | Time a call has to send its whole message. The message is read before authentication. When the time runs out, the call ends with `CANCELLED`. |
+| `GRPC_READ_TIMEOUT` | `15s` | Time a call has to send its whole message. The message is read before authentication. When the time runs out, the call ends with `CANCELLED`. With `GRPC_FILES`, it is also the time that the rest of an upload has to arrive. |
+| `GRPC_FILES` | `false` | Publishes the operations that take an upload or answer with a file, as streaming methods. See [Files and uploads](#files-and-uploads). |
+| `GRPC_WRITE_TIMEOUT` | `35s` | Time a client has to receive the file that a call answers with, from `1ms` to `5m`. When the time runs out, the call ends with `CANCELLED`. It is used only with `GRPC_FILES`. |
 
 At startup, the service checks these settings and stops if they cannot work. For example, it fails in production without TLS. The error message uses the language set in `APP_LANGUAGE`.
 
 The server also limits what any connection can use, whoever opens it. Request metadata can take at most 64 KiB. A connection has 10 seconds to complete its handshake. A connection that stays idle for 5 minutes is closed. A connection whose keepalive pings arrive more often than once every 10 seconds is also closed.
 
+`GRPC_FILES` keeps calls open while their clients may still send. For that reason, it also makes the server stricter with what it receives, for every method:
+
+- The flow-control window of each call is fixed at 64 KiB. Without the setting, gRPC lets the window grow with the speed of the connection, up to 16 MiB. A client therefore cannot make the server hold more than 64 KiB that the operation has not read.
+- `GRPC_READ_TIMEOUT` also covers the time that a message waits to be decoded. A message that waits longer is dropped with its call.
+- The number of requests decoded at once also counts three times `GRPC_MAX_MESSAGE_BYTES` for each request. With the default `GRPC_MAX_MESSAGE_ELEMENTS`, this can change the number only when `GRPC_MAX_MESSAGE_BYTES` is above about 8 MiB.
+
+Options given with `grpcdovela.WithServerOptions` come later and still win, as before.
+
 ### The contract
 
-Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events, that are WebSockets, that answer with files or that take uploads are left out. A deprecated operation becomes a method with `option deprecated = true`.
+Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events or that are WebSockets are left out. Operations that answer with files or that take uploads are left out too, unless `GRPC_FILES` is set. They then become streaming methods (see [Files and uploads](#files-and-uploads)). A deprecated operation becomes a method with `option deprecated = true`.
 
 - **Request message.** `<Method>Request` contains the path, query and header parameters as fields. The JSON body goes in a field named `body`. A parameter whose schema is an object or a map becomes a `string` field.
 - **Response message.** The response message is the named type of the output. For an unnamed object, it is `<Method>Response`. An array output is wrapped in a message with an `items` field. Any other output is wrapped in a message with a `value` field. An operation with no output returns `google.protobuf.Empty`. When an operation answers `null` and its output allows it, the operation returns the message without fields.
@@ -115,7 +157,18 @@ Each operation becomes one unary method, named after the operation ID. For examp
 - **Field numbers.** Field numbers come from a hash of the field name. Adding, removing or reordering fields never changes the numbers of the other fields. The contract therefore stays compatible as the application grows, in the same way as the HTTP API. Two field names in one message rarely get the same number. This happens in about one message out of 600 with 30 fields. When it happens, the server does not start, and the error names both fields. Rename the new field to fix it. A new field can never take the number of a field that clients already use. The server also refuses to start when two operation IDs produce the same method name, or when two fields of one message produce the same field name.
 - **Message names.** Nested objects that have no name of their own become messages named after their position, such as `CreateBookRequestBody`. When two different schemas would get the same name, the second one gets a number, such as `Book2`. Names are not sent over the wire, so existing clients keep working. However, code generated from a new `.proto` file may give such a message a different name. To avoid this, give the schemas distinct names.
 
-The certificate files are read again when they change. The server checks them at most every 10 seconds. The CA file of `GRPC_CLIENT_CA_FILE` is read only once. A renewed certificate, for example one written by cert-manager or a mounted secret, is therefore served without a restart. If the new files cannot be loaded, the server keeps the old certificate. To serve TLS with your own `tls.Config` instead, use `grpcdovela.WithTLSConfig(cfg)`.
+The certificate files are read again when they change. The server checks them at most every 10 seconds. A renewed certificate, for example one written by cert-manager or a mounted secret, is therefore served without a restart. If the new files cannot be loaded, the server keeps the old certificate. To serve TLS with your own `tls.Config` instead, use `grpcdovela.WithTLSConfig(cfg)`.
+
+The CA file of `GRPC_CLIENT_CA_FILE` is read once, at startup, unless `GRPC_CLIENT_CA_RELOAD` is set. It is off by default because the file decides who can connect. With `GRPC_CLIENT_CA_RELOAD=1m`, for example:
+
+- The server checks the file when a client connects, at most once a minute. A changed file applies to the connections that are opened after the check.
+- A changed file is used only when all of it can be read. It must hold at least one certificate, every certificate must parse, no PEM block may be cut short, and the file must be at most 1 MiB. Otherwise the server keeps the authorities that it has, and logs an error. The error is repeated every 10 minutes for as long as the file on disk is not the one in use.
+- Replace the file with a rename, as Kubernetes does with secrets, and mount it read-only.
+- A connection that is already open is not verified again. For that reason, the server closes each connection after about an hour, and gives its calls 30 seconds to finish. Clients connect again by themselves. An authority that you remove therefore stops being usable after at most the reload interval, plus that hour, plus 30 seconds.
+- To change that bound, pass your own `grpc.KeepaliveParams` with `grpcdovela.WithServerOptions`. To cut every connection at once, restart the service.
+- TLS sessions are not resumed, so every new connection is verified against the current file.
+
+The setting has no effect with `grpcdovela.WithTLSConfig`, or without `GRPC_CLIENT_CA_FILE`. The service logs a warning in both cases.
 
 `grpcdovela.New` is the low-level constructor. It knows nothing about the service, so it does not apply the settings that `Setup` derives from the service. It does not require TLS in production. It treats an unset `GRPC_REFLECTION` as off. It writes its errors in English. Use `Setup` whenever possible.
 
@@ -125,6 +178,45 @@ Clients can get the contract in two ways:
 - **A `.proto` file.** `grpcdovela.Proto(srv, settings)` returns a `.proto` file for `protoc` or `buf`. Reflection serves the same file as `bookstore/v1/service.proto`, which is the package name with slashes. Write the file from a test or a small command, and generate clients from it.
 
 The standard health service (`grpc.health.v1.Health`) answers with the result of the readiness checks. It answers for the service `""` and for the full name of the service, such as `bookstore.v1.BookstoreService`. A `Check` for another name receives `NOT_FOUND`, and a `Watch` for another name receives the status `SERVICE_UNKNOWN`. The health service needs no credentials. For that reason, all its calls share one result, which is refreshed at most once a second. At most 100 `Watch` streams can be open at once. Watchers learn about changes within about 6 seconds, because the status is checked every 5 seconds from a result that is at most one second old. Watchers receive `NOT_SERVING` when the server shuts down.
+
+#### Files and uploads
+
+With `GRPC_FILES=true`, an operation that takes an [upload](CONVENTIONS.md#uploads) or answers with a [file](CONVENTIONS.md#files) becomes a streaming method. The file travels in parts, so its size does not depend on `GRPC_MAX_MESSAGE_BYTES`. Publishing these operations never changes the method or the messages of another operation.
+
+```proto
+// An operation that takes an upload: the client sends one or more messages.
+rpc ReportsImport(stream ReportsImportRequest) returns (Report);
+// An operation that answers with a file: the server sends one or more messages.
+rpc ReportsExport(ReportsExportRequest) returns (stream ReportsExportResponse);
+// Both at once.
+rpc ReportsConvert(stream ReportsConvertRequest) returns (stream ReportsConvertResponse);
+
+message ReportsImportRequest {
+  // ... the parameters, as for any operation ...
+  ReportsImportRequestBody body = 176224;
+}
+
+message ReportsImportRequestBody {
+  optional bytes data = 202946;          // the content, or a part of it
+  optional string content_type = 129257; // one of the media types of the operation
+  optional string name = 123189;         // the file name, optional
+}
+
+message ReportsExportResponse {
+  optional bytes data = 202946;          // a part of the content
+  optional string content_type = 129257; // in the first message
+  optional string name = 123189;         // in the first message, when the file has a name
+}
+```
+
+- **Sending an upload.** Send the parameters, `body.content_type` and `body.name` in the first message. Send the content in `body.data` of the first message, or in the messages that follow, in order. Only `body.data` is read from the messages after the first. Parts of 16 to 64 KiB work well, and each message must fit in `GRPC_MAX_MESSAGE_BYTES`. Close the sending side when the file is complete. An operation that takes an upload and answers with JSON returns its usual response message.
+- **Receiving a file.** The first message holds `content_type` and, when the file has one, `name`. Each message holds a part of the content. Join the parts in order. A part has at most 32 KiB today, but do not rely on that size. An empty file is one message without `data`. The file is complete only when the call ends with `OK`. Discard what you received when the call ends with another status. An answer without a file, such as `204`, ends with `OK` and no message. The response headers arrive as header metadata before the first part.
+- **Limits.** The limits are those of HTTP, and there is no size setting for gRPC. An upload is bounded by `HTTP_MAX_BODY_BYTES` (`RESOURCE_EXHAUSTED`, with the reason `body_too_large`), and a file by `HTTP_MAX_FILE_BYTES`. Both are counted in the memory budget of bodies (`HTTP_BODY_MEMORY`), which they share with HTTP bodies and files. With no room in it, the call ends with `UNAVAILABLE` (`overloaded`). Outside the budget, gRPC holds one part of an upload on its way in, and at most 96 KiB of a file on its way out. `GRPC_MAX_MESSAGE_BYTES` bounds each part, not the file, so it does not need to be raised.
+- **A memory limit.** Set `MEMORY_LIMIT` or `HTTP_BODY_MEMORY`. Without a known memory limit there is no budget, over gRPC as over HTTP, and the transport logs a warning at startup.
+- **Before authentication.** The server reads only the first message before it authenticates the caller, within the limits of any call. It asks for the rest of the upload after the rate limits, authentication and the check of the media type. A caller that is refused never makes the server receive a second message.
+- **Timeouts.** The rest of an upload must arrive within `GRPC_READ_TIMEOUT`, counted from the moment the server asks for it. Otherwise the operation records `400 body_timeout`. A client has `GRPC_WRITE_TIMEOUT` to receive a file. In both cases the call ends with `CANCELLED`. Until then, a client that stalls keeps the room of its file in the budget and its place among the requests in flight: 15 and 35 seconds by default. One connection can run `GRPC_MAX_CONCURRENT_STREAMS` such calls, as over HTTP/2. Protect these operations as you protect file endpoints over HTTP, with authentication, rate limits and `HTTP_MAX_IN_FLIGHT`.
+- **Metadata.** The media type and the name of an upload come only from the first message. Metadata such as `content-disposition` never sets them. The media type and the name of a file travel in the messages, not as metadata. `File.Inline` is not sent.
+- **Interceptors.** For gRPC these methods are streams. Stream interceptors given with `grpcdovela.WithServerOptions` run for them, and unary interceptors do not. An interceptor must keep the context of the call, or one derived from it. The transport uses that context to end a call whose client stalls, and it refuses the call with `INTERNAL` when it finds another one.
 
 ### Calls
 
@@ -153,6 +245,16 @@ The standard health service (`grpc.health.v1.Health`) answers with the result of
 The client's deadline becomes the request's deadline. When the client cancels a call, the operation is canceled too.
 
 Some calls cannot be turned into a request, for example when a parameter is not valid or a path parameter is missing. These calls end with `INVALID_ARGUMENT` before the operation runs. A panic, or an answer that does not match the operation's schema, ends the call with `INTERNAL`. The error is logged together with the operation. The connection continues to serve the other calls.
+
+A method with an upload or a file ([`GRPC_FILES`](#files-and-uploads)) ends as follows:
+
+| Outcome | gRPC code |
+|---|---|
+| The file was sent, or the answer has no file (`204`) | `OK` |
+| A problem, also after parts of a file were sent | The code of its status, with the same error details |
+| The call ended without a message | `INVALID_ARGUMENT`. For a method without an upload, gRPC itself answers `INTERNAL`. |
+| The client left, did not send the rest of its upload in time, or did not read its file in time | `CANCELLED` |
+| The server does not let the transport call the operation | `UNIMPLEMENTED` |
 
 ## Messaging: outbox, relay and consumer
 

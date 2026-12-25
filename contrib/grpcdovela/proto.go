@@ -28,7 +28,14 @@ func (c *contract) proto(app dovela.AppInfo) string {
 			b.WriteString("\n")
 		}
 		comment(&b, "  ", joinDoc(m.doc, "Operation "+m.op.ID+": "+m.op.Method+" "+m.op.Path+"."))
-		fmt.Fprintf(&b, "  rpc %s(%s) returns (%s)", m.name, c.local(m.in), c.local(m.out))
+		in, out := c.local(m.in), c.local(m.out)
+		if m.upload {
+			in = "stream " + in
+		}
+		if m.file {
+			out = "stream " + out
+		}
+		fmt.Fprintf(&b, "  rpc %s(%s) returns (%s)", m.name, in, out)
 		if m.op.Deprecated {
 			b.WriteString(" {\n    option deprecated = true;\n  }\n")
 		} else {
