@@ -20,9 +20,9 @@
 // What is exported, following the OpenTelemetry semantic conventions:
 //
 //   - one trace per request: a server span (continuing the caller's trace
-//     when it sends traceparent), a span for the handler and for every port
-//     call, labelled with its layer, and a client span for every SQL
-//     statement;
+//     when it sends traceparent, or B3 headers with OTEL_PROPAGATORS=b3), a
+//     span for the handler and for every port call, labelled with its layer,
+//     and a client span for every SQL statement;
 //   - the metrics http.server.request.duration and http.server.active_requests
 //     by method, route and status; dovela.operation.duration by layer and
 //     component; db.client.operation.duration by system, operation and table;
@@ -40,7 +40,8 @@
 //
 // What is never exported: the values of SQL arguments, rows, request and
 // response bodies, headers, API keys and client addresses. A statement keeps
-// its placeholders (@p1, $1, ?).
+// its placeholders (@p1, $1, ?). The span of a request holds its path
+// (url.path) unless OTEL_DOVELA_OMIT_URL_PATH=true.
 //
 // An application that configures OpenTelemetry itself can skip Setup and
 // register NewObserver with its own providers.
@@ -58,6 +59,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
+	"go.opentelemetry.io/contrib/propagators/b3"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -98,10 +100,17 @@ type Settings struct {
 	TracesProtocol  string `env:"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL" oneof:"|http/protobuf|grpc"`
 	MetricsProtocol string `env:"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL" oneof:"|http/protobuf|grpc"`
 	// Propagators read the trace context of the caller from the request
-	// headers, comma separated: tracecontext (W3C traceparent), baggage, or
-	// none to start a new trace on every request. Accept baggage only from
-	// callers you trust: it is propagated as is.
+	// headers, comma separated: tracecontext (W3C traceparent), baggage, b3
+	// and b3multi (Zipkin B3, written as one header or as several), or none
+	// to start a new trace on every request. When a request carries several
+	// formats, the last one listed wins. Accept baggage only from callers
+	// you trust: it is propagated as is.
 	Propagators []string `env:"OTEL_PROPAGATORS" default:"tracecontext"`
+	// ExtraPropagators are propagators of your own added after those of
+	// Propagators, for formats this package does not include (AWS X-Ray,
+	// Jaeger, OpenTracing…). Set it in code, before Setup; no variable fills
+	// it. Nil entries are ignored. They apply even when Propagators is none.
+	ExtraPropagators []propagation.TextMapPropagator
 	// PrometheusHost and PrometheusPort are the address of the /metrics
 	// endpoint. An empty host listens on every interface, as a container
 	// needs; keep the port reachable only by the scraper.
@@ -112,6 +121,9 @@ type Settings struct {
 	// by default; Settings built in code keep it off unless set, since a
 	// bool cannot tell false from unset.
 	SQLText bool `env:"OTEL_DOVELA_SQL_TEXT" default:"true"`
+	// OmitURLPath leaves the path of the request (url.path) out of its span:
+	// the path holds identifiers. The route pattern (http.route) stays.
+	OmitURLPath bool `env:"OTEL_DOVELA_OMIT_URL_PATH"`
 }
 
 // Check reports settings that cannot work together. dovela.Run calls it.
@@ -119,11 +131,11 @@ func (s Settings) Check(st dovela.Settings) error {
 	es := st.Language == "es"
 	var errs []error
 	for _, p := range s.Propagators {
-		if !slices.Contains([]string{"tracecontext", "baggage", "none"}, p) {
+		if !slices.Contains([]string{"tracecontext", "baggage", "b3", "b3multi", "none"}, p) {
 			if es {
-				errs = append(errs, fmt.Errorf("OTEL_PROPAGATORS: %q no es válido (tracecontext, baggage o none)", p))
+				errs = append(errs, fmt.Errorf("OTEL_PROPAGATORS: %q no es válido (tracecontext, baggage, b3, b3multi o none)", p))
 			} else {
-				errs = append(errs, fmt.Errorf("OTEL_PROPAGATORS: %q is not valid (tracecontext, baggage or none)", p))
+				errs = append(errs, fmt.Errorf("OTEL_PROPAGATORS: %q is not valid (tracecontext, baggage, b3, b3multi or none)", p))
 			}
 		}
 	}
@@ -203,7 +215,11 @@ func Setup(svc *dovela.Service, s Settings) (*Telemetry, error) {
 	}
 	otel.SetErrorHandler(errorLogger(svc.Logger))
 
-	cfg := Config{Propagator: Propagator(s.Propagators...), SQLText: s.SQLText}
+	cfg := Config{
+		Propagator:  s.propagator(),
+		SQLText:     s.SQLText,
+		OmitURLPath: s.OmitURLPath,
+	}
 	var stops []func(context.Context) error
 	fail := func(err error) (*Telemetry, error) {
 		shutdown(stops)
@@ -297,7 +313,8 @@ func newResource(ctx context.Context, st dovela.Settings) (*resource.Resource, e
 }
 
 // Propagator returns the propagator of the names given ("tracecontext",
-// "baggage"); "none" or no names reads nothing from the request headers.
+// "baggage", "b3", "b3multi"); "none" or no names reads nothing from the
+// request headers. Any other name is ignored.
 func Propagator(names ...string) propagation.TextMapPropagator {
 	var ps []propagation.TextMapPropagator
 	for _, n := range names {
@@ -306,6 +323,10 @@ func Propagator(names ...string) propagation.TextMapPropagator {
 			ps = append(ps, propagation.TraceContext{})
 		case "baggage":
 			ps = append(ps, propagation.Baggage{})
+		case "b3":
+			ps = append(ps, newB3(b3.B3SingleHeader))
+		case "b3multi":
+			ps = append(ps, newB3(b3.B3MultipleHeader))
 		}
 	}
 	return propagation.NewCompositeTextMapPropagator(ps...)

@@ -307,6 +307,8 @@ Para la mensajería, carga los siguientes settings junto con el resto de la conf
 
 `oteldovela.Settings` eligen a dónde se envían las trazas y las métricas. Usan las variables estándar de OpenTelemetry (`OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_EXPORTER_OTLP_ENDPOINT`…). Todo está desactivado por defecto. Llama a `oteldovela.Setup(svc, settings)` como primera llamada de la función de inicio. [Trazas y métricas](OBSERVABILITY.md#variables) lista todas las variables y describe lo que se exporta.
 
+`OTEL_PROPAGATORS` también acepta los formatos B3 (`b3`, `b3multi`), descritos en [otros formatos de traza](OBSERVABILITY.md#otros-formatos-de-traza). `OTEL_DOVELA_OMIT_URL_PATH=true` omite el path de cada solicitud en su span.
+
 ## Dónde se documenta cada variable
 
 | Variables | Settings | Documentadas en |
