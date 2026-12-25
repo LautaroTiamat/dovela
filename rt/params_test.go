@@ -68,6 +68,12 @@ type panicking struct{}
 
 func (*panicking) UnmarshalText(b []byte) error { panic("no way to read " + string(b)) }
 
+// fuzzPanicking is the type that the fuzz target makes panic. It is not one
+// of those that TestParseTextPanic counts the log lines of.
+type fuzzPanicking struct{}
+
+func (*fuzzPanicking) UnmarshalText(b []byte) error { panic("no way to read " + string(b)) }
+
 // alsoPanicking is a second type that panics, with an error of the runtime.
 type alsoPanicking struct{}
 
@@ -157,6 +163,9 @@ func TestParseTextBound(t *testing.T) {
 // A panic of UnmarshalText is a refused value. It is logged once for each
 // type, with the type and without the value.
 func TestParseTextPanic(t *testing.T) {
+	// The types that have panicked are remembered for the life of the
+	// process: start from none, so that the test can run again (-count).
+	rt.ResetTextPanics()
 	var log bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
@@ -473,7 +482,7 @@ func FuzzParams(f *testing.F) {
 		var n big.Int
 		rt.ParseText(v, "addr", raw, &addr)
 		rt.ParseText(v, "n", raw, &n)
-		rt.ParseText(v, "p", raw, new(panicking))
+		rt.ParseText(v, "p", raw, new(fuzzPanicking))
 		if err := v.Err(); err != nil && !errors.Is(err, rt.ErrInvalidInput) {
 			t.Fatalf("Err() = %v", err)
 		}

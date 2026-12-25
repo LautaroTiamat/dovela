@@ -28,6 +28,15 @@ func (m Money) UnmarshalText(b []byte) error { return nil }
 // Stamp is a moment.
 type Stamp struct{ time.Time }
 
+// Octet is a byte.
+type Octet byte
+
+// Flag is a boolean that writes itself as text.
+type Flag bool
+
+// MarshalText writes it.
+func (f Flag) MarshalText() ([]byte, error) { return []byte("on"), nil }
+
 // Level is a number with UnmarshalText.
 type Level int
 
@@ -56,7 +65,11 @@ type hidden [4]byte
 
 func (h *hidden) UnmarshalText(b []byte) error { return nil }
 
-var _ = netip.Addr{}
+var (
+	_ = netip.Addr{}
+	_ slog.Level
+	_ json.Number
+)
 `
 
 // withParams is withInput with the text types, and time and net/netip
@@ -64,7 +77,7 @@ var _ = netip.Addr{}
 func withParams(t *testing.T, fields string) testmod.Files {
 	t.Helper()
 	f := withInput(t, fields, textTypes)
-	f.Replace(t, rest, "\t\"context\"\n", "\t\"context\"\n\t\"net/netip\"\n\t\"time\"\n")
+	f.Replace(t, rest, "\t\"context\"\n", "\t\"context\"\n\t\"encoding/json\"\n\t\"log/slog\"\n\t\"net/netip\"\n\t\"time\"\n")
 	return f
 }
 
@@ -118,10 +131,10 @@ func TestTextParameters(t *testing.T) {
 		{"path", "id", `{"type":"string","description":"Is an ID, as the uuid packages declare it.","go_type":"rest.UUID"}`},
 		{"query", "owner", `{"type":"string","description":"Is an ID, as the uuid packages declare it.","example":"7f9c","go_type":"rest.UUID"}`},
 		{"header", "X-From", `{"type":"string","go_type":"netip.Addr"}`},
-		{"cookie", "seen", `{"type":"string","format":"date-time","description":"Is a moment.","go_type":"*rest.Stamp"}`},
+		{"cookie", "seen", `{"type":"string","format":"date-time","description":"Is a moment.","nullable":true,"go_type":"*rest.Stamp"}`},
 		// The example stays the text of the tag: it is not read as a number.
-		{"query", "price", `{"type":"string","description":"Is an amount, with a value receiver.","example":"12.50","go_type":"*rest.Money"}`},
-		{"query", "boxed", `{"type":"string","description":"Is generic.","go_type":"*rest.Box[int]"}`},
+		{"query", "price", `{"type":"string","description":"Is an amount, with a value receiver.","nullable":true,"example":"12.50","go_type":"*rest.Money"}`},
+		{"query", "boxed", `{"type":"string","description":"Is generic.","nullable":true,"go_type":"*rest.Box[int]"}`},
 		{"query", "ids", `{"type":"array","items":{"type":"string","description":"Is an ID, as the uuid packages declare it.","go_type":"rest.UUID"},"min_items":1,"max_items":20,"example":["7f9c"],"go_type":"[]rest.UUID"}`},
 		{"header", "X-Hops", `{"type":"array","items":{"type":"string","go_type":"netip.Addr"},"min_items":3,"max_items":3,"example":["192.0.2.1","192.0.2.2"],"go_type":"[]netip.Addr"}`},
 	} {
@@ -326,7 +339,9 @@ func TestTextFormats(t *testing.T) {
 	ep := endpoint(res.Manifest, "notes.get")
 	for name, want := range map[string]string{"a": "uuid", "b": "uuid", "d": "date", "e": "decimal", "f": "date-time", "g": "", "h": "", "i": "", "j": ""} {
 		p := param(ep, "query", name)
-		if p == nil || p.Schema.Type != "string" || p.Schema.Format != want || p.Schema.Ref != "" || p.Schema.Nullable {
+		// Only a pointer is nullable, as the pointer parameters of the basic
+		// types are.
+		if p == nil || p.Schema.Type != "string" || p.Schema.Format != want || p.Schema.Ref != "" || p.Schema.Nullable != strings.HasPrefix(p.Schema.GoType, "*") {
 			t.Errorf("%s: schema %s, want a string of format %q", name, asJSON(p), want)
 		}
 	}
@@ -488,6 +503,22 @@ func TestListParameters(t *testing.T) {
 		"list of lists":           {"X [][]int `query:\"x,comma\" validate:\"max=5\"`", "has unsupported type [][]int"},
 		"header list of pointers": {"X []*string `header:\"X-List\" validate:\"max=5\"`", "has unsupported type []*string"},
 		"pointer to a list":       {"X *[]string `header:\"X-List\" validate:\"max=5\"`", "has unsupported type *[]string"},
+		// A default that a request without the parameter could not pass.
+		"default under len":     {"X []string `header:\"X-List\" validate:\"len=2\" default:\"a\"`", "invalid default \"a\": it holds 1 elements, fewer than len=2 asks for"},
+		"default under min":     {"X []int `query:\"x,comma\" validate:\"min=3,max=5\" default:\"1,2\"`", "invalid default \"1,2\": it holds 2 elements, fewer than min=3 asks for"},
+		"default over max, min": {"X []int `query:\"x,comma\" validate:\"min=1,max=2\" default:\"1,2,3\"`", "it holds 3 elements, more than max=2 allows"},
+		// A slice of bytes is one base64 string in the documents: not a list.
+		"header list of bytes":       {"X []byte `header:\"X-Sig\" validate:\"max=64\"`", "header parameter \"X-Sig\" of GetNoteInput.X has unsupported type []byte"},
+		"header list of uint8":       {"X []uint8 `header:\"X-Sig\" validate:\"max=64\"`", "has unsupported type []uint8"},
+		"header list of named bytes": {"X []Octet `header:\"X-Sig\" validate:\"max=64\"`", "has unsupported type []rest.Octet"},
+		"comma list of bytes":        {"X []byte `query:\"raw,comma\" validate:\"max=64\"`", "query parameter \"raw\" of GetNoteInput.X has unsupported type []byte"},
+		"comma list of named bytes":  {"X []Octet `query:\"raw,comma\" validate:\"max=64\"`", "has unsupported type []rest.Octet"},
+		// A type that encodes itself is a string in the documents, and a
+		// parameter reads its number.
+		"header list of slog.Level": {"X []slog.Level `header:\"X-Levels\" validate:\"max=3\"`", "header parameter \"X-Levels\" of GetNoteInput.X has unsupported type []slog.Level"},
+		"comma list of slog.Level":  {"X []slog.Level `query:\"l,comma\" validate:\"max=3\"`", "has unsupported type []slog.Level"},
+		"comma list of json.Number": {"X []json.Number `query:\"n,comma\" validate:\"max=3\"`", "has unsupported type []json.Number"},
+		"header list of a flag":     {"X []Flag `header:\"X-Flags\" validate:\"max=3\"`", "has unsupported type []rest.Flag"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -496,6 +527,32 @@ func TestListParameters(t *testing.T) {
 				t.Errorf("diagnostics %v, want one DOV106 with %q", res.Diagnostics, c.want)
 			}
 		})
+	}
+	// What v1.2.0 took, it takes: these types as a repeated query parameter,
+	// with the schema they have always had, and a default that does not pass
+	// the rules of its list. No diagnostic.
+	old := run(t, withParams(t, "\t// A is documented.\n\tA []byte `query:\"a\"`\n"+
+		"\t// B is documented.\n\tB []slog.Level `query:\"b\"`\n"+
+		"\t// C is documented.\n\tC []Octet `query:\"c\" validate:\"max=3\"`\n"+
+		"\t// D is documented.\n\tD []string `query:\"d\" validate:\"min=2\" default:\"one\"`\n"+
+		"\t// E is documented.\n\tE slog.Level `header:\"X-Level\"`"))
+	for _, d := range old.Diagnostics {
+		t.Errorf("unexpected: %s", d)
+	}
+	for name, want := range map[string]string{
+		"a": `{"type":"string","format":"byte","go_type":"[]byte"}`,
+		"b": `{"type":"array","items":{"type":"string","go_type":"slog.Level"},"go_type":"[]slog.Level"}`,
+		"c": `{"type":"string","format":"byte","max_items":3,"go_type":"[]rest.Octet"}`,
+		"d": `{"type":"array","items":{"type":"string","go_type":"string"},"min_items":2,"default":["one"],"go_type":"[]string"}`,
+	} {
+		if p := param(endpoint(old.Manifest, "notes.get"), "query", name); p == nil || asJSON(p.Schema) != want || p.Separator != "" {
+			t.Errorf("%s: %s, want the schema of v1.2.0 %s", name, asJSON(p), want)
+		}
+	}
+	for _, name := range []string{"A", "B", "C", "D"} {
+		if fld := inputField(old, name); fld == nil || fld.CountFirst() {
+			t.Errorf("%s is read in a new way: %+v", name, fld)
+		}
 	}
 	// A comma in the path is refused twice over: the type and the route.
 	f := withParams(t, "")
@@ -589,7 +646,7 @@ func TestHeaderDateWithATextType(t *testing.T) {
 	if p := param(ep, "header", "X-Since"); p == nil || asJSON(p.Schema) != `{"type":"string","description":"Is a day, written as 2006-01-02.","go_type":"rest.Day"}` || p.Required {
 		t.Errorf("X-Since: %s", asJSON(p))
 	}
-	if p := param(ep, "header", "X-Until"); p == nil || p.Schema.Type != "string" || p.Schema.Format != "" || p.Schema.Nullable || !p.Required {
+	if p := param(ep, "header", "X-Until"); p == nil || p.Schema.Type != "string" || p.Schema.Format != "" || !p.Schema.Nullable || !p.Required {
 		t.Errorf("X-Until: %s", asJSON(p))
 	}
 	if fld := inputField(res, "Since"); fld == nil || !fld.Text || fld.Date {

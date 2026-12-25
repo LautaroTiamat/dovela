@@ -30,6 +30,9 @@ type imports struct {
 	real   map[string]string // the name each package declares
 	taken  map[string]bool
 	std    map[string]bool
+	// avoid are names that no package gets in this file, besides the reserved
+	// ones: predeclared identifiers that the file uses (see generator.settled).
+	avoid map[string]bool
 }
 
 func newImports(self string) *imports {
@@ -50,7 +53,7 @@ func (im *imports) add(path, name string) string {
 		base = "pkg" + base
 	}
 	n := base
-	for i := 2; im.taken[n] || isReserved(n); i++ {
+	for i := 2; im.taken[n] || isReserved(n) || im.avoid[n]; i++ {
 		n = base + strconv.Itoa(i)
 	}
 	im.byPath[path], im.real[path] = n, name

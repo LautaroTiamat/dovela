@@ -158,6 +158,30 @@ func FuzzParseBinding(f *testing.F) {
 	})
 }
 
+// A slice of bytes is a parameter only where v1.2.0 took it, as a repeated
+// query parameter: the documents describe it as one base64 string, which no
+// list is. A header and a form refuse it.
+func TestParamTypeOKBytes(t *testing.T) {
+	octet := types.NewNamed(types.NewTypeName(token.NoPos, types.NewPackage("example.com/x", "x"), "Octet", nil), types.Typ[types.Uint8], nil)
+	for _, elem := range []types.Type{types.Typ[types.Byte], types.Typ[types.Uint8], octet, types.NewAlias(types.NewTypeName(token.NoPos, nil, "B", nil), types.Typ[types.Byte])} {
+		list := types.NewSlice(elem)
+		for src, want := range map[string]bool{InQuery: true, InHeader: false, InForm: false, InCookie: false, InPath: false} {
+			if got := paramTypeOK(src, list); got != want {
+				t.Errorf("paramTypeOK(%s, %s) = %v, want %v", src, list, got, want)
+			}
+		}
+		if !byteList(list) || byteList(elem) || !paramTypeOK(InHeader, elem) {
+			t.Errorf("%s: a slice of bytes %v, the byte itself %v", list, byteList(list), byteList(elem))
+		}
+	}
+	for _, elem := range []types.Type{types.Typ[types.Int8], types.Typ[types.Uint16], types.Typ[types.String], types.Typ[types.Rune]} {
+		list := types.NewSlice(elem)
+		if byteList(list) || !paramTypeOK(InHeader, list) || !paramTypeOK(InForm, list) {
+			t.Errorf("%s is refused", list)
+		}
+	}
+}
+
 func TestCheckBindingOptions(t *testing.T) {
 	named := func(pkg, name string, under types.Type) types.Type {
 		return types.NewNamed(types.NewTypeName(token.NoPos, types.NewPackage(pkg, pkg), name, nil), under, nil)
@@ -169,6 +193,7 @@ func TestCheckBindingOptions(t *testing.T) {
 	const (
 		date  = "the option date applies to time.Time parameters"
 		comma = "the option comma applies to query parameters of a slice type"
+		bytes = "the option comma does not apply to a slice of bytes"
 	)
 	for _, c := range []struct {
 		src  string
@@ -202,6 +227,12 @@ func TestCheckBindingOptions(t *testing.T) {
 		{InCookie, types.NewSlice(integer), binding{Comma: true}, comma},
 		{InHeader, types.NewSlice(integer), binding{Comma: true}, comma},
 		{InCookie, text, binding{Comma: true}, comma},
+		// comma: never a slice of bytes, whatever the name of the byte.
+		{InQuery, types.NewSlice(types.Typ[types.Byte]), binding{Comma: true}, bytes},
+		{InForm, types.NewSlice(types.Typ[types.Uint8]), binding{Comma: true}, bytes},
+		{InQuery, types.NewSlice(named("example.com/x", "Octet", types.Typ[types.Uint8])), binding{Comma: true}, bytes},
+		{InQuery, types.NewSlice(types.Typ[types.Int8]), binding{Comma: true}, ""},
+		{InQuery, types.NewSlice(types.Typ[types.Byte]), binding{}, ""},
 	} {
 		err := checkBindingOptions(c.src, c.t, c.b)
 		if got := map[bool]string{true: "", false: errText(err)}[err == nil]; got != c.want {

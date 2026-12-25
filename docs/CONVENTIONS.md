@@ -389,7 +389,9 @@ type ReportInput struct {
 }
 ```
 
-A `comma` list, a header list and a slice of types with `UnmarshalText` must say how long they may be, with `validate:"max=n"` or `len=n` (DOV106). The client chooses how many elements it sends. The generated code counts them before it converts any of them. A list over its bound is reported with the rule `max` or `len`, and none of its elements is read. The `default` of a `comma` list or of a header list is written as a client sends it (`default:"1, 2"`) and must fit the bound.
+A `comma` list, a header list and a slice of types with `UnmarshalText` must say how long they may be, with `validate:"max=n"` or `len=n` (DOV106). The client chooses how many elements it sends. The generated code counts them before it converts any of them. A list over its bound is reported with the rule `max` or `len`, and none of its elements is read. The `default` of a `comma` list or of a header list is written as a client sends it (`default:"1, 2"`), and its number of elements must pass the `min`, `max` and `len` of the list. A repeated query slice of the basic types needs no rule, as before, so nothing limits its length. It is recommended to declare `max` on every list.
+
+A `comma` list and a header list do not take a slice of bytes, nor a slice of a type based on a number or a boolean that encodes itself (`MarshalText`, `MarshalJSON`), such as `slog.Level` (DOV106). The documents describe these types as strings, not as the list that the endpoint would read. Use a slice of a basic type, or of a type with `UnmarshalText`.
 
 #### Types with `UnmarshalText`
 
@@ -399,7 +401,7 @@ A parameter may have a named type whose pointer has the method `UnmarshalText([]
 - A value that the method refuses is reported with the rule `type`. The error of the method is neither sent to the client nor logged, because it may quote the value. If the method panics, the value is refused in the same way, and the first panic of each type is logged at `ERROR` with the name of the type.
 - `required` is the only rule that applies to the value: it must be present, and it must not be the zero value of the type. A slice of these types takes the rules of a list (`required`, `min`, `max`, `len`).
 - `default` is not available, because the analyzer cannot run the method. Use a pointer and set the value in the handler.
-- In the OpenAPI document, the parameter is a `string`. Its format is `uuid` for the `UUID` of `github.com/google/uuid` and of `github.com/gofrs/uuid`, `date` for the `Date` of `cloud.google.com/go/civil`, `decimal` for the `Decimal` of `github.com/shopspring/decimal`, and `date-time` for a type that embeds `time.Time` and reads text as it does.
+- In the OpenAPI document, the parameter is a `string`, and with a pointer it also allows `null`, as with the other types. Its format is `uuid` for the `UUID` of `github.com/google/uuid` and of `github.com/gofrs/uuid`, `date` for the `Date` of `cloud.google.com/go/civil`, `decimal` for the `Decimal` of `github.com/shopspring/decimal`, and `date-time` for a type that embeds `time.Time` and reads text as it does.
 
 Inside a JSON body, these types are decoded by `encoding/json` and keep the schema they had.
 

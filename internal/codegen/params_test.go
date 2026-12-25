@@ -2,6 +2,7 @@ package codegen_test
 
 import (
 	"encoding/json"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -429,7 +430,9 @@ func TestNewParamsOpenAPI(t *testing.T) {
 	for name, want := range map[string]string{
 		"id":           ~path {"description":"Is four letters.","type":"string"}~,
 		"day":          ~path {"format":"date","type":"string"}~,
-		"addr":         ~query {"type":"string"}~,
+		// A pointer is nullable, as the pointer parameters of v1.2.0 are.
+		"addr":         ~query {"type":["string","null"]}~,
+		"X-Peer":       ~header {"description":"Is four letters.","type":["string","null"]}~,
 		"from":         ~query {"default":"2024-01-31","format":"date","type":"string"}~,
 		"seen":         ~cookie {"format":"date","type":["string","null"]}~,
 		"ids":          ~query style=form no-explode {"default":[7,8],"items":{"format":"int64","type":"integer"},"maxItems":3,"type":"array"}~,
@@ -571,6 +574,30 @@ func TestCountedListNeedsItsBound(t *testing.T) {
 	}
 	if _, err := codegen.Generate(res); err == nil || !strings.Contains(err.Error(), "needs a max or len rule") {
 		t.Errorf("Generate without the bound: %v", err)
+	}
+
+	// Nor does it generate a counted list of bytes, which the documents
+	// describe as one string and the analyzer refuses.
+	res, err = analyzer.Run(analyzer.Options{Dir: dir, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, r := range res.Routes {
+		if r.Input == nil {
+			continue
+		}
+		for _, f := range r.Input.Fields {
+			if f.Param == "X-Tags" {
+				f.Type, f.Default, found = types.NewSlice(types.Typ[types.Byte]), "", true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no field X-Tags")
+	}
+	if _, err := codegen.Generate(res); err == nil || !strings.Contains(err.Error(), "is a slice of bytes") {
+		t.Errorf("Generate with a counted list of bytes: %v", err)
 	}
 }
 

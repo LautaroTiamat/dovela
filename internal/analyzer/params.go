@@ -117,7 +117,7 @@ const bindingOptionsHint = "the options are comma (query lists) and date (time.T
 
 // checkBindingOptions reports an option that does not fit the source or the
 // type of the field: date needs time.Time; comma needs a slice in a query or
-// a form.
+// a form, and not a slice of bytes.
 func checkBindingOptions(src string, t types.Type, b binding) error {
 	if b.Date && !isTime(scalarOf(t)) {
 		return errors.New("the option date applies to time.Time parameters")
@@ -126,9 +126,54 @@ func checkBindingOptions(src string, t types.Type, b binding) error {
 		if _, list := types.Unalias(t).(*types.Slice); !list || (src != InQuery && src != InForm) {
 			return errors.New("the option comma applies to query parameters of a slice type")
 		}
+		if byteList(t) {
+			return errors.New("the option comma does not apply to a slice of bytes")
+		}
 	}
 	return nil
 }
+
+// byteList reports whether t is a slice of bytes. The documents describe one
+// as a single base64 string (see schema), which is not what a list parameter
+// reads. A repeated query parameter of this type has always been accepted,
+// and stays so; the forms of lists that came with v1.3.0 refuse it.
+func byteList(t types.Type) bool {
+	s, ok := types.Unalias(t).(*types.Slice)
+	if !ok {
+		return false
+	}
+	b, ok := s.Elem().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Byte
+}
+
+// listAsDocumented reports whether the documents describe the list type t,
+// whose elements are not text types, as the list that generated code reads:
+// an array whose items have the type that the parser of an element reads.
+// Two kinds of type are not: a slice of bytes (see byteList), and a slice of a
+// type based on a number or a boolean that encodes itself, such as
+// slog.Level, which the documents call a string while a parameter is read as
+// the number. The parameters of v1.2.0 keep what they have always had; the
+// forms of lists that came with v1.3.0 refuse these types, so that no
+// document describes what the endpoint does not read.
+func (b *schemaBuilder) listAsDocumented(t types.Type) bool {
+	list, ok := types.Unalias(t).(*types.Slice)
+	if !ok {
+		return true
+	}
+	s := b.schema(t, nil, "", "")
+	if s.Type != "array" || s.Items == nil || s.Items.Ref != "" {
+		return false
+	}
+	want := "string" // time.Time
+	if basic, ok := list.Elem().Underlying().(*types.Basic); ok && !isTime(list.Elem()) {
+		want = basicSchema(basic).Type
+	}
+	return s.Items.Type == want
+}
+
+// undocumentedListHint is the hint of a list of a form that came with v1.3.0
+// whose type the documents would not describe as it is read.
+const undocumentedListHint = "the documents would not describe this list as it is read: a slice of bytes is one base64 string there, and a type that encodes itself (MarshalText, MarshalJSON) is a string. Use a slice of a basic type, or of a type with UnmarshalText"
 
 // unmarshalText returns the method UnmarshalText([]byte) error of *n,
 // promoted ones included, or nil.
@@ -267,8 +312,21 @@ func (f *InputField) checkTagValue(s string) error {
 	if len(elems) == 0 {
 		return errors.New("it holds no element")
 	}
-	if n, rule, ok := f.ListBound(); ok && f.CountFirst() && len(elems) > n {
-		return fmt.Errorf("it holds %d elements, more than %s=%d allows", len(elems), rule, n)
+	if f.CountFirst() {
+		// What a request without the parameter gets must pass the rules of
+		// the list: otherwise every such request is refused.
+		for _, r := range f.Rules {
+			n, err := strconv.Atoi(r.Arg)
+			if err != nil {
+				continue
+			}
+			switch {
+			case (r.Name == "max" || r.Name == "len") && len(elems) > n:
+				return fmt.Errorf("it holds %d elements, more than %s=%d allows", len(elems), r.Name, n)
+			case (r.Name == "min" || r.Name == "len") && len(elems) < n:
+				return fmt.Errorf("it holds %d elements, fewer than %s=%d asks for", len(elems), r.Name, n)
+			}
+		}
 	}
 	for _, e := range elems {
 		if f.Date {
@@ -332,6 +390,9 @@ func (b *schemaBuilder) paramSchemaOf(f *InputField) model.Schema {
 	default:
 		s = b.textParam(namedOf(scalarOf(f.Type)), f.Example)
 		s.GoType = typeName(f.Type)
+		// A pointer parameter is nullable in the documents, as the pointer
+		// parameters of the basic types have always been.
+		_, s.Nullable = types.Unalias(f.Type).(*types.Pointer)
 	}
 	if f.Date {
 		if s.Items != nil {

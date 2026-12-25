@@ -100,7 +100,7 @@ An unknown name on a statement, a field or a type produces a warning. A `//dovel
 
 **DOV104 — Duplicate endpoint ID.** Two endpoints have the same ID. This usually happens because of `//dovela:id`.
 
-**DOV105 — Path parameter mismatch.** A `{param}` in the route has no input field tagged `path:"param"`, or such a field names a parameter that is not in the route. The rule also reports a handler that has no input when its route has parameters. If that route ends in `{$}`, the report is a warning. A `path` field that names a parameter of the route and that DOV106 rejects is reported by DOV106 only: its parameter does not also count as missing.
+**DOV105 — Path parameter mismatch.** A `{param}` in the route has no input field tagged `path:"param"`, or such a field names a parameter that is not in the route. The rule also reports a handler that has no input when its route has parameters. If that route ends in `{$}`, the report is a warning. A `path` field that names a parameter of the route and that DOV106 or DOV107 rejects is reported by that rule only: its parameter does not also count as missing.
 
 **DOV106 — Invalid input field.** An input field has one of these problems:
 
@@ -110,8 +110,9 @@ An unknown name on a statement, a field or a type produces a warning. A `//dovel
 - Its tag has an option that is unknown or repeated, or that does not fit the field. `comma` applies to query slices, and `date` applies to `time.Time` in `path`, `query` and `cookie` tags.
 - Its source does not support its type (see [Input](CONVENTIONS.md#input)), or its element type is unexported. For a type with `UnmarshalText`, this includes its type arguments.
 - It is a `comma` list, a header list or a slice of types with `UnmarshalText`, and it has neither `max` nor `len`.
+- It is a `comma` list or a header list of bytes, or of a type based on a number or a boolean that encodes itself (`MarshalText`, `MarshalJSON`), such as `slog.Level`. The documents describe these types as strings, not as the list that the endpoint would read.
 - It binds a parameter that another field already binds.
-- It sets a default value on a pointer, on a path field or on a type with `UnmarshalText`. Or it sets a default value that cannot be parsed as the field type, or that holds more elements than the list allows. The example of a `date` field must be a date too.
+- It sets a default value on a pointer, on a path field or on a type with `UnmarshalText`. Or it sets a default value that cannot be parsed as the field type. On a `comma` list and on a header list, the default must also hold a number of elements that the `min`, `max` and `len` of the list accept. The example of a `date` field must be a date too.
 - It is a body that cannot be decoded from JSON, or it is a second body field.
 
 This rule also reports the message type of a WebSocket when that type cannot be decoded from JSON.

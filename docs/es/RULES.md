@@ -100,7 +100,7 @@ Un nombre desconocido en una sentencia, un campo o un tipo produce una advertenc
 
 **DOV104 — ID de endpoint duplicado.** Dos endpoints tienen el mismo ID. Esto suele ocurrir a causa de `//dovela:id`.
 
-**DOV105 — Parámetros de path que no coinciden.** Un `{param}` de la ruta no tiene un campo de entrada con la etiqueta `path:"param"`, o un campo así nombra un parámetro que no está en la ruta. La regla también informa un handler sin entrada cuando su ruta tiene parámetros. Si esa ruta termina en `{$}`, el informe es una advertencia. Un campo `path` que nombra un parámetro de la ruta y que DOV106 rechaza se informa solo con DOV106: su parámetro no cuenta además como faltante.
+**DOV105 — Parámetros de path que no coinciden.** Un `{param}` de la ruta no tiene un campo de entrada con la etiqueta `path:"param"`, o un campo así nombra un parámetro que no está en la ruta. La regla también informa un handler sin entrada cuando su ruta tiene parámetros. Si esa ruta termina en `{$}`, el informe es una advertencia. Un campo `path` que nombra un parámetro de la ruta y que DOV106 o DOV107 rechaza se informa solo con esa regla: su parámetro no cuenta además como faltante.
 
 **DOV106 — Campo de entrada inválido.** Un campo de entrada tiene uno de estos problemas:
 
@@ -110,8 +110,9 @@ Un nombre desconocido en una sentencia, un campo o un tipo produce una advertenc
 - Su etiqueta tiene una opción desconocida o repetida, o que no corresponde al campo. `comma` se aplica a los slices de query, y `date` se aplica a `time.Time` en las etiquetas `path`, `query` y `cookie`.
 - Su origen no admite su tipo (consulta [Entrada](CONVENTIONS.md#entrada)), o su tipo de elemento no es exportado. En un tipo con `UnmarshalText`, esto incluye sus argumentos de tipo.
 - Es una lista con `comma`, una lista de cabecera o un slice de tipos con `UnmarshalText`, y no tiene `max` ni `len`.
+- Es una lista con `comma` o una lista de cabecera de bytes, o de un tipo basado en un número o en un booleano que se codifica a sí mismo (`MarshalText`, `MarshalJSON`), como `slog.Level`. Los documentos describen estos tipos como cadenas, no como la lista que leería el endpoint.
 - Enlaza un parámetro que otro campo ya enlaza.
-- Fija un valor por defecto en un puntero, en un campo de path o en un tipo con `UnmarshalText`. O fija un valor por defecto que no se puede interpretar como el tipo del campo, o que tiene más elementos de los que admite la lista. El ejemplo de un campo con `date` también debe ser una fecha.
+- Fija un valor por defecto en un puntero, en un campo de path o en un tipo con `UnmarshalText`. O fija un valor por defecto que no se puede interpretar como el tipo del campo. En una lista con `comma` y en una lista de cabecera, el valor por defecto también debe tener una cantidad de elementos que el `min`, el `max` y el `len` de la lista acepten. El ejemplo de un campo con `date` también debe ser una fecha.
 - Es un cuerpo que no se puede decodificar desde JSON, o es un segundo campo de cuerpo.
 
 Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese tipo no se puede decodificar desde JSON.

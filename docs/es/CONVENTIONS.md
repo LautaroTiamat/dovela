@@ -389,7 +389,9 @@ type ReportInput struct {
 }
 ```
 
-Una lista con `comma`, una lista de cabecera y un slice de tipos con `UnmarshalText` deben indicar cuántos elementos admiten, con `validate:"max=n"` o `len=n` (DOV106). El cliente elige cuántos elementos envía. El código generado los cuenta antes de convertir alguno. Una lista que supera su límite se informa con la regla `max` o `len`, y no se lee ninguno de sus elementos. El `default` de una lista con `comma` o de una lista de cabecera se escribe como lo envía un cliente (`default:"1, 2"`) y debe respetar el límite.
+Una lista con `comma`, una lista de cabecera y un slice de tipos con `UnmarshalText` deben indicar cuántos elementos admiten, con `validate:"max=n"` o `len=n` (DOV106). El cliente elige cuántos elementos envía. El código generado los cuenta antes de convertir alguno. Una lista que supera su límite se informa con la regla `max` o `len`, y no se lee ninguno de sus elementos. El `default` de una lista con `comma` o de una lista de cabecera se escribe como lo envía un cliente (`default:"1, 2"`), y su cantidad de elementos debe cumplir el `min`, el `max` y el `len` de la lista. Un slice de query repetido de los tipos básicos no necesita ninguna regla, como antes, así que nada limita su longitud. Se recomienda declarar `max` en todas las listas.
+
+Una lista con `comma` y una lista de cabecera no admiten un slice de bytes, ni un slice de un tipo basado en un número o en un booleano que se codifica a sí mismo (`MarshalText`, `MarshalJSON`), como `slog.Level` (DOV106). Los documentos describen estos tipos como cadenas, no como la lista que leería el endpoint. Usa un slice de un tipo básico, o de un tipo con `UnmarshalText`.
 
 #### Tipos con `UnmarshalText`
 
@@ -399,7 +401,7 @@ Un parámetro puede tener un tipo con nombre cuyo puntero tiene el método `Unma
 - Un valor que el método rechaza se informa con la regla `type`. El error del método no se envía al cliente ni se registra, porque puede citar el valor. Si el método entra en pánico, el valor se rechaza de la misma manera, y el primer pánico de cada tipo se registra con nivel `ERROR` y el nombre del tipo.
 - `required` es la única regla que se aplica al valor: debe estar presente y no debe ser el valor cero del tipo. Un slice de estos tipos admite las reglas de una lista (`required`, `min`, `max`, `len`).
 - `default` no está disponible, porque el analizador no puede ejecutar el método. Usa un puntero y fija el valor en el handler.
-- En el documento OpenAPI, el parámetro es un `string`. Su formato es `uuid` para el `UUID` de `github.com/google/uuid` y de `github.com/gofrs/uuid`, `date` para el `Date` de `cloud.google.com/go/civil`, `decimal` para el `Decimal` de `github.com/shopspring/decimal`, y `date-time` para un tipo que incrusta `time.Time` y lee el texto como él.
+- En el documento OpenAPI, el parámetro es un `string`, y con un puntero también admite `null`, como con los demás tipos. Su formato es `uuid` para el `UUID` de `github.com/google/uuid` y de `github.com/gofrs/uuid`, `date` para el `Date` de `cloud.google.com/go/civil`, `decimal` para el `Decimal` de `github.com/shopspring/decimal`, y `date-time` para un tipo que incrusta `time.Time` y lee el texto como él.
 
 Dentro de un cuerpo JSON, estos tipos se decodifican con `encoding/json` y conservan el esquema que tenían.
 

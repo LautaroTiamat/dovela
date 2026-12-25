@@ -18,7 +18,7 @@ func (g *generator) routesFile() ([]byte, error) {
 	if len(g.res.Routes) == 0 {
 		return nil, nil
 	}
-	im := newImports(g.res.OutPkg)
+	im := g.imports()
 	vg := &validation{g: g, im: im, rt: im.add(dovelaModule+"/rt", "rt"), funcs: map[string]string{}, patterns: map[string]string{}, memo: map[string]bool{}}
 	httpN := im.add("net/http", "http")
 	dovelaN := im.add(dovelaModule, "dovela")
@@ -241,6 +241,14 @@ func (vg *validation) bindCounted(b *strings.Builder, f *analyzer.InputField, el
 		// The analyzer requires the bound: never generate a list without it.
 		if vg.err == nil {
 			vg.err = fmt.Errorf("the list parameter %s of %s needs a max or len rule", f.Param, f.GoPath)
+		}
+		return
+	}
+	if eb, ok := elem.Underlying().(*types.Basic); ok && eb.Kind() == types.Byte {
+		// The documents describe a slice of bytes as one string, so the
+		// analyzer refuses it in these forms: never generate one.
+		if vg.err == nil {
+			vg.err = fmt.Errorf("the list parameter %s of %s is a slice of bytes", f.Param, f.GoPath)
 		}
 		return
 	}

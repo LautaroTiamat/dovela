@@ -873,6 +873,10 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				if src == InHeader && strings.EqualFold(strings.TrimSpace(param), "Cookie") {
 					a.d.warnf(f.Pos(), "DOV116", "bind each cookie with cookie:\"name\": it reads one cookie, refuses one sent twice with different values, and documents it as a cookie parameter", "input field %s.%s reads the whole Cookie header", n.Obj().Name(), f.Name())
 				}
+				if byteList(f.Type()) && (src == InHeader || bound.Comma) {
+					a.d.errorf(f.Pos(), "DOV106", undocumentedListHint, "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
+					continue
+				}
 				if !paramTypeOK(src, f.Type()) {
 					a.d.errorf(f.Pos(), "DOV106", "parameters support strings, booleans, numbers, time.Time and types with UnmarshalText (query and header also slices of them; path no pointers)", "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
 					continue
@@ -884,6 +888,10 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				field.Text, field.Date = isTextParam(scalarOf(f.Type())), bound.Date
 				if bound.Comma {
 					field.Split = ","
+				}
+				if !field.Text && field.CountFirst() && !a.schemas.listAsDocumented(f.Type()) {
+					a.d.errorf(f.Pos(), "DOV106", undocumentedListHint, "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
+					continue
 				}
 				if elem := scalarOf(f.Type()); elem != f.Type() {
 					// Generated code declares a variable of the element type.
@@ -996,7 +1004,12 @@ func paramTypeOK(src string, t types.Type) bool {
 	case *types.Pointer:
 		return src != InPath && one(x.Elem())
 	case *types.Slice:
-		return (src == InQuery || src == InHeader || src == InForm) && one(x.Elem())
+		if !one(x.Elem()) {
+			return false
+		}
+		// A repeated query parameter takes any slice, as it always has. The
+		// forms that came later refuse a slice of bytes (see byteList).
+		return src == InQuery || (src == InHeader || src == InForm) && !byteList(t)
 	}
 	return one(t)
 }
