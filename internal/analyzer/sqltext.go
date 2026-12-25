@@ -6,6 +6,8 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // SQL built from text (rule DOV701). A statement whose SQL text is
@@ -64,7 +66,7 @@ var gormTextMethods = map[string]bool{
 // type string in the first of them as SQL, unless its text is a number.
 var gormCondMethods = map[string]bool{
 	"First": true, "Take": true, "Last": true, "Find": true, "Delete": true,
-	"FirstOrInit": true, "FirstOrCreate": true,
+	"FirstOrInit": true, "FirstOrCreate": true, "Preload": true,
 }
 
 // sqlxTextFuncs are the package functions of sqlx whose first string
@@ -73,17 +75,25 @@ var sqlxTextFuncs = map[string]bool{
 	"Get": true, "GetContext": true, "Select": true, "SelectContext": true,
 	"NamedExec": true, "NamedExecContext": true, "NamedQuery": true, "NamedQueryContext": true,
 	"MustExec": true, "MustExecContext": true, "In": true, "Named": true, "Rebind": true,
+	"Preparex": true, "PreparexContext": true, "BindNamed": true,
 }
 
+// Which arguments a function of squirrel copies into the SQL.
+const (
+	sqFirst  = iota // the first one
+	sqSecond        // the second one
+	sqAll           // every one
+)
+
 // squirrelTextFuncs are the functions and methods of squirrel that copy
-// their arguments into the SQL: every argument when the value is true, the
-// first one otherwise.
-var squirrelTextFuncs = map[string]bool{
-	"Select": true, "Columns": true, "OrderBy": true, "GroupBy": true, "Options": true, "ConcatExpr": true,
-	"Expr": false, "Insert": false, "Replace": false, "Update": false, "Delete": false, "From": false,
-	"Into": false, "Table": false, "Join": false, "LeftJoin": false, "RightJoin": false, "InnerJoin": false,
-	"CrossJoin": false, "JoinClause": false, "Where": false, "Having": false, "Column": false,
-	"OrderByClause": false, "Prefix": false, "Suffix": false, "Set": false,
+// arguments into the SQL.
+var squirrelTextFuncs = map[string]int{
+	"Select": sqAll, "Columns": sqAll, "OrderBy": sqAll, "GroupBy": sqAll, "Options": sqAll, "ConcatExpr": sqAll,
+	"Case": sqAll, "When": sqAll, "Else": sqFirst, "Alias": sqSecond, "FromSelect": sqSecond,
+	"Expr": sqFirst, "Insert": sqFirst, "Replace": sqFirst, "Update": sqFirst, "Delete": sqFirst, "From": sqFirst,
+	"Into": sqFirst, "Table": sqFirst, "Join": sqFirst, "LeftJoin": sqFirst, "RightJoin": sqFirst, "InnerJoin": sqFirst,
+	"CrossJoin": sqFirst, "JoinClause": sqFirst, "Where": sqFirst, "Having": sqFirst, "Column": sqFirst,
+	"OrderByClause": sqFirst, "Prefix": sqFirst, "Suffix": sqFirst, "Set": sqFirst,
 }
 
 // The messages and the hint of DOV701.
@@ -93,6 +103,8 @@ const (
 	sqlTextRunner  = "the SQL text passed to %s, which runs it as SQL, is built from values that are not constants, which risks SQL injection"
 	sqlCondMessage = "the string passed to %s as a condition runs as SQL"
 	sqlCondHint    = "pass the value as an argument, as in First(&u, \"id = ?\", id): a string in this place is SQL text, not a key; if the text is trusted, mark the statement //dovela:trustedsql"
+	sqlCondRunner  = "the string passed to %s, which uses it as a condition, runs as SQL"
+	sqlRunnerHint  = "pass a key that is not of the type string, or make the function pass the value as an argument, as in First(&u, \"id = ?\", id): GORM runs a string in that place as SQL text, not as a key; if the text is trusted, mark the statement //dovela:trustedsql"
 )
 
 // checkSQLText reports SQL text built from non-constant values: at the call
@@ -106,10 +118,14 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 		text := func() *textFlow {
 			if flow == nil {
 				flow = newTextFlow(info, fd.decl.Body)
-				flow.helper = a.sqlHelper
+				flow.helper, flow.global = a.sqlHelper, a.constGlobal
 				flow.receive(fn.Type().(*types.Signature), func(int) bool { return false })
 			}
 			return flow
+		}
+		constant := func(e ast.Expr) bool {
+			tv, ok := info.Types[e]
+			return ok && tv.Value != nil
 		}
 		inspectStmts(fd.decl.Body, func(n ast.Node, stmt ast.Stmt) {
 			call, ok := n.(*ast.CallExpr)
@@ -118,35 +134,42 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 			}
 			sinks, method := sqlTextArgs(info, call)
 			for _, s := range sinks {
-				if !s.holdsText(info) {
-					continue
-				}
-				if tv, ok := info.Types[s.arg]; ok && tv.Value != nil {
-					continue // a constant
-				}
-				switch {
-				case text().built(s.arg):
-					if !a.silenced(fd, stmt, call, "trustedsql") {
-						a.d.warnf(s.arg.Pos(), "DOV701", sqlTextHint, sqlTextBuilt, method)
+				for _, e := range s.strings(info, text) {
+					if constant(e) {
+						continue
 					}
-				case s.cond && !text().safe(s.arg):
-					if !a.silenced(fd, stmt, call, "trustedsql") {
-						a.d.warnf(s.arg.Pos(), "DOV701", sqlCondHint, sqlCondMessage, method)
+					message, hint := sqlTextBuilt, sqlTextHint
+					switch {
+					case text().built(e):
+					case s.bare && !text().safe(e):
+						message, hint = sqlCondMessage, sqlCondHint
+					default:
+						continue
 					}
+					if !a.silenced(fd, stmt, call, "trustedsql") {
+						a.d.warnf(s.arg.Pos(), "DOV701", hint, message, method)
+					}
+					break
 				}
 			}
 			if len(sinks) > 0 {
 				return // a call that runs the text itself has its own check, above
 			}
-			args, callee := a.sqlRunnerArgs(info, call)
-			for _, arg := range args {
-				if tv, ok := info.Types[arg]; ok && tv.Value != nil {
-					continue // a constant
-				}
-				if !text().built(arg) || a.silenced(fd, stmt, call, "trustedsql") {
+			texts, conds, callee := a.sqlRunnerArgs(info, call)
+			for _, arg := range texts {
+				if constant(arg) || !text().built(arg) || a.silenced(fd, stmt, call, "trustedsql") {
 					continue
 				}
 				a.d.warnf(arg.Pos(), "DOV701", sqlTextHint, sqlTextRunner, a.funcName(callee))
+			}
+			for _, arg := range conds {
+				for _, e := range text().stringsOf(arg, map[*types.Var]bool{}) {
+					if constant(e) || text().safe(e) || a.silenced(fd, stmt, call, "trustedsql") {
+						continue
+					}
+					a.d.warnf(arg.Pos(), "DOV701", sqlRunnerHint, sqlCondRunner, a.funcName(callee))
+					break
+				}
 			}
 		})
 	}
@@ -157,7 +180,11 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 // that takes SQL text. The text is then checked where the function is
 // called.
 type sqlRunnerInfo struct {
-	text     []bool // per parameter: its text reaches a statement
+	text []bool // per parameter: its text reaches a statement
+	// cond, per parameter of an empty interface type: its value reaches a
+	// GORM inline condition that nothing follows, where a string runs as
+	// SQL.
+	cond     []bool
 	variadic bool
 }
 
@@ -169,18 +196,43 @@ func (r *sqlRunnerInfo) param(i int) int {
 	return i
 }
 
+// sameRunner reports whether x and y say the same.
+func sameRunner(x, y *sqlRunnerInfo) bool {
+	if x == nil || y == nil {
+		return x == y
+	}
+	return slices.Equal(x.text, y.text) && slices.Equal(x.cond, y.cond)
+}
+
+// sqlRunWalk holds the answers of sqlRunner while they are computed.
+// Functions that call each other get their answers together: a pass computes
+// each function once, with the answers of the pass before for the functions
+// that are in progress, and the passes go on until no answer changes. An
+// answer only grows from one pass to the next, so the passes end, and the
+// result does not depend on the function that was asked about first.
+type sqlRunWalk struct {
+	answers map[*types.Func]*sqlRunnerInfo
+	state   map[*types.Func]int8 // in this pass: sqlRunBusy or sqlRunDone
+	cycle   bool                 // the pass read the answer of a function in progress
+	changed bool                 // the pass changed an answer
+}
+
+const (
+	sqlRunBusy = iota + 1
+	sqlRunDone
+)
+
 // sqlRunner returns the parameters of the function fn of the layers whose
 // text reaches a statement, or nil when it has none: no body in the layers,
-// no parameter of a string type, or a function marked //dovela:trustedsql,
-// which answers for the text it runs. A parameter counts when a call in the
-// body, one in a function literal included, passes text that holds its value
-// to a call that takes SQL text (sqlTextArgs) or to another such function,
-// and the statement of that call is not marked //dovela:trustedsql. Slices
-// and variadic parameters of strings are not followed, and neither are calls
-// of function values.
-//
-// While the answer for fn is computed, fn counts as having no such
-// parameter, so recursive functions end; they can only be reported less.
+// no parameter of a string type or of an empty interface type, or a function
+// marked //dovela:trustedsql, which answers for the text it runs. A
+// parameter counts when a call in the body, one in a function literal
+// included, passes text that holds its value to a call that takes SQL text
+// (sqlTextArgs) or to another such function, and the statement of that call
+// is not marked //dovela:trustedsql. A parameter of an empty interface type
+// counts only when its value reaches a GORM inline condition that nothing
+// follows. Slices and variadic parameters of strings are not followed, and
+// neither are calls of function values.
 func (a *analysis) sqlRunner(fn *types.Func) *sqlRunnerInfo {
 	fn = fn.Origin()
 	if r, ok := a.sqlRunners[fn]; ok {
@@ -189,24 +241,67 @@ func (a *analysis) sqlRunner(fn *types.Func) *sqlRunnerInfo {
 	if a.sqlRunners == nil {
 		a.sqlRunners = map[*types.Func]*sqlRunnerInfo{}
 	}
-	a.sqlRunners[fn] = nil // while in progress: no SQL text parameter
+	if a.sqlRunWalk != nil {
+		return a.sqlRunnerPass(a.sqlRunWalk, fn)
+	}
+	w := &sqlRunWalk{answers: map[*types.Func]*sqlRunnerInfo{}}
+	a.sqlRunWalk = w
+	for {
+		w.state, w.cycle, w.changed = map[*types.Func]int8{}, false, false
+		a.sqlRunnerPass(w, fn)
+		if !w.cycle || !w.changed {
+			break
+		}
+	}
+	a.sqlRunWalk = nil
+	for f, r := range w.answers {
+		a.sqlRunners[f] = r
+	}
+	return w.answers[fn]
+}
+
+// sqlRunnerPass returns the answer of the pass of w for fn, computing it
+// when the pass has not met fn yet. A function in progress, which fn reaches
+// through a cycle of calls, gives the answer of the pass before.
+func (a *analysis) sqlRunnerPass(w *sqlRunWalk, fn *types.Func) *sqlRunnerInfo {
+	switch w.state[fn] {
+	case sqlRunBusy:
+		w.cycle = true
+		return w.answers[fn]
+	case sqlRunDone:
+		return w.answers[fn]
+	}
+	w.state[fn] = sqlRunBusy
+	r := a.sqlRunnerOf(fn)
+	if !sameRunner(r, w.answers[fn]) {
+		w.changed = true
+	}
+	w.answers[fn], w.state[fn] = r, sqlRunDone
+	return r
+}
+
+// sqlRunnerOf computes the answer of sqlRunner for fn from its body.
+func (a *analysis) sqlRunnerOf(fn *types.Func) *sqlRunnerInfo {
 	fd := a.funcs[fn]
 	if fd == nil || fd.decl.Body == nil || hasDirective(fd.decl.Doc, "trustedsql") {
 		return nil
 	}
 	sig := fn.Type().(*types.Signature)
 	params := sig.Params()
-	var strs []int
+	var strs, anys []int
 	for i := 0; i < params.Len(); i++ {
-		if isString(params.At(i).Type()) {
+		switch t := params.At(i).Type(); {
+		case isString(t):
 			strs = append(strs, i)
+		case isEmptyInterface(t):
+			anys = append(anys, i)
 		}
 	}
-	if len(strs) == 0 {
+	if len(strs)+len(anys) == 0 {
 		return nil
 	}
 	info := fd.pkg.TypesInfo
-	r := &sqlRunnerInfo{text: make([]bool, params.Len()), variadic: sig.Variadic()}
+	r := &sqlRunnerInfo{text: make([]bool, params.Len()), cond: make([]bool, params.Len()), variadic: sig.Variadic()}
 	var flow *textFlow
 	found := false
 	inspectStmts(fd.decl.Body, func(n ast.Node, stmt ast.Stmt) {
@@ -214,79 +309,88 @@ func (a *analysis) sqlRunner(fn *types.Func) *sqlRunnerInfo {
 		if !ok {
 			return
 		}
-		var texts []ast.Expr
+		// texts are the arguments whose text runs as SQL; conds, the values
+		// of an empty interface type in a place where a string does.
+		var texts, conds []ast.Expr
 		sinks, _ := sqlTextArgs(info, call)
 		for _, s := range sinks {
-			if s.holdsText(info) {
+			switch t := info.TypeOf(s.arg); {
+			case !s.exact && isString(t), s.exact && isPlainString(t):
 				texts = append(texts, s.arg)
+			case s.bare && isEmptyInterface(t):
+				conds = append(conds, s.arg)
 			}
 		}
 		if len(sinks) == 0 {
-			texts, _ = a.sqlRunnerArgs(info, call)
+			texts, conds, _ = a.sqlRunnerArgs(info, call)
 		}
-		if len(texts) == 0 || a.silenced(fd, stmt, call, "trustedsql") {
+		if len(texts)+len(conds) == 0 || a.silenced(fd, stmt, call, "trustedsql") {
 			return
 		}
 		if flow == nil {
 			flow = newTextFlow(info, fd.decl.Body)
-			flow.helper = a.sqlHelper
+			flow.helper, flow.global = a.sqlHelper, a.constGlobal
 			flow.receive(sig, func(int) bool { return false })
 		}
+		reads := func(es []ast.Expr, i int) bool {
+			return flow.anyReads(es, params.At(i), map[*types.Var]bool{})
+		}
 		for _, i := range strs {
-			if r.text[i] {
-				continue
+			if !r.text[i] && (reads(texts, i) || reads(conds, i)) {
+				r.text[i], found = true, true
 			}
-			for _, e := range texts {
-				if flow.reads(e, params.At(i), map[*types.Var]bool{}) {
-					r.text[i], found = true, true
-					break
-				}
+		}
+		for _, i := range anys {
+			if !r.cond[i] && reads(conds, i) {
+				r.cond[i], found = true, true
 			}
 		}
 	})
 	if !found {
 		return nil
 	}
-	a.sqlRunners[fn] = r
 	return r
 }
 
 // sqlRunnerArgs returns the arguments of call that fill a parameter whose
 // text the called function runs as SQL (see sqlRunner), in the order of the
-// call, and the function that the call names. A call of an interface method
-// counts for every implementation of the layers. Calls of function values
-// are not followed.
-func (a *analysis) sqlRunnerArgs(info *types.Info, call *ast.CallExpr) ([]ast.Expr, *types.Func) {
+// call: texts, of a string type, for the parameters whose text reaches a
+// statement, and conds for the parameters whose value reaches an inline
+// condition. It also returns the function that the call names. A call of an
+// interface method counts for every implementation of the layers. Calls of
+// function values are not followed.
+func (a *analysis) sqlRunnerArgs(info *types.Info, call *ast.CallExpr) (texts, conds []ast.Expr, fn *types.Func) {
 	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
-		return nil, nil
+		return nil, nil, nil
 	}
-	fn := namedFunc(info, call.Fun)
-	if fn == nil {
-		return nil, nil
+	if fn = namedFunc(info, call.Fun); fn == nil {
+		return nil, nil, nil
 	}
 	args := paramArgs(info, call)
-	if !slices.ContainsFunc(args, func(e ast.Expr) bool { return isString(info.TypeOf(e)) }) {
-		return nil, nil
+	if !slices.ContainsFunc(args, func(e ast.Expr) bool { t := info.TypeOf(e); return isString(t) || isEmptyInterface(t) }) {
+		return nil, nil, nil
 	}
-	hit := make([]bool, len(args))
+	text, cond := make([]bool, len(args)), make([]bool, len(args))
 	for _, t := range a.callTargets(fn) {
 		r := a.sqlRunner(t)
 		if r == nil {
 			continue
 		}
 		for i := range args {
-			if p := r.param(i); p < len(r.text) && r.text[p] {
-				hit[i] = true
+			if p := r.param(i); p < len(r.text) {
+				text[i], cond[i] = text[i] || r.text[p], cond[i] || r.cond[p]
 			}
 		}
 	}
-	var out []ast.Expr
 	for i, arg := range args {
-		if hit[i] && isString(info.TypeOf(arg)) {
-			out = append(out, arg)
+		if text[i] && isString(info.TypeOf(arg)) {
+			texts = append(texts, arg)
+		}
+		if cond[i] {
+			conds = append(conds, arg)
 		}
 	}
-	return out, fn
+	return texts, conds, fn
 }
 
 // sqlHelperInfo describes a helper of the layers that returns text, as the
@@ -364,7 +468,7 @@ func (a *analysis) sqlHelper(fn *types.Func) *sqlHelperInfo {
 	n := sig.Params().Len()
 	eval := func(unsafeParam int) (built, safe bool) {
 		t := newTextFlow(fd.pkg.TypesInfo, fd.decl.Body)
-		t.helper = a.sqlHelper
+		t.helper, t.global = a.sqlHelper, a.constGlobal
 		t.receive(sig, func(i int) bool { return i != unsafeParam })
 		// A named result is a local variable of the body: a bare return
 		// gives its value.
@@ -474,31 +578,67 @@ func sqlTextArg(info *types.Info, call *ast.CallExpr) (ast.Expr, string) {
 
 // sqlSink is one argument of a call that is copied into SQL text.
 type sqlSink struct {
-	arg  ast.Expr
-	cond bool // a GORM inline condition: a bare string in this place runs as SQL
+	arg ast.Expr
+	// exact is set for a GORM inline condition: GORM runs a value in that
+	// place as SQL only when its type is string itself, and binds a value
+	// of a named string type as a key.
+	exact bool
+	// bare is set for an inline condition that nothing follows, as in
+	// db.First(&u, id): a string that is not made of constants and numbers
+	// is reported there, built or not.
+	bare bool
 }
 
-// holdsText reports whether the argument can hold SQL text: a value of a
-// string type or, for an inline condition, of the type string itself, because
-// GORM binds a value of a named string type as a key.
-func (s sqlSink) holdsText(info *types.Info) bool {
-	t := info.TypeOf(s.arg)
-	if !s.cond {
-		return isString(t)
+// strings returns the expressions whose text the sink copies into the SQL:
+// the argument, when it is of a string type; for an inline condition, the
+// argument when it is of the type string or, when it is of an empty
+// interface type, the strings that the function puts into it (see
+// stringsOf).
+func (s sqlSink) strings(info *types.Info, flow func() *textFlow) []ast.Expr {
+	switch t := info.TypeOf(s.arg); {
+	case !s.exact && isString(t), s.exact && isPlainString(t):
+		return []ast.Expr{s.arg}
+	case s.exact && isEmptyInterface(t):
+		return flow().stringsOf(s.arg, map[*types.Var]bool{})
+	}
+	return nil
+}
+
+// isPlainString reports whether t is the type string itself.
+func isPlainString(t types.Type) bool {
+	if t == nil {
+		return false
 	}
 	b, ok := types.Unalias(t).(*types.Basic)
 	return ok && b.Kind() == types.String
 }
 
+// isEmptyInterface reports whether t is an interface type without methods,
+// which can hold a string.
+func isEmptyInterface(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if _, param := types.Unalias(t).(*types.TypeParam); param {
+		return false
+	}
+	it, ok := t.Underlying().(*types.Interface)
+	return ok && it.NumMethods() == 0
+}
+
 // sqlTextArgs returns the arguments of call that are copied into SQL text,
 // and the name of the function or method, for DOV701. Besides the methods
 // that sqlTextArg knows, which run or prepare a statement, it knows the calls
-// that only build one: query builders, GORM inline conditions and gorm.Expr.
-// sqlTextArg stays as it is because it also decides which endpoints reach a
-// database (runsStatements).
+// that only build one (query builders, GORM inline conditions and gorm.Expr)
+// and the methods of sqlTextArg called as method expressions. sqlTextArg
+// stays as it is because it also decides which endpoints reach a database
+// (runsStatements).
 func sqlTextArgs(info *types.Info, call *ast.CallExpr) ([]sqlSink, string) {
 	if fn := calleeOf(info, call); fn != nil && fn.Pkg() != nil {
 		if sinks := builderSinks(info, fn, call); len(sinks) > 0 {
+			return sinks, sinkName(fn)
+		}
+		if sinks := methodExprSinks(info, fn, call); len(sinks) > 0 {
 			return sinks, sinkName(fn)
 		}
 	}
@@ -506,6 +646,49 @@ func sqlTextArgs(info *types.Info, call *ast.CallExpr) ([]sqlSink, string) {
 		return []sqlSink{{arg: arg}}, method
 	}
 	return nil, ""
+}
+
+// methodExprSinks returns what sqlTextArg returns for a method, when the
+// method fn is called as a method expression, as in
+// (*sql.DB).ExecContext(db, ctx, text), which sqlTextArg does not read.
+func methodExprSinks(info *types.Info, fn *types.Func, call *ast.CallExpr) []sqlSink {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if s, ok := info.Selections[sel]; !ok || s.Kind() != types.MethodExpr {
+		return nil
+	}
+	sig := fn.Type().(*types.Signature)
+	args := paramArgs(info, call)
+	name, pkg := fn.Name(), fn.Pkg().Path()
+	switch {
+	case pkg == gormPkg || strings.HasPrefix(pkg, gormPkg+"/"):
+		if gormTextMethods[name] && len(args) > 0 {
+			return []sqlSink{{arg: args[0]}}
+		}
+		return nil
+	case pkg == sqlPkg:
+		if !sqlTextMethods[name] {
+			return nil
+		}
+	case strings.HasPrefix(pkg, sqlxPkg) || strings.HasPrefix(pkg, pgxPkg):
+		if !sqlTextMethods[name] && !sqlxTextMethods[name] {
+			return nil
+		}
+	case types.IsInterface(sig.Recv().Type()):
+		if !sqlTextMethods[name] || !isQueryInterface(sig.Recv().Type()) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	for i := 0; i < sig.Params().Len() && i < len(args); i++ {
+		if b, ok := sig.Params().At(i).Type().(*types.Basic); ok && b.Kind() == types.String {
+			return []sqlSink{{arg: args[i]}}
+		}
+	}
+	return nil
 }
 
 // builderSinks returns the arguments of the call of fn that are copied into
@@ -543,8 +726,11 @@ func builderSinks(info *types.Info, fn *types.Func, call *ast.CallExpr) []sqlSin
 				return []sqlSink{{arg: args[1]}}
 			}
 		case method && gormCondMethods[name] && sig.Variadic() && sig.Params().Len() == 2:
+			// An inline condition. When other arguments follow it, it is
+			// the text of a condition with its values, checked like any
+			// other SQL text.
 			if len(args) > 1 && !call.Ellipsis.IsValid() {
-				return []sqlSink{{arg: args[1], cond: true}}
+				return []sqlSink{{arg: args[1], exact: true, bare: len(args) == 2}}
 			}
 		case !method && pkg == gormPkg && name == "Expr":
 			return first()
@@ -561,15 +747,19 @@ func builderSinks(info *types.Info, fn *types.Func, call *ast.CallExpr) []sqlSin
 			return str(false)
 		}
 	case pkg == squirrelPkg:
-		all, ok := squirrelTextFuncs[name]
+		which, ok := squirrelTextFuncs[name]
 		switch {
 		case !ok:
-		case all:
+		case which == sqAll:
 			out := make([]sqlSink, len(args))
 			for i, arg := range args {
 				out[i] = sqlSink{arg: arg}
 			}
 			return out
+		case which == sqSecond:
+			if len(args) > 1 {
+				return []sqlSink{{arg: args[1]}}
+			}
 		default:
 			return first()
 		}
@@ -654,8 +844,14 @@ type textFlow struct {
 	params map[*types.Var]bool
 	// helper returns how a function of the layers builds the text it
 	// returns, or nil (see sqlHelper).
-	helper   func(*types.Func) *sqlHelperInfo
-	local    map[*types.Var]bool
+	helper func(*types.Func) *sqlHelperInfo
+	// global reports whether a package-level variable always holds text
+	// made of constants, or nil (see constGlobal).
+	global func(*types.Var) bool
+	local  map[*types.Var]bool
+	// direct holds the values that a statement of the body itself, outside
+	// any branch or loop, assigns with =.
+	direct   map[ast.Expr]bool
 	sources  map[*types.Var][]textSource
 	writes   map[*types.Var][]ast.Expr      // strings.Builder / bytes.Buffer writes
 	prints   map[*types.Var][]*ast.CallExpr // fmt.Fprint* into a builder
@@ -671,6 +867,14 @@ func newTextFlow(info *types.Info, body *ast.BlockStmt) *textFlow {
 		info: info, local: map[*types.Var]bool{}, sources: map[*types.Var][]textSource{},
 		writes: map[*types.Var][]ast.Expr{}, prints: map[*types.Var][]*ast.CallExpr{},
 		opaque: map[*types.Var]bool{}, safeMemo: map[*types.Var]bool{}, visiting: map[*types.Var]bool{}, building: map[*types.Var]bool{},
+		direct: map[ast.Expr]bool{},
+	}
+	for _, st := range body.List {
+		if as, ok := st.(*ast.AssignStmt); ok && as.Tok == token.ASSIGN && len(as.Lhs) == len(as.Rhs) {
+			for _, r := range as.Rhs {
+				t.direct[r] = true
+			}
+		}
 	}
 	allowed := map[ast.Expr]bool{} // &b handed to fmt.Fprintf
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -868,6 +1072,7 @@ func (t *textFlow) localVar(e ast.Expr) *types.Var {
 
 // safe reports whether e can only hold text made of constants and numbers:
 // a constant, a number, a local variable whose every value is safe, a
+// package-level variable that always holds constants (see constGlobal), a
 // concatenation or formatting of safe parts, a collection of safe elements.
 func (t *textFlow) safe(e ast.Expr) bool {
 	if tv, ok := t.info.Types[e]; ok && (tv.Value != nil || tv.IsNil() || isNumeric(tv.Type)) {
@@ -878,6 +1083,9 @@ func (t *textFlow) safe(e ast.Expr) bool {
 		if p, ok := t.info.Uses[x].(*types.Var); ok {
 			if s, isParam := t.params[p]; isParam {
 				return s && t.safeVar(p)
+			}
+			if !t.local[p] {
+				return t.global != nil && t.global(p)
 			}
 		}
 		return t.safeVar(t.localVar(x))
@@ -1058,13 +1266,13 @@ func (t *textFlow) built(e ast.Expr) bool {
 	return false
 }
 
-// reads reports whether the text of e holds the value of the variable p: p
-// itself, or text that the function makes from it in the ways that safe
-// follows: a conversion, a concatenation, formatting, joining, a builder, a
-// collection, a local variable or a helper of the layers. Unlike safe, it
-// does not answer for the other parts of the text: a statement built from a
-// field of the receiver does not read a parameter that it only binds. seen
-// holds the local variables already visited.
+// reads reports whether the text of e holds the value of the parameter p: p
+// itself, or text that the function makes from it: a conversion, a
+// concatenation, formatting, joining, a builder, a collection, a local
+// variable, a helper of the layers, or the result of any other call that is
+// given it. Unlike safe, it does not answer for the other parts of the text:
+// a statement built from a field of the receiver does not read a parameter
+// that it only binds. seen holds the local variables already visited.
 func (t *textFlow) reads(e ast.Expr, p *types.Var, seen map[*types.Var]bool) bool {
 	if tv, ok := t.info.Types[e]; ok && (tv.Value != nil || tv.IsNil() || isNumeric(tv.Type)) {
 		return false
@@ -1072,7 +1280,13 @@ func (t *textFlow) reads(e ast.Expr, p *types.Var, seen map[*types.Var]bool) boo
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
 		v, ok := t.info.Uses[x].(*types.Var)
-		return ok && (v == p || t.local[v] && t.varReads(v, p, seen))
+		if !ok {
+			return false
+		}
+		if v == p {
+			return !t.overwritten(p, x.Pos())
+		}
+		return t.local[v] && t.varReads(v, p, seen)
 	case *ast.BinaryExpr:
 		return x.Op == token.ADD && (t.reads(x.X, p, seen) || t.reads(x.Y, p, seen))
 	case *ast.CompositeLit:
@@ -1097,6 +1311,19 @@ func (t *textFlow) reads(e ast.Expr, p *types.Var, seen map[*types.Var]bool) boo
 	return false
 }
 
+// overwritten reports whether the parameter p no longer holds the value of
+// its caller at pos: before it, a statement of the body itself, outside any
+// branch or loop, assigned to p a value that is not made from p, as in
+// q = "SELECT 1".
+func (t *textFlow) overwritten(p *types.Var, pos token.Pos) bool {
+	for _, s := range t.sources[p] {
+		if s.tok == token.ASSIGN && s.x != nil && t.direct[s.x] && s.x.End() <= pos && !t.reads(s.x, p, map[*types.Var]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
 // anyReads reports whether one of es reads p.
 func (t *textFlow) anyReads(es []ast.Expr, p *types.Var, seen map[*types.Var]bool) bool {
 	for _, e := range es {
@@ -1109,15 +1336,12 @@ func (t *textFlow) anyReads(es []ast.Expr, p *types.Var, seen map[*types.Var]boo
 
 // varReads reports whether a value of the local variable v reads p.
 func (t *textFlow) varReads(v, p *types.Var, seen map[*types.Var]bool) bool {
-	if seen[v] {
+	if seen[v] || isNumeric(v.Type()) {
 		return false
 	}
 	seen[v] = true
 	for _, s := range t.sources[v] {
-		if s.x == nil || s.first && t.helperOf(s.x) == nil {
-			continue
-		}
-		if t.reads(s.x, p, seen) {
+		if s.x != nil && t.reads(s.x, p, seen) {
 			return true
 		}
 	}
@@ -1134,8 +1358,12 @@ func (t *textFlow) varReads(v, p *types.Var, seen map[*types.Var]bool) bool {
 	return false
 }
 
-// callReads reports whether the text that a call returns reads p, for the
-// calls that safeCall follows.
+// callReads reports whether what a call returns reads p. A helper of the
+// layers whose text is safe when its arguments are is read by its summary,
+// and a local builder by what was written into it. Any other call counts as
+// reading p when its receiver or one of its arguments does: the question is
+// asked for text that reaches a statement, and the caller of the function is
+// reported only when it builds that text.
 func (t *textFlow) callReads(x *ast.CallExpr, p *types.Var, seen map[*types.Var]bool) bool {
 	if tv, ok := t.info.Types[x.Fun]; ok && tv.IsType() {
 		return len(x.Args) == 1 && t.reads(x.Args[0], p, seen)
@@ -1145,12 +1373,7 @@ func (t *textFlow) callReads(x *ast.CallExpr, p *types.Var, seen map[*types.Var]
 			return id.Name == "append" && t.anyReads(x.Args, p, seen)
 		}
 	}
-	if h := t.helperOf(x); h != nil {
-		if !h.safe {
-			// The helper puts other values into its text, so its summary
-			// does not tell which arguments the text holds.
-			return false
-		}
+	if h := t.helperOf(x); h != nil && h.safe {
 		for i, arg := range paramArgs(t.info, x) {
 			if pi := h.param(i); pi < len(h.unsafe) && h.unsafe[pi] && t.reads(arg, p, seen) {
 				return true
@@ -1158,25 +1381,53 @@ func (t *textFlow) callReads(x *ast.CallExpr, p *types.Var, seen map[*types.Var]
 		}
 		return false
 	}
-	fn := calleeOf(t.info, x)
-	if fn == nil || fn.Pkg() == nil {
-		return false
-	}
-	if fn.Type().(*types.Signature).Recv() != nil {
-		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && fn.Name() == "String" {
+	if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+		if fn := calleeOf(t.info, x); fn != nil && fn.Name() == "String" && fn.Type().(*types.Signature).Recv() != nil {
 			if v := t.builder(sel.X); v != nil && t.local[v] {
 				return t.varReads(v, p, seen)
 			}
 		}
-		return false
+		if t.reads(sel.X, p, seen) {
+			return true // the receiver of a method
+		}
 	}
-	switch fn.Pkg().Path() {
-	case "fmt":
-		return strings.HasPrefix(fn.Name(), "Sprint") && t.anyReads(x.Args, p, seen)
-	case "strings":
-		return t.anyReads(x.Args, p, seen)
+	return t.anyReads(x.Args, p, seen)
+}
+
+// stringsOf returns the expressions of the type string whose value e holds,
+// for a place where only a value of that type runs as SQL: e itself, or,
+// when e is of an empty interface type, what the function converts to it,
+// as in any(id), or assigns to the local variable that e names. What a
+// parameter of that type holds is not known here. seen holds the local
+// variables already visited.
+func (t *textFlow) stringsOf(e ast.Expr, seen map[*types.Var]bool) []ast.Expr {
+	typ := t.info.TypeOf(e)
+	if isPlainString(typ) {
+		return []ast.Expr{e}
 	}
-	return false
+	if !isEmptyInterface(typ) {
+		return nil
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if tv, ok := t.info.Types[x.Fun]; ok && tv.IsType() && len(x.Args) == 1 {
+			return t.stringsOf(x.Args[0], seen)
+		}
+	case *ast.Ident:
+		v := t.localVar(x)
+		if v == nil || seen[v] {
+			return nil
+		}
+		seen[v] = true
+		var out []ast.Expr
+		for _, s := range t.sources[v] {
+			if s.tok == token.ASSIGN && s.x != nil && !s.first {
+				out = append(out, t.stringsOf(s.x, seen)...)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // appended returns the parts that x adds after the value of v, when x is v
@@ -1244,6 +1495,159 @@ func (t *textFlow) builtVar(v *types.Var) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// constGlobal reports whether the package-level variable v always holds
+// text made of constants, so that it is as safe in SQL text as a constant:
+// var noteColumns = "id, text". The variable is not exported, so only its
+// package can change it; its declaration gives it safe text, or a list or a
+// map of safe text; and its package never assigns to it or to an element of
+// it, never takes its address, and uses a list or a map only to read it:
+// an index, a range loop, len, cap, or an argument of a function of the
+// packages strings and slices.
+func (a *analysis) constGlobal(v *types.Var) bool {
+	if v == nil || v.Pkg() == nil || v.Exported() || v.IsField() || v.Parent() != v.Pkg().Scope() {
+		return false
+	}
+	if a.constGlobals == nil {
+		a.constGlobals = map[*types.Var]bool{}
+		for _, p := range a.pkgs {
+			a.findConstGlobals(p)
+		}
+	}
+	return a.constGlobals[v]
+}
+
+// findConstGlobals records the variables of the package p for constGlobal.
+func (a *analysis) findConstGlobals(p *packages.Package) {
+	info := p.TypesInfo
+	// The candidates, with the value of their declaration.
+	cand := map[*types.Var]ast.Expr{}
+	for _, file := range p.Syntax {
+		for _, decl := range file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Values) != len(vs.Names) {
+					continue
+				}
+				for i, id := range vs.Names {
+					if v, ok := info.Defs[id].(*types.Var); ok && !v.Exported() && holdsConstants(v.Type()) {
+						cand[v] = vs.Values[i]
+					}
+				}
+			}
+		}
+	}
+	if len(cand) == 0 {
+		return
+	}
+	// changed are the candidates that the package may change.
+	changed := map[*types.Var]bool{}
+	written := func(e ast.Expr) {
+		for {
+			switch x := ast.Unparen(e).(type) {
+			case *ast.Ident:
+				if v, ok := info.Uses[x].(*types.Var); ok {
+					changed[v] = true
+				}
+				return
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.SliceExpr:
+				e = x.X
+			case *ast.StarExpr:
+				e = x.X
+			default:
+				return
+			}
+		}
+	}
+	// reads are the uses of a list or a map that only read it.
+	reads := map[*ast.Ident]bool{}
+	read := func(e ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			reads[id] = true
+		}
+	}
+	for _, file := range p.Syntax {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for _, l := range x.Lhs {
+					written(l)
+				}
+			case *ast.IncDecStmt:
+				written(x.X)
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					written(x.X)
+				}
+			case *ast.RangeStmt:
+				if x.Tok == token.ASSIGN {
+					for _, e := range []ast.Expr{x.Key, x.Value} {
+						if e != nil {
+							written(e)
+						}
+					}
+				}
+				read(x.X)
+			case *ast.IndexExpr:
+				read(x.X)
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+					if _, builtin := info.Uses[id].(*types.Builtin); builtin {
+						for _, arg := range x.Args {
+							read(arg)
+						}
+					}
+				} else if fn := calleeOf(info, x); fn != nil && fn.Pkg() != nil && (fn.Pkg().Path() == "strings" || fn.Pkg().Path() == "slices") {
+					for _, arg := range x.Args {
+						read(arg)
+					}
+				}
+			case *ast.Ident:
+				if v, ok := info.Uses[x].(*types.Var); ok && !reads[x] && !isString(v.Type()) {
+					if _, isCand := cand[v]; isCand {
+						changed[v] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	// A declaration may use another candidate, so the search goes on until
+	// it finds no more.
+	flow := newTextFlow(info, &ast.BlockStmt{})
+	flow.global = func(v *types.Var) bool { return a.constGlobals[v] }
+	for found := true; found; {
+		found = false
+		for v, value := range cand {
+			if !a.constGlobals[v] && !changed[v] && flow.safe(value) {
+				a.constGlobals[v], found = true, true
+			}
+		}
+	}
+}
+
+// holdsConstants reports whether a package-level variable of type t can
+// count for constGlobal: text, or a list or a map of text and numbers.
+func holdsConstants(t types.Type) bool {
+	elem := func(t types.Type) bool { return isString(t) || isNumeric(t) }
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return isString(t)
+	case *types.Slice:
+		return elem(u.Elem())
+	case *types.Array:
+		return elem(u.Elem())
+	case *types.Map:
+		return elem(u.Key()) && elem(u.Elem())
 	}
 	return false
 }

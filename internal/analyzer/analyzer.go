@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/LautaroTiamat/dovela/internal/config"
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -145,8 +146,14 @@ type analysis struct {
 	dbMemo      map[*types.Func]bool
 	// sqlHelpers caches sqlHelper.
 	sqlHelpers map[*types.Func]*sqlHelperInfo
-	// sqlRunners caches sqlRunner; it is made on first use.
+	// sqlRunners caches sqlRunner; it is made on first use. sqlRunWalk is
+	// the walk that is computing answers, if any.
 	sqlRunners map[*types.Func]*sqlRunnerInfo
+	sqlRunWalk *sqlRunWalk
+	// constGlobals caches constGlobal; it is made on first use.
+	constGlobals map[*types.Var]bool
+	// logFields caches logSecretFields.
+	logFields map[logFieldsKey]*typeutil.Map
 }
 
 // Run analyzes the module that contains opts.Dir.

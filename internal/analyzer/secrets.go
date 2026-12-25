@@ -5,8 +5,12 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // Secrets in responses (DOV702) and in logs (DOV703). A value counts as a
@@ -89,11 +93,16 @@ func (a *analysis) secretFields(r *Route, t types.Type, owner string, seen map[s
 // secretValue reports whether a field of type t can hold a secret: text,
 // bytes or a number (a PIN), and not a type that encodes itself.
 func secretValue(t types.Type) bool {
-	t = deref(t)
-	if n, ok := types.Unalias(t).(*types.Named); ok && hasMarshal(n) {
+	if n, ok := types.Unalias(deref(t)).(*types.Named); ok && hasMarshal(n) {
 		return false
 	}
-	switch u := t.Underlying().(type) {
+	return secretKind(t)
+}
+
+// secretKind reports whether a value of type t, or the value that t points
+// to, is text, bytes or a number.
+func secretKind(t types.Type) bool {
+	switch u := deref(t).Underlying().(type) {
 	case *types.Basic:
 		return u.Info()&(types.IsString|types.IsInteger) != 0
 	case *types.Slice:
@@ -178,9 +187,11 @@ const (
 // uses it. There are two writers. Package fmt calls Format, String or Error
 // on the value and on its fields and elements, but only until it passes
 // through an unexported field, below which it prints every field as it is;
-// it writes every field. encoding/json calls MarshalJSON or MarshalText at
-// every level, and does not write unexported fields or fields tagged
-// json:"-".
+// it writes every field. Which of the three it calls depends on the verb (see
+// fmtUse), and it prints the address of a pointer that is not the value it
+// was given (see logReach). encoding/json calls MarshalJSON or MarshalText at
+// every level, follows every pointer, and does not write unexported fields
+// or fields tagged json:"-".
 type logWriter struct {
 	viaFmt, viaJSON bool
 	// first are the methods that the call itself looks for on an argument
@@ -301,19 +312,179 @@ func isStdStream(info *types.Info, e ast.Expr) bool {
 // with their numbers of parameters and results: a method with the name and
 // another shape, such as Format(layout string) string, is not called.
 var logMethods = map[string][2]int{
-	"Format": {2, 0}, "String": {0, 1}, "Error": {0, 1},
+	"Format": {2, 0}, "String": {0, 1}, "Error": {0, 1}, "GoString": {0, 1},
 	"MarshalJSON": {0, 2}, "MarshalText": {0, 2},
 	"LogValue": {0, 1}, "MarshalLogObject": {1, 1}, "MarshalLogArray": {1, 1}, "MarshalZerologObject": {1, 0},
 }
 
-// chooses reports whether a value of type t chooses how the call writes it,
-// so that what the type holds does not reach the log as it is: at the
-// argument itself (top), t has one of the methods that the call looks for
-// first; or, at any level, every writer of the call uses a method that t
-// has. Below an unexported field, package fmt calls no method. The method
-// set is the one of t as it is written, so a method with a pointer receiver
-// does not count for a value.
-func (w *logWriter) chooses(t types.Type, top, belowUnexported bool) bool {
+// fmtUse says which methods of an operand package fmt calls, which depends
+// on the verb. Format is called for every verb.
+type fmtUse uint8
+
+const (
+	// fmtStringer: the verbs %v, %s, %x, %X and %q, and the functions that
+	// take no format, call String or Error.
+	fmtStringer fmtUse = 1 << iota
+	// fmtGoStringer: %#v calls GoString, and neither String nor Error.
+	fmtGoStringer
+	// fmtUnprinted: %T prints the type, not the value.
+	fmtUnprinted
+)
+
+// printfUses returns how package fmt prints each of the n operands of
+// format. Another verb, such as %d, calls only Format. An operand that the
+// format names twice, with [n], gets what every use of it calls; one that
+// the format does not name is printed like %v.
+func printfUses(format string, n int) []fmtUse {
+	uses := make([]fmtUse, n)
+	named := make([]bool, n)
+	arg := 0
+	note := func(u fmtUse) {
+		if arg >= 0 && arg < n {
+			if named[arg] {
+				u &= uses[arg]
+			}
+			uses[arg], named[arg] = u, true
+		}
+		arg++
+	}
+	// index reads an explicit operand index, [n], at format[i:].
+	index := func(i int) int {
+		if i < len(format) && format[i] == '[' {
+			if j := strings.IndexByte(format[i:], ']'); j > 0 {
+				if k, err := strconv.Atoi(format[i+1 : i+j]); err == nil {
+					arg = k - 1
+				}
+				return i + j + 1
+			}
+		}
+		return i
+	}
+	// number reads a width or a precision: digits, or * for an operand.
+	number := func(i int) int {
+		if i < len(format) && format[i] == '*' {
+			note(fmtStringer)
+			return i + 1
+		}
+		for i < len(format) && format[i] >= '0' && format[i] <= '9' {
+			i++
+		}
+		return i
+	}
+	for i := 0; i < len(format); {
+		if format[i] != '%' {
+			i++
+			continue
+		}
+		i++
+		sharp := false
+		for i < len(format) && strings.IndexByte("#0+- ", format[i]) >= 0 {
+			sharp = sharp || format[i] == '#'
+			i++
+		}
+		i = number(index(i))
+		if i < len(format) && format[i] == '.' {
+			i = number(index(i + 1))
+		}
+		i = index(i)
+		if i >= len(format) {
+			break
+		}
+		verb, size := utf8.DecodeRuneInString(format[i:])
+		i += size
+		switch {
+		case verb == '%':
+		case verb == 'T':
+			note(fmtStringer | fmtGoStringer | fmtUnprinted)
+		case verb == 'v' && sharp:
+			note(fmtGoStringer)
+		case strings.ContainsRune("vsxXq", verb):
+			note(fmtStringer)
+		default:
+			note(0)
+		}
+	}
+	for i := range uses {
+		if !named[i] {
+			uses[i] = fmtStringer
+		}
+	}
+	return uses
+}
+
+// formatUses returns how package fmt prints the operands of a call of fn
+// that formats them like Printf (Printf, Infof, Msgf...) with a constant
+// format, by operand; nil for any other call, whose operands are printed
+// like %v.
+func formatUses(info *types.Info, fn *types.Func, call *ast.CallExpr) map[ast.Expr]fmtUse {
+	sig := fn.Type().(*types.Signature)
+	n := sig.Params().Len()
+	args := paramArgs(info, call)
+	if !strings.HasSuffix(fn.Name(), "f") || !printStyle(fn) || n < 2 || len(args) < n-1 || call.Ellipsis.IsValid() || !isString(sig.Params().At(n-2).Type()) {
+		return nil
+	}
+	format, ok := constString(info, args[n-2])
+	if !ok {
+		return nil
+	}
+	operands := args[n-1:]
+	uses := map[ast.Expr]fmtUse{}
+	for i, u := range printfUses(format, len(operands)) {
+		uses[operands[i]] = u
+	}
+	return uses
+}
+
+// logReach says which writers of a log call reach a value, and how. A value
+// that no writer reaches is not written.
+type logReach struct {
+	fmt, json bool
+	// below is set when package fmt passed an unexported field on its way
+	// to the value: it calls no method there.
+	below bool
+	// use says which methods package fmt calls.
+	use fmtUse
+}
+
+// key tells the ways of reaching a value apart.
+func (r logReach) key() string {
+	key := []byte(" ---")
+	for i, on := range []bool{r.fmt, r.json, r.below} {
+		if on {
+			key[i+1] = '+'
+		}
+	}
+	return string(key)
+}
+
+// reach returns how the call writes an argument that package fmt, if it is
+// a writer of the call, prints with use.
+func (w *logWriter) reach(use fmtUse) logReach {
+	return logReach{fmt: w.viaFmt && use&fmtUnprinted == 0, json: w.viaJSON, use: use}
+}
+
+// fmtFollows reports whether package fmt prints what p points to when p is
+// the value that it was given: a struct, an array, a slice or a map. It
+// prints the address of any other pointer, and of every pointer that it
+// finds inside a value.
+func fmtFollows(p *types.Pointer) bool {
+	switch p.Elem().Underlying().(type) {
+	case *types.Struct, *types.Array, *types.Slice, *types.Map:
+		return true
+	}
+	return false
+}
+
+// chooses reports whether what a value of type t holds does not reach the
+// log as it is: no writer reaches the value (r); at the argument itself
+// (top), t has one of the methods that the call looks for first; or every
+// writer that reaches the value uses a method that t has. The method set is
+// the one of t as it is written, so a method with a pointer receiver does
+// not count for a value.
+func (w *logWriter) chooses(t types.Type, top bool, r logReach) bool {
+	if !r.fmt && !r.json {
+		return true
+	}
 	ms := types.NewMethodSet(t)
 	if ms.Len() == 0 {
 		return false
@@ -334,31 +505,40 @@ func (w *logWriter) chooses(t types.Type, top, belowUnexported bool) bool {
 	if top && has(w.first...) {
 		return true
 	}
-	if w.viaFmt && (belowUnexported || !has("Format", "String", "Error")) {
+	if r.fmt && (r.below || !has("Format") && !(r.use&fmtStringer != 0 && has("String", "Error")) && !(r.use&fmtGoStringer != 0 && has("GoString"))) {
 		return false
 	}
-	if w.viaJSON && !has("MarshalJSON", "MarshalText") {
+	if r.json && !has("MarshalJSON", "MarshalText") {
 		return false
 	}
-	return w.viaFmt || w.viaJSON
+	return true
 }
 
 // carries reports whether e, a value logged under a name or a key that looks
 // like a secret, can carry one: it is not a constant, a boolean or a
-// function, and its type does not choose how the call writes it.
-func (w *logWriter) carries(info *types.Info, e ast.Expr, top bool) bool {
+// function, and its type does not choose how the call writes it. top tells
+// that e is an argument of the call, or a value that the call treats like
+// one; use, how package fmt prints it.
+func (w *logWriter) carries(info *types.Info, e ast.Expr, top bool, use fmtUse) bool {
 	if w.legacy {
 		return loggable(info, e)
 	}
 	t := plainType(info, e)
-	return t != nil && !w.chooses(t, top, false)
+	if t == nil {
+		return false
+	}
+	r := w.reach(use)
+	if p, ok := t.Underlying().(*types.Pointer); ok && !(top && fmtFollows(p)) {
+		r.fmt = false
+	}
+	return !w.chooses(t, top, r)
 }
 
 // throughInterface reports whether the argument i of the call of fn fills a
 // parameter whose type is an interface with methods (error, fmt.Stringer,
 // zapcore.ObjectMarshaler), or a list of them: the logger writes it through
-// that interface. The same holds for a parameter of a type parameter, when
-// a constraint of the function has methods.
+// that interface. The same holds for a parameter of a type parameter whose
+// constraint has methods.
 func throughInterface(info *types.Info, fn *types.Func, call *ast.CallExpr, i int) bool {
 	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
 		if s, ok := info.Selections[sel]; ok && s.Kind() == types.MethodExpr {
@@ -368,8 +548,7 @@ func throughInterface(info *types.Info, fn *types.Func, call *ast.CallExpr, i in
 	if i < 0 {
 		return false
 	}
-	sig := fn.Origin().Type().(*types.Signature)
-	t := paramType(sig, i, call)
+	t := paramType(fn.Origin().Type().(*types.Signature), i, call)
 	for t != nil {
 		switch x := types.Unalias(t).(type) {
 		case *types.Pointer:
@@ -382,12 +561,8 @@ func throughInterface(info *types.Info, fn *types.Func, call *ast.CallExpr, i in
 			t = x.Elem()
 			continue
 		case *types.TypeParam:
-			for j := 0; j < sig.TypeParams().Len(); j++ {
-				if it, ok := sig.TypeParams().At(j).Constraint().Underlying().(*types.Interface); ok && it.NumMethods() > 0 {
-					return true
-				}
-			}
-			return false
+			it, ok := x.Constraint().Underlying().(*types.Interface)
+			return ok && it.NumMethods() > 0
 		}
 		it, ok := t.Underlying().(*types.Interface)
 		return ok && it.NumMethods() > 0
@@ -424,6 +599,13 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 				return
 			}
 			callee := calleeOf(info, call)
+			uses := formatUses(info, callee, call)
+			useOf := func(e ast.Expr) fmtUse {
+				if u, ok := uses[e]; ok {
+					return u
+				}
+				return fmtStringer
+			}
 			// through holds the arguments that the logger writes through an
 			// interface of its own: they are never reported.
 			through := map[ast.Expr]bool{}
@@ -433,62 +615,68 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 				}
 			}
 			reported := map[ast.Expr]bool{}
-			for i, arg := range call.Args {
-				var what string
-				at := arg
-				if key, ok := constString(info, arg); ok {
-					if i+1 >= len(call.Args) || !logKey(key) || !secretName(key) {
-						continue
-					}
-					what, at = key, call.Args[i+1]
-				} else if name := valueName(info, arg); name != "" && secretName(name) {
-					what = name
-				} else if cookie, ok := a.cookieFields[valueVar(info, arg)]; ok {
-					// Cookies usually carry credentials, whatever the
-					// name of the field that binds them.
-					what = cookie
-				} else {
-					continue
-				}
-				if reported[at] || !w.legacy && through[at] || !w.carries(info, at, true) || a.silenced(fd, stmt, call, "logsafe") {
-					continue
+			// report reports at, a value logged under the name or the key
+			// what, when it can carry a secret.
+			report := func(at ast.Expr, what string, top bool, use fmtUse) {
+				if reported[at] || !w.legacy && through[at] || !w.carries(info, at, top, use) || a.silenced(fd, stmt, call, "logsafe") {
+					return
 				}
 				reported[at] = true
 				a.d.warnf(at.Pos(), "DOV703", hint, message, what)
+			}
+			// named returns how the rule names e when e is a secret by its
+			// own name, or "".
+			named := func(e ast.Expr) string {
+				if name := valueName(info, e); name != "" && secretName(name) {
+					return name
+				}
+				// Cookies usually carry credentials, whatever the name of
+				// the field that binds them.
+				return a.cookieFields[valueVar(info, e)]
+			}
+			for i, arg := range call.Args {
+				if key, ok := constString(info, arg); ok {
+					if i+1 < len(call.Args) && logKey(key) && secretName(key) {
+						report(call.Args[i+1], key, true, useOf(call.Args[i+1]))
+					}
+				} else if what := named(arg); what != "" {
+					report(arg, what, true, useOf(arg))
+				}
 			}
 			// whole are the values whose type is searched for fields named
 			// like secrets: the arguments and, for an argument that is a map
 			// literal, as in logrus.Fields{"user": u}, each of its values.
 			type logged struct {
 				e   ast.Expr
-				top bool // the call looks for its first methods on this value
+				top bool // the call treats the value like an argument
+				use fmtUse
 			}
 			var whole []logged
-			for _, arg := range call.Args {
-				if through[arg] {
-					continue
+			var add func(e ast.Expr, top bool, use fmtUse)
+			add = func(e ast.Expr, top bool, use fmtUse) {
+				lit, ok := ast.Unparen(e).(*ast.CompositeLit)
+				if m, isMap := typeOf(info, e).Underlying().(*types.Map); !ok || !isMap || !isString(m.Key()) {
+					whole = append(whole, logged{e, top, use})
+					return
 				}
-				lit, ok := ast.Unparen(arg).(*ast.CompositeLit)
-				if m, isMap := typeOf(info, arg).Underlying().(*types.Map); !ok || !isMap || !isString(m.Key()) {
-					whole = append(whole, logged{arg, true})
-					continue
-				}
+				// A map literal: each value is logged under its key, and a
+				// value named like a secret is one under any key.
 				for _, el := range lit.Elts {
 					kv, ok := el.(*ast.KeyValueExpr)
 					if !ok {
 						continue
 					}
-					whole = append(whole, logged{kv.Value, w.values})
-					// The keys of a map literal: logrus.Fields{"password": p}.
-					key, ok := constString(info, kv.Key)
-					if !ok || !logKey(key) || !secretName(key) {
-						continue
+					if key, ok := constString(info, kv.Key); ok && logKey(key) && secretName(key) {
+						report(kv.Value, key, w.values, use)
+					} else if what := named(kv.Value); what != "" {
+						report(kv.Value, what, w.values, use)
 					}
-					if reported[kv.Value] || !w.carries(info, kv.Value, w.values) || a.silenced(fd, stmt, call, "logsafe") {
-						continue
-					}
-					reported[kv.Value] = true
-					a.d.warnf(kv.Value.Pos(), "DOV703", hint, message, key)
+					add(kv.Value, w.values, use)
+				}
+			}
+			for _, arg := range call.Args {
+				if !through[arg] {
+					add(arg, true, useOf(arg))
 				}
 			}
 			// Whole values: a struct with a field named like a secret.
@@ -501,7 +689,7 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 				if t == nil {
 					continue
 				}
-				fields := a.logSecretFields(t, w, v.top)
+				fields := a.logSecretFields(t, w, v.top, v.use)
 				if len(fields) == 0 || a.silenced(fd, stmt, call, "logsafe") {
 					continue
 				}
@@ -510,7 +698,7 @@ func (a *analysis) checkLogSecrets(fns []*types.Func) {
 					list = strings.Join(fields[:3], ", ") + " and " + strconv.Itoa(len(fields)-3) + " more"
 				}
 				advice := "log only the fields that are needed; if the field is not a secret, mark it //dovela:logsafe, or mark the statement"
-				if w.hint != "" {
+				if w.hint != "" && a.takesMethods(t) {
 					advice = "give the type " + w.hint + " that leaves them out, or " + advice
 				}
 				a.d.warnf(arg.Pos(), "DOV703", advice,
@@ -528,34 +716,79 @@ func typeOf(info *types.Info, e ast.Expr) types.Type {
 	return types.Typ[types.Invalid]
 }
 
+// inModule reports whether the package p belongs to the module under
+// analysis.
+func (a *analysis) inModule(p *types.Package) bool {
+	return p != nil && (p.Path() == a.module || strings.HasPrefix(p.Path(), a.module+"/"))
+}
+
+// takesMethods reports whether the application can give a method to t, the
+// type of a logged value, or to the type that t points to: a named type that
+// a package of the module declares.
+func (a *analysis) takesMethods(t types.Type) bool {
+	n, ok := types.Unalias(deref(t)).(*types.Named)
+	return ok && a.inModule(n.Obj().Pkg()) && n.Obj().Parent() == n.Obj().Pkg().Scope()
+}
+
+// logFieldsKey is how a log call writes a value, for the cache of
+// logSecretFields.
+type logFieldsKey struct {
+	w   *logWriter
+	top bool
+	use fmtUse
+}
+
 // logSecretFields returns the fields named like secrets that a log call
 // with the writer w gets when it is given a value of type t, as Type.Field,
-// in the order of the walk. top tells that the call looks for its first
-// methods on the value (see logWriter). The walk follows pointers, slices, arrays, map
-// elements, named types and struct fields, embedded ones included. It stops
-// at a type that chooses how the call writes it (see chooses) and at
-// interfaces, whose dynamic type is not known. A field counts when its Go or
-// JSON name looks like a secret, it can hold one (secretValue), it is
-// declared in the layers and it is not marked //dovela:logsafe. A field that
-// no writer of the call writes is skipped: for a call that only uses
-// encoding/json, unexported fields and fields tagged json:"-". A type is
-// visited once, and the walk is bounded (logWalkDepth, logWalkTypes).
-func (a *analysis) logSecretFields(t types.Type, w *logWriter, top bool) []string {
+// in the order of the walk. top tells that the call treats the value like an
+// argument: it looks for its first methods on it, and package fmt follows it
+// when it is a pointer. use says how package fmt prints the value. The
+// answers are cached by type.
+//
+// The walk follows pointers, slices, arrays, map elements, named types and
+// struct fields, embedded ones included, and keeps track of the writers that
+// reach each value (logReach): encoding/json does not write unexported
+// fields or fields tagged json:"-", and package fmt prints the address of a
+// pointer inside a value. It stops at a type that chooses how the call
+// writes it (see chooses), at interfaces, whose dynamic type is not known,
+// and at the types that another module declares, which cannot hold a field
+// of the layers unless they are generic. A field counts when its Go or JSON
+// name looks like a secret or a cookie is bound to it, it holds text, bytes
+// or a number, it is declared in the layers and it is not marked
+// //dovela:logsafe. A type is visited once for each way of reaching it, and
+// the walk is bounded (logWalkDepth, logWalkTypes).
+func (a *analysis) logSecretFields(t types.Type, w *logWriter, top bool, use fmtUse) []string {
+	key := logFieldsKey{w, top, use}
+	memo := a.logFields[key]
+	if memo == nil {
+		if a.logFields == nil {
+			a.logFields = map[logFieldsKey]*typeutil.Map{}
+		}
+		memo = new(typeutil.Map)
+		a.logFields[key] = memo
+	}
+	if fields, ok := memo.At(t).([]string); ok {
+		return fields
+	}
 	var out []string
 	seen := map[string]bool{}
 	visited := 0
-	var walk func(t types.Type, owner string, depth int, top, below bool)
-	walk = func(t types.Type, owner string, depth int, top, below bool) {
+	var walk func(t types.Type, owner string, depth int, top bool, r logReach)
+	walk = func(t types.Type, owner string, depth int, top bool, r logReach) {
 		t = types.Unalias(t)
-		if depth > logWalkDepth || visited >= logWalkTypes || types.IsInterface(t) {
+		if depth > logWalkDepth || visited >= logWalkTypes || !r.fmt && !r.json || types.IsInterface(t) {
+			return
+		}
+		n, named := t.(*types.Named)
+		if named && n.TypeArgs().Len() == 0 && !a.inModule(n.Obj().Pkg()) {
 			return
 		}
 		visited++
-		if w.chooses(t, top, below) {
+		if w.chooses(t, top, r) {
 			return
 		}
-		if n, ok := t.(*types.Named); ok {
-			key := typeKey(n)
+		if named {
+			key := typeKey(n) + r.key()
 			if seen[key] {
 				return
 			}
@@ -564,13 +797,16 @@ func (a *analysis) logSecretFields(t types.Type, w *logWriter, top bool) []strin
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
-			walk(u.Elem(), owner, depth+1, false, below)
+			if !(top && fmtFollows(u)) {
+				r.fmt = false
+			}
+			walk(u.Elem(), owner, depth+1, false, r)
 		case *types.Slice:
-			walk(u.Elem(), owner, depth+1, false, below)
+			walk(u.Elem(), owner, depth+1, false, r)
 		case *types.Array:
-			walk(u.Elem(), owner, depth+1, false, below)
+			walk(u.Elem(), owner, depth+1, false, r)
 		case *types.Map:
-			walk(u.Elem(), owner, depth+1, false, below)
+			walk(u.Elem(), owner, depth+1, false, r)
 		case *types.Struct:
 			if owner == "" {
 				owner = "struct"
@@ -578,29 +814,45 @@ func (a *analysis) logSecretFields(t types.Type, w *logWriter, top bool) []strin
 			for i := 0; i < u.NumFields(); i++ {
 				f := u.Field(i)
 				name, _, options := strings.Cut(reflect.StructTag(u.Tag(i)).Get("json"), ",")
-				if !w.viaFmt {
-					// Only encoding/json writes the value. It leaves out
-					// the fields tagged json:"-" and the unexported ones,
-					// but for an embedded struct, whose exported fields it
-					// writes.
+				fr := r
+				if fr.json {
+					// encoding/json leaves out the fields tagged json:"-"
+					// and the unexported ones, but for an embedded struct,
+					// whose exported fields it writes.
 					_, embedded := deref(f.Type()).Underlying().(*types.Struct)
 					if name == "-" && !options || !f.Exported() && !(f.Embedded() && embedded) {
-						continue
+						fr.json = false
 					}
 				}
+				if !fr.fmt && !fr.json {
+					continue
+				}
+				fr.below = fr.below || !f.Exported()
 				if name == "" || name == "-" {
 					name = f.Name()
 				}
-				hidden := below || !f.Exported()
-				if (secretName(f.Name()) || secretName(name)) && secretValue(f.Type()) && a.layer(f) != "" &&
-					!a.fieldHas(f, "logsafe") && !w.chooses(f.Type(), false, hidden) {
-					out = append(out, owner+"."+f.Name())
+				cookie, bound := a.cookieFields[f]
+				if (bound || (secretName(f.Name()) || secretName(name)) && a.layer(f) != "") && secretKind(f.Type()) && !a.fieldHas(f, "logsafe") {
+					// The value of the field itself: package fmt prints
+					// the address of a pointer.
+					vr := fr
+					if _, pointer := f.Type().Underlying().(*types.Pointer); pointer {
+						vr.fmt = false
+					}
+					what := owner + "." + f.Name()
+					if bound {
+						what = cookie + " in " + what
+					}
+					if !w.chooses(f.Type(), false, vr) && !slices.Contains(out, what) {
+						out = append(out, what)
+					}
 				}
-				walk(f.Type(), "", depth+1, false, hidden)
+				walk(f.Type(), "", depth+1, false, fr)
 			}
 		}
 	}
-	walk(t, "", 0, top, false)
+	walk(t, "", 0, top, w.reach(use))
+	memo.Set(t, out)
 	return out
 }
 

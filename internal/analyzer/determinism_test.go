@@ -161,7 +161,7 @@ func (s *Store) call%[1]d(ctx context.Context, form Login) {
 	s.run%[1]d(ctx, "DELETE FROM notes WHERE owner = '"+s.owner+"'")
 	s.run%[3]d(ctx, fmt.Sprintf("DELETE FROM notes WHERE owner = '%%s'", form.User))
 	slog.Info("login", "form", form, "password", form.Password)
-	fmt.Println(form.Token, map[string]any{"token": form.Token, "form": &form})
+	fmt.Println(form.Token, map[string]any{"token": form.Token, "form": form})
 }
 `, i, max(i-1, 0), (i+3)%8)
 	}

@@ -53,6 +53,9 @@ func (db *DB) Exec(sql string, values ...any) *DB { return db }
 // Expr is a stub SQL expression.
 func Expr(expr string, args ...any) any { return nil }
 
+// Preload is a stub.
+func (db *DB) Preload(query string, args ...any) *DB { return db }
+
 // Interface is a stub of the generics API, which gorm.G returns.
 type Interface[T any] interface {
 	Raw(sql string, values ...any) Interface[T]
@@ -126,6 +129,15 @@ func Named(query string, arg any) (string, []any, error) { return query, nil, ni
 
 // Rebind is a stub.
 func Rebind(bindType int, query string) string { return query }
+
+// Preparex is a stub.
+func Preparex(p Ext, query string) error { return nil }
+
+// PreparexContext is a stub.
+func PreparexContext(ctx context.Context, p Ext, query string) error { return nil }
+
+// BindNamed is a stub.
+func BindNamed(bindType int, query string, arg any) (string, []any, error) { return query, nil, nil }
 `,
 	}},
 	"pgx": {"github.com/jackc/pgx/v5", "v5.0.0", testmod.Files{
@@ -259,6 +271,24 @@ func (b Builder) Values(values ...any) Builder { return b }
 
 // Limit is a stub.
 func (b Builder) Limit(limit uint64) Builder { return b }
+
+// FromSelect is a stub.
+func (b Builder) FromSelect(from Builder, alias string) Builder { return b }
+
+// Alias is a stub.
+func Alias(expr Sqlizer, alias string) Sqlizer { return expr }
+
+// CaseBuilder is a stub.
+type CaseBuilder struct{}
+
+// Case is a stub.
+func Case(what ...any) CaseBuilder { return CaseBuilder{} }
+
+// When is a stub.
+func (b CaseBuilder) When(when any, then any) CaseBuilder { return b }
+
+// Else is a stub.
+func (b CaseBuilder) Else(expr any) CaseBuilder { return b }
 `,
 	}},
 	"goqu": {"github.com/doug-martin/goqu/v9", "v9.0.0", testmod.Files{
@@ -466,6 +496,26 @@ type stmtCase struct {
 // function. No diagnostic may be an error.
 func runStmts(t *testing.T, f testmod.Files, path, params, rule string, cases []stmtCase, gomodExtra ...string) *analyzer.Result {
 	t.Helper()
+	return runStmtsAt(t, f, path, params, rule, cases, nil, gomodExtra...)
+}
+
+// runStmtsAt is runStmts with the places of the diagnostics: at gives, by the
+// name of a case, the text in its statement where every diagnostic of the
+// case must start, line and column.
+func runStmtsAt(t *testing.T, f testmod.Files, path, params, rule string, cases []stmtCase, at map[string]string, gomodExtra ...string) *analyzer.Result {
+	t.Helper()
+	names := map[string]bool{}
+	for _, c := range cases {
+		if names[c.name] {
+			t.Fatalf("two cases named %q", c.name)
+		}
+		names[c.name] = true
+	}
+	for name := range at {
+		if !names[name] {
+			t.Fatalf("a place for %q, which is not a case", name)
+		}
+	}
 	type span struct{ from, to int }
 	spans := make([]span, len(cases))
 	for i, c := range cases {
@@ -481,12 +531,27 @@ func runStmts(t *testing.T, f testmod.Files, path, params, rule string, cases []
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			// The statement starts on the second line after spans[i].from,
+			// behind one tab.
+			line, column := 0, 0
+			if part, ok := at[c.name]; ok {
+				text := "\t" + c.stmt
+				k := strings.Index(text, part)
+				if k < 0 {
+					t.Fatalf("%q is not in the statement", part)
+				}
+				line = spans[i].from + 2 + strings.Count(text[:k], "\n")
+				column = k - strings.LastIndex(text[:k], "\n")
+			}
 			var got []string
 			for _, d := range diagnosticsOf(res, rule) {
 				if d.Pos.Filename != path || d.Pos.Line < spans[i].from || d.Pos.Line > spans[i].to {
 					continue
 				}
 				got = append(got, d.String())
+				if line != 0 && (d.Pos.Line != line || d.Pos.Column != column) {
+					t.Errorf("diagnostic at %d:%d, want %d:%d, at %q: %s", d.Pos.Line, d.Pos.Column, line, column, at[c.name], d)
+				}
 				if c.message != "" && !strings.Contains(d.Message, c.message) {
 					t.Errorf("message %q, want it to contain %q", d.Message, c.message)
 				}

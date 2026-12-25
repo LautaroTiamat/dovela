@@ -458,7 +458,7 @@ type kind int
 func TestSQLTextBuilders(t *testing.T) {
 	t.Parallel()
 	const (
-		params = "ctx context.Context, db *gorm.DB, g gorm.Interface[domain.Note], x *sqlx.DB, b *pgx.Batch, c *pgx.Conn, in filter, text, col, id string, key noteKey, ids []string, n int, k kind"
+		params = "ctx context.Context, db *gorm.DB, g gorm.Interface[domain.Note], x *sqlx.DB, b *pgx.Batch, c *pgx.Conn, in filter, text, col, id string, key noteKey, ids []string, n int, k kind, anything any"
 		built  = "is built from values that are not constants"
 		cond   = "as a condition runs as SQL"
 	)
@@ -495,6 +495,32 @@ func TestSQLTextBuilders(t *testing.T) {
 		{"condition, spread", "conds := []any{id}\n\tdb.First(&domain.Note{}, conds...)", 0, "", ""},
 		{"condition, directive", "//dovela:trustedsql the caller checks that the key is a number\n\tdb.First(&domain.Note{}, id)", 0, "", ""},
 		{"condition, trailing directive", `db.First(&domain.Note{}, id) //dovela:trustedsql the caller checks the key`, 0, "", ""},
+		{"condition, Preload", `db.Preload("Tags", id)`, 1, "the string passed to (*gorm.DB).Preload " + cond, ""},
+		{"condition, Preload, built", `db.Preload("Tags", "name = '"+text+"'")`, 1, "passed to (*gorm.DB).Preload " + built, ""},
+		{"condition, Preload, placeholder", `db.Preload("Tags", "name = ?", text)`, 0, "", ""},
+		{"condition, Preload, name only", `db.Preload("Tags_" + col)`, 0, "", ""},
+
+		// The text of a condition with its values is checked like any other
+		// SQL text: only what the function builds is reported.
+		{"condition with values, received text", `db.First(&domain.Note{}, in.Sort, text)`, 0, "", ""},
+		{"condition with values, parameter", `db.Find(&[]domain.Note{}, col, text)`, 0, "", ""},
+		{"condition with values, built", `db.First(&domain.Note{}, "text = '"+text+"' AND id = ?", n)`, 1, "passed to (*gorm.DB).First " + built, "keep the SQL constant"},
+		{"condition with values, named string", `db.First(&domain.Note{}, key, text)`, 0, "", ""},
+
+		// A string inside a value of an empty interface type.
+		{"condition, string converted to any", `db.First(&domain.Note{}, any(id))`, 1, "the string passed to (*gorm.DB).First " + cond, ""},
+		{"condition, string in a variable of type any", "var value any = id\n\tdb.First(&domain.Note{}, value)", 1, cond, ""},
+		{"condition, built string in a variable of type any", "var value any\n\tvalue = \"id = \" + id\n\tdb.First(&domain.Note{}, value)", 1, built, ""},
+		{"condition, number in a variable of type any", "var value any = n\n\tdb.First(&domain.Note{}, value)", 0, "", ""},
+		{"condition, named string converted to any", `db.First(&domain.Note{}, any(key))`, 0, "", ""},
+		{"condition, constant in a variable of type any", "var value any = \"done = 0\"\n\tdb.First(&domain.Note{}, value)", 0, "", ""},
+		{"condition, parameter of type any", `db.First(&domain.Note{}, anything)`, 0, "", ""},
+
+		// Methods called as method expressions.
+		{"method expression, sqlx Get", `_ = (*sqlx.DB).Get(x, &n, "SELECT count(*) FROM "+col)`, 1, "passed to (*sqlx.DB).Get " + built, ""},
+		{"method expression, pgx Exec", `_ = (*pgx.Conn).Exec(c, ctx, "DELETE FROM "+col)`, 1, "passed to (*pgx.Conn).Exec " + built, ""},
+		{"method expression, placeholder", `_ = (*sqlx.DB).Get(x, &n, "SELECT count(*) FROM notes WHERE text = ?", "a"+text)`, 0, "", ""},
+		{"method expression, constant", `_ = (*pgx.Conn).Exec(c, ctx, "DELETE FROM notes")`, 0, "", ""},
 
 		// pgx.
 		{"pgx Queue, built", `b.Queue("SELECT * FROM notes ORDER BY " + col)`, 1, "passed to (*pgx.Batch).Queue " + built, ""},
@@ -519,6 +545,9 @@ func TestSQLTextBuilders(t *testing.T) {
 		{"sqlx In", `_, _, _ = sqlx.In("SELECT * FROM "+col+" WHERE id IN (?)", ids)`, 1, "sqlx.In", ""},
 		{"sqlx Named", `_, _, _ = sqlx.Named("SELECT * FROM "+col+" WHERE id = :id", in)`, 1, "sqlx.Named", ""},
 		{"sqlx Rebind", `_ = sqlx.Rebind(1, "SELECT * FROM "+col+" WHERE id = ?")`, 1, "sqlx.Rebind", ""},
+		{"sqlx Preparex", `_ = sqlx.Preparex(x, "SELECT * FROM "+col)`, 1, "passed to sqlx.Preparex " + built, ""},
+		{"sqlx PreparexContext", `_ = sqlx.PreparexContext(ctx, x, "SELECT * FROM "+col)`, 1, "sqlx.PreparexContext", ""},
+		{"sqlx BindNamed", `_, _, _ = sqlx.BindNamed(1, "SELECT * FROM "+col+" WHERE id = :id", in)`, 1, "passed to sqlx.BindNamed " + built, ""},
 		{"sqlx method Rebind", `_ = x.Rebind("SELECT * FROM " + col + " WHERE id = ?")`, 1, "(*sqlx.DB).Rebind", ""},
 		{"sqlx method BindNamed", `_, _, _ = x.BindNamed("SELECT * FROM "+col+" WHERE id = :id", in)`, 1, "(*sqlx.DB).BindNamed", ""},
 		{"sqlx method Get", `_ = x.Get(&n, "SELECT count(*) FROM "+col)`, 1, "(*sqlx.DB).Get", ""},
@@ -554,6 +583,14 @@ func TestSQLTextBuilders(t *testing.T) {
 		{"squirrel Prefix", `_ = sq.Select("id").Prefix("WITH " + text)`, 1, "squirrel.Builder.Prefix", ""},
 		{"squirrel Suffix", `_ = sq.Select("id").Suffix("RETURNING " + col)`, 1, "squirrel.Builder.Suffix", ""},
 		{"squirrel Set", `_ = sq.Update("notes").Set("c_"+col, text)`, 1, "squirrel.Builder.Set", ""},
+		{"squirrel Case", `_ = sq.Case("c_" + col)`, 1, "passed to squirrel.Case " + built, ""},
+		{"squirrel When, condition", `_ = sq.Case().When("text = '"+text+"'", "1")`, 1, "squirrel.CaseBuilder.When", ""},
+		{"squirrel When, value", `_ = sq.Case().When("done = 1", "'"+text+"'")`, 1, "squirrel.CaseBuilder.When", ""},
+		{"squirrel Else", `_ = sq.Case().Else("'" + text + "'")`, 1, "squirrel.CaseBuilder.Else", ""},
+		{"squirrel Alias", `_ = sq.Alias(sq.Expr("count(*)"), "n_"+col)`, 1, "passed to squirrel.Alias " + built, ""},
+		{"squirrel FromSelect", `_ = sq.Select("id").FromSelect(sq.Select("id"), "t_"+col)`, 1, "squirrel.Builder.FromSelect", ""},
+		{"squirrel Case, constants", `_ = sq.Case("kind").When("1", "'note'").Else("'other'")`, 0, "", ""},
+		{"squirrel Alias, constant", `_ = sq.Alias(sq.Expr("count(*)"), "n")`, 0, "", ""},
 		{"squirrel, constant", `_ = sq.Select("id", "text").From("notes").Where("done = 0").OrderBy("id")`, 0, "", ""},
 		{"squirrel, placeholder", `_ = sq.Select("id").From("notes").Where("text = ?", "a"+text)`, 0, "", ""},
 		{"squirrel, map condition", `_ = sq.Select("id").From("notes").Where(sq.Eq{"text": "a" + text})`, 0, "", ""},
@@ -571,8 +608,28 @@ func TestSQLTextBuilders(t *testing.T) {
 		{"goqu identifier", `_ = goqu.I("c_" + col)`, 0, "", ""},
 		{"goqu, map condition", `_ = goqu.From("notes").Where(goqu.Ex{"text": "a" + text})`, 0, "", ""},
 	}
+	// Each diagnostic lies on the argument that holds the text.
+	at := map[string]string{
+		"gorm generics Exec, built":                   `"DELETE FROM`,
+		"gorm Expr, built":                            `"version + "`,
+		"condition, built":                            `"text = '"`,
+		"condition, parameter":                        "id)",
+		"condition, field":                            "in.ID",
+		"condition, Preload":                          "id)",
+		"condition with values, built":                `"text = '"`,
+		"condition, string converted to any":          "any(id)",
+		"condition, string in a variable of type any": "value)",
+		"method expression, pgx Exec":                 `"DELETE FROM "`,
+		"pgx Prepare, built SQL":                      `"SELECT * FROM notes ORDER BY "`,
+		"sqlx Get":                                    `"SELECT count(*)`,
+		"squirrel Columns":                            `"c_"`,
+		"squirrel When, value":                        `"'"+text`,
+		"squirrel Alias":                              `"n_"`,
+		"squirrel FromSelect":                         `"t_"`,
+		"goqu L, built":                               `"text = '"`,
+	}
 	f, extra := sinkApp(t)
-	runStmts(t, f, memory, params, "DOV701", cases, extra...)
+	runStmtsAt(t, f, memory, params, "DOV701", cases, at, extra...)
 }
 
 // TestBuilderCallsReachNoDatabase: a call that only builds SQL text is
@@ -698,6 +755,91 @@ func scope(db *gorm.DB, q string) *gorm.DB { return db.Where(q) }
 func byKey(db *gorm.DB, id string) { db.First(&domain.Note{}, id) }
 
 func where(c string) string { return "WHERE " + c }
+
+// Two functions that call each other and swap their parameters: p reaches
+// the statement only through shiftB and the q of a second call of shiftA.
+func (s *Store) shiftA(ctx context.Context, p, q string, n int) {
+	if n > 0 {
+		s.shiftB(ctx, p, n-1)
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, q)
+}
+
+func (s *Store) shiftB(ctx context.Context, x string, n int) { s.shiftA(ctx, "SELECT 1", x, n) }
+
+func (s *Store) ring1(ctx context.Context, q string, n int) { s.ring2(ctx, q, n) }
+
+func (s *Store) ring2(ctx context.Context, q string, n int) { s.ring3(ctx, q, n) }
+
+func (s *Store) ring3(ctx context.Context, q string, n int) {
+	if n > 0 {
+		s.ring1(ctx, q, n-1)
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, q)
+}
+
+func (s *Store) rebound(ctx context.Context, q string) {
+	text := strings.NewReplacer("?", "$1").Replace(q)
+	_, _ = s.db.ExecContext(ctx, text)
+}
+
+func (s *Store) unquoted(ctx context.Context, q string) {
+	text, err := strconv.Unquote(q)
+	if err != nil {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, text)
+}
+
+func (s *Store) fixed(ctx context.Context, q string) {
+	q = "SELECT 1"
+	_, _ = s.db.ExecContext(ctx, q)
+}
+
+func (s *Store) defaulted(ctx context.Context, q string) {
+	if q == "" {
+		q = "SELECT 1"
+	}
+	_, _ = s.db.ExecContext(ctx, q)
+}
+
+func (s *Store) trimmed(ctx context.Context, q string) {
+	q = strings.TrimSpace(q)
+	_, _ = s.db.ExecContext(ctx, q)
+}
+
+func (s *Store) counted(ctx context.Context, name string) {
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM notes LIMIT "+strconv.Itoa(len(name)))
+}
+
+func find(db *gorm.DB, id any) { db.First(&domain.Note{}, id) }
+
+func findAgain(db *gorm.DB, id any) { find(db, id) }
+
+func findText(db *gorm.DB, id string) { find(db, id) }
+
+func findWhere(db *gorm.DB, cond string, value any) { db.Find(&[]domain.Note{}, cond, value) }
+
+var noteColumns = "id, text"
+
+var sortColumns = map[string]string{"date": "created_at", "title": "title"}
+
+var listColumns = []string{"id", "text"}
+
+var joinedColumns = strings.Join(listColumns, ", ")
+
+var changedColumns = "id"
+
+func setColumns(c string) { changedColumns = c }
+
+var sharedColumns = []string{"id"}
+
+func columns() []string { return sharedColumns }
+
+// PublicColumns is exported: another package may change it.
+var PublicColumns = "id"
 `
 	const (
 		params = "s *Store, ctx context.Context, gdb *gorm.DB, in filter, text, col string, n int"
@@ -717,6 +859,47 @@ func where(c string) string { return "WHERE " + c }
 		{"wrapper runs it in a function literal", `_ = s.later(ctx, ` + del + `)`, 1, "(*memory.Store).later", ""},
 		{"recursive wrapper", `_ = s.retry(ctx, ` + del + `, 3)`, 1, "(*memory.Store).retry", ""},
 		{"wrappers that call each other", `s.pong(ctx, ` + del + `, 3)`, 1, "(*memory.Store).pong", ""},
+		{"wrappers that call each other, the other one", `s.ping(ctx, ` + del + `, 3)`, 1, "(*memory.Store).ping", ""},
+		{"ring of wrappers, first", `s.ring1(ctx, ` + del + `, 3)`, 1, "(*memory.Store).ring1", ""},
+		{"ring of wrappers, second", `s.ring2(ctx, ` + del + `, 3)`, 1, "(*memory.Store).ring2", ""},
+		{"ring of wrappers, third", `s.ring3(ctx, ` + del + `, 3)`, 1, "(*memory.Store).ring3", ""},
+		{"wrappers that swap their parameters, first", `s.shiftA(ctx, ` + del + `, "SELECT 1", 3)`, 1, "(*memory.Store).shiftA", ""},
+		{"wrappers that swap their parameters, second", `s.shiftA(ctx, "SELECT 1", ` + del + `, 3)`, 1, "(*memory.Store).shiftA", ""},
+		{"wrappers that swap their parameters, both", `s.shiftA(ctx, ` + del + `, ` + del + `, 3)`, 2, "(*memory.Store).shiftA", ""},
+		{"wrappers that swap their parameters, the other one", `s.shiftB(ctx, ` + del + `, 3)`, 1, "(*memory.Store).shiftB", ""},
+		{"wrapper copies the text with a method", `s.rebound(ctx, ` + del + `)`, 1, "(*memory.Store).rebound", ""},
+		{"wrapper copies the text with a function that also returns an error", `s.unquoted(ctx, ` + del + `)`, 1, "(*memory.Store).unquoted", ""},
+		{"wrapper gives a default to its parameter", `s.defaulted(ctx, ` + del + `)`, 1, "(*memory.Store).defaulted", ""},
+		{"wrapper assigns to its parameter from itself", `s.trimmed(ctx, ` + del + `)`, 1, "(*memory.Store).trimmed", ""},
+		{"method expression of database/sql", `_, _ = (*sql.DB).ExecContext(s.db, ctx, ` + del + `)`, 1, "passed to (*sql.DB).ExecContext is built", ""},
+		{"wrapper overwrites its parameter", `s.fixed(ctx, ` + del + `)`, 0, "", ""},
+		{"wrapper uses only the length of its parameter", `s.counted(ctx, "a"+text)`, 0, "", ""},
+
+		// A value of an empty interface type that reaches an inline condition.
+		{"condition wrapper, string", `find(gdb, text)`, 1, "the string passed to memory.find, which uses it as a condition, runs as SQL", "GORM runs a string in that place as SQL text"},
+		{"condition wrapper, field", `find(gdb, in.Sort)`, 1, "memory.find, which uses it as a condition", ""},
+		{"condition wrapper, built string", `find(gdb, "id-"+text)`, 1, "memory.find, which uses it as a condition", ""},
+		{"condition wrapper of a wrapper", `findAgain(gdb, col)`, 1, "memory.findAgain, which uses it as a condition", ""},
+		{"condition wrapper, string converted", `find(gdb, any(text))`, 1, "memory.find", ""},
+		{"condition wrapper, number", `find(gdb, n)`, 0, "", ""},
+		{"condition wrapper, constant", `find(gdb, "1")`, 0, "", ""},
+		{"condition wrapper, number as text", `find(gdb, strconv.Itoa(n))`, 0, "", ""},
+		{"condition wrapper, directive", `find(gdb, text) //dovela:trustedsql the caller checks that the key is a number`, 0, "", ""},
+		{"condition wrapper with a string parameter, built", `findText(gdb, "id-"+text)`, 1, "memory.findText, which runs it as SQL", ""},
+		{"condition wrapper with a string parameter, received", `findText(gdb, text)`, 0, "", ""},
+		{"wrapper of a condition with values, built", `findWhere(gdb, "text = '"+text+"'", n)`, 1, "memory.findWhere, which runs it as SQL", ""},
+		{"wrapper of a condition with values, placeholder", `findWhere(gdb, "text = ?", text)`, 0, "", ""},
+
+		// Package-level variables that always hold constants are safe text.
+		{"package variable", `_ = s.exec(ctx, "SELECT "+noteColumns+" FROM notes")`, 0, "", ""},
+		{"package variable in a statement", `_, _ = s.db.QueryContext(ctx, "SELECT "+noteColumns+" FROM notes")`, 0, "", ""},
+		{"package map of constants", "c, ok := sortColumns[col]\n\tif !ok {\n\t\treturn\n\t}\n\t_ = s.exec(ctx, \"SELECT id FROM notes ORDER BY \"+c)", 0, "", ""},
+		{"package list of constants, joined", `_ = s.exec(ctx, "SELECT "+strings.Join(listColumns, ", ")+" FROM notes")`, 0, "", ""},
+		{"package variable made from another", `_ = s.exec(ctx, "SELECT "+joinedColumns+" FROM notes")`, 0, "", ""},
+		{"package variable as an inline condition", `gdb.First(&domain.Note{}, noteColumns)`, 0, "", ""},
+		{"package variable that a function changes", `_ = s.exec(ctx, "SELECT "+changedColumns+" FROM notes")`, 1, "", ""},
+		{"package list that a function hands out", `_ = s.exec(ctx, "SELECT "+strings.Join(sharedColumns, ", ")+" FROM notes")`, 1, "", ""},
+		{"exported package variable", `_ = s.exec(ctx, "SELECT "+PublicColumns+" FROM notes")`, 1, "", ""},
 		{"wrapper that only calls itself", `s.forever(ctx, ` + del + `)`, 0, "", ""},
 		{"GORM wrapper", `_ = scope(gdb, "text = '"+text+"'")`, 1, "memory.scope", ""},
 		{"wrapper of an inline condition", `byKey(gdb, "note-"+text)`, 1, "memory.byKey, which runs it as SQL", ""},
@@ -738,17 +921,29 @@ func where(c string) string { return "WHERE " + c }
 		{"function value", "f := s.exec\n\t_ = f(ctx, " + del + ")", 0, "", ""},
 	}
 	f := testmod.Base()
-	f.Replace(t, memory, "\t\"context\"\n\n\t\"example.com/notes/internal/domain\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n\t\"strings\"\n\n\t\"example.com/notes/internal/domain\"\n\t\"gorm.io/gorm\"\n")
+	f.Replace(t, memory, "\t\"context\"\n\n\t\"example.com/notes/internal/domain\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n\t\"strconv\"\n\t\"strings\"\n\n\t\"example.com/notes/internal/domain\"\n\t\"gorm.io/gorm\"\n")
 	f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\ttable string\n}")
 	f[memory] += "\ntype filter struct{ Sort string }\n" + wrappers
-	res := runStmts(t, f, memory, params, "DOV701", cases, withLibs(t, f, "gorm")...)
+	// Each diagnostic lies on the argument that holds the text.
+	at := map[string]string{
+		"wrapper method":                                   `"DELETE FROM`,
+		"three levels, other position":                     `"DELETE FROM`,
+		"method expression":                                `"DELETE FROM`,
+		"wrappers that swap their parameters, first":       `"DELETE FROM`,
+		"wrappers that swap their parameters, second":      `"DELETE FROM`,
+		"condition wrapper, string":                        "text)",
+		"condition wrapper, string converted":              "any(text)",
+		"condition wrapper with a string parameter, built": `"id-"`,
+	}
+	res := runStmtsAt(t, f, memory, params, "DOV701", cases, at, withLibs(t, f, "gorm")...)
 
 	// Inside the wrappers, the call that runs the text keeps the check of
 	// v1.2.0: count reads a field, limited and paged add to their parameter.
-	// The inline condition of byKey is new. No other wrapper is reported.
+	// The inline condition of byKey is new, and so is the string that
+	// findText hands to find. No other wrapper is reported.
 	inside := map[string]int{}
 	for _, d := range diagnosticsOf(res, "DOV701") {
-		for _, name := range []string{"(s *Store) count", "(s *Store) limited", "(s *Store) paged", "byKey"} {
+		for _, name := range []string{"(s *Store) count", "(s *Store) limited", "(s *Store) paged", "byKey", "findText"} {
 			from := 1 + strings.Count(f[memory][:strings.Index(f[memory], "func "+name+"(")], "\n")
 			if d.Pos.Filename == memory && d.Pos.Line >= from && d.Pos.Line <= from+2 {
 				inside[name]++
@@ -759,11 +954,11 @@ func where(c string) string { return "WHERE " + c }
 	for _, c := range cases {
 		want += c.want
 	}
-	if len(inside) != 4 || inside["(s *Store) count"] != 1 || inside["(s *Store) limited"] != 1 || inside["(s *Store) paged"] != 1 || inside["byKey"] != 1 {
-		t.Errorf("diagnostics inside the wrappers = %v, want one in count, limited, paged and byKey", inside)
+	if len(inside) != 5 || inside["(s *Store) count"] != 1 || inside["(s *Store) limited"] != 1 || inside["(s *Store) paged"] != 1 || inside["byKey"] != 1 || inside["findText"] != 1 {
+		t.Errorf("diagnostics inside the wrappers = %v, want one in count, limited, paged, byKey and findText", inside)
 	}
-	if got := diagnosticsOf(res, "DOV701"); len(got) != want+4 {
-		t.Errorf("%d DOV701 diagnostics in all, want %d: %v", len(got), want+4, got)
+	if got := diagnosticsOf(res, "DOV701"); len(got) != want+5 {
+		t.Errorf("%d DOV701 diagnostics in all, want %d: %v", len(got), want+5, got)
 	}
 
 	t.Run("through a port", func(t *testing.T) {
@@ -913,6 +1108,36 @@ type layout struct{ Password string }
 func (layout) Format(pattern string) string { return pattern }
 
 func (layout) String(lang string) string { return lang }
+
+type jsonText string
+
+func (jsonText) MarshalJSON() ([]byte, error) { return []byte("\"***\""), nil }
+
+type jsonField struct {
+	Name     string
+	Password jsonText
+}
+
+type jsonPointerField struct {
+	Name     string
+	Password *jsonText
+}
+
+type pinned struct{ PIN *int }
+
+type goStringed struct{ Password string }
+
+func (goStringed) GoString() string { return "***" }
+
+type formatted struct{ Password string }
+
+func (formatted) Format(f fmt.State, verb rune) {}
+
+type pointerStringed struct{ Password string }
+
+func (*pointerStringed) String() string { return "***" }
+
+type holdsStringed struct{ Owner *pointerStringed }
 `
 	return f, withLibs(t, f, "zap", "zerolog", "logrus")
 }
@@ -953,6 +1178,28 @@ func TestLogSinks(t *testing.T) {
 		{"fmt Fprintf to the standard output", `fmt.Fprintf(os.Stdout, "%s\n", token)`, 1, "", ""},
 		{"slog map literal", `slog.Info("login", "form", map[string]any{"user": acc.Name, "password": v})`, 1, secret + " (password)", ""},
 
+		// A value named like a secret in a map literal, under any key.
+		{"logrus WithFields, named value", `logrus.WithFields(logrus.Fields{"auth": token}).Info("login")`, 1, secret + " (token)", ""},
+		{"logrus WithFields, named field", `logrus.WithFields(logrus.Fields{"user": acc.Name, "auth": acc.Password}).Info("login")`, 1, secret + " (Password)", ""},
+		{"logrus WithFields, named value under a secret key", `logrus.WithFields(logrus.Fields{"password": token}).Info("login")`, 1, secret + " (password)", ""},
+		{"slog map literal, named value", `slog.Info("login", "form", map[string]any{"auth": token})`, 1, secret + " (token)", ""},
+		{"zap Any map literal, named value", `logger.Info("login", zap.Any("form", map[string]any{"auth": token}))`, 1, secret + " (token)", ""},
+		{"fmt map literal, named value", `fmt.Println(map[string]string{"auth": token})`, 1, secret + " (token)", ""},
+		{"map literal in a map literal", `logrus.WithFields(logrus.Fields{"form": map[string]any{"password": v, "auth": token}}).Info("login")`, 2, secret, ""},
+		{"map literal, named value marked", "//dovela:logsafe it is the name of the token, not the token\n\tlogrus.WithFields(logrus.Fields{\"auth\": token}).Info(\"login\")", 0, "", ""},
+		{"map literal, named value that is redacted", `logrus.WithFields(logrus.Fields{"auth": token != ""}).Info("login")`, 0, "", ""},
+		{"map in a variable", "fields := logrus.Fields{\"password\": v}\n\tlogrus.WithFields(fields).Info(\"login\")", 0, "", ""},
+
+		// Package fmt prints the address of a pointer to text, and the verb
+		// decides which methods it calls.
+		{"pointer in fmt", `fmt.Println("token", &v)`, 0, "", ""},
+		{"pointer in zap Any", `logger.Info("login", zap.Any("token", &v))`, 1, secret + " (token)", ""},
+		{"type of the value in fmt", `fmt.Printf("%T\n", password)`, 0, "", ""},
+		{"masked value in fmt, %v", `fmt.Printf("%s: %v\n", "password", pw)`, 0, "", ""},
+		{"masked value in fmt, %#v", `fmt.Printf("%s: %#v\n", "password", pw)`, 1, secret + " (password)", ""},
+		{"masked value in fmt, %d", `fmt.Printf("%s: %d\n", "password", pw)`, 1, secret + " (password)", ""},
+		{"masked value in zap sugared Infof, %#v", `sugar.Infof("%s: %#v", "password", pw)`, 1, secret + " (password)", ""},
+
 		{"fmt Fprintf to another writer", `fmt.Fprintf(w, "%s", token)`, 0, "", ""},
 		{"fmt Sprintf", `_ = fmt.Sprintf("%s", token)`, 0, "", ""},
 		{"fmt Errorf", `_ = fmt.Errorf("bad token %s", token)`, 0, "", ""},
@@ -965,7 +1212,7 @@ func TestLogSinks(t *testing.T) {
 		{"boolean", `logger.Info("login", zap.Bool("password", v != ""))`, 0, "", ""},
 		{"message, not a key", `logger.Info("password changed", zap.String("user", v))`, 0, "", ""},
 		{"map literal with redacted values", `logrus.WithFields(logrus.Fields{"password": "***", "token": v != ""}).Info("login")`, 0, "", ""},
-		{"map literal without secret keys", `logrus.WithFields(logrus.Fields{"user": v, "note": pin}).Info("login")`, 0, "", ""},
+		{"map literal without secret keys", `logrus.WithFields(logrus.Fields{"user": v, "note": len(v)}).Info("login")`, 0, "", ""},
 		{"statement marked", "//dovela:logsafe it is a fingerprint, not the token\n\tlogger.Info(\"login\", zap.String(\"token\", v))", 0, "", ""},
 		{"statement marked at its end", `fmt.Println(password) //dovela:logsafe a command of the operator prints it`, 0, "", ""},
 
@@ -977,8 +1224,23 @@ func TestLogSinks(t *testing.T) {
 		{"masked value in logrus", `logrus.WithField("password", pw).Info("login")`, 1, "", ""},
 		{"masked value converted", `logger.Info("login", zap.String("password", string(pw)))`, 1, "", ""},
 	}
+	// Each diagnostic lies on the value, not on its key.
+	at := map[string]string{
+		"zap String":                       "v))",
+		"zap named value":                  "password))",
+		"zap sugared Infow":                "v)",
+		"zerolog Str":                      "v)",
+		"logrus WithField":                 "v)",
+		"fmt Println":                      "password)",
+		"fmt Print with a key":             "v)",
+		"slog map literal":                 "v})",
+		"logrus WithFields, named value":   "token}",
+		"logrus WithFields, named field":   "acc.Password}",
+		"zap Any map literal, named value": "token}",
+		"masked value in fmt, %#v":         "pw)",
+	}
 	f, extra := logApp(t)
-	runStmts(t, f, memory, logParams, "DOV703", cases, extra...)
+	runStmtsAt(t, f, memory, logParams, "DOV703", cases, at, extra...)
 }
 
 // TestLogWholeValues: a logged value whose type has fields named like
@@ -1012,7 +1274,10 @@ func TestLogWholeValues(t *testing.T) {
 		{"zerolog Msgf", `zl.Info().Msgf("login %+v", acc)`, 1, whole, "a String method"},
 		{"logrus WithField", `logrus.WithField("account", acc).Info("login")`, 1, whole, "log only the fields that are needed; if the field is not a secret, mark it //dovela:logsafe, or mark the statement"},
 		{"logrus WithFields", `logrus.WithFields(logrus.Fields{"account": acc, "password": "***"}).Info("login")`, 1, whole, "log only the fields that are needed"},
-		{"slog map literal", `slog.Info("login", "form", map[string]any{"account": acc, "n": pin})`, 1, whole, "LogValue"},
+		{"slog map literal", `slog.Info("login", "form", map[string]any{"account": acc, "n": len(v)})`, 1, whole, "LogValue"},
+		{"map that is not a literal", `slog.Info("login", "holders", deep{}.In)`, 1, "type map[string][]*memory.holder " + whole + " (account.Password)", "log only the fields that are needed"},
+		{"struct without a name", `slog.Info("login", "form", struct{ Password string }{v})`, 1, "type struct{Password string} " + whole + " (struct.Password)", "log only the fields that are needed"},
+		{"local type", "type form struct{ Token string }\n\tslog.Info(\"login\", \"form\", form{v})", 1, "(form.Token)", "log only the fields that are needed"},
 		{"logrus Infof", `logrus.Infof("login %+v", acc)`, 1, whole, "a String method"},
 
 		{"field marked", `slog.Info("part", "part", marked{PIN: v, Salt: v})`, 0, "", ""},
@@ -1024,8 +1289,44 @@ func TestLogWholeValues(t *testing.T) {
 		{"domain type without secrets", `slog.Info("note", "note", domain.Note{})`, 0, "", ""},
 		{"named field reported once", `slog.Info("login", "password", acc.Password)`, 1, "a value that looks like a secret (password)", ""},
 	}
+	// Each diagnostic lies on the logged value.
+	at := map[string]string{
+		"struct":            "acc)",
+		"pointer":           "&acc",
+		"attribute":         "acc))",
+		"two values":        "",
+		"fmt":               "acc)",
+		"zap Any":           "acc))",
+		"logrus WithFields": "acc,",
+		"slog map literal":  "acc,",
+	}
+	delete(at, "two values") // two places
 	f, extra := logApp(t)
-	runStmts(t, f, memory, logParams, "DOV703", cases, extra...)
+	res := runStmtsAt(t, f, memory, logParams, "DOV703", cases, at, extra...)
+	// The hint names a method only for a type that can have one: not for a
+	// slice, a map, a struct without a name or a type declared in a function.
+	const method = "give the type a "
+	named, other := 0, 0
+	for _, d := range diagnosticsOf(res, "DOV703") {
+		if !strings.Contains(d.Message, whole) {
+			continue
+		}
+		unnamed := false
+		for _, part := range []string{"type []", "type map[", "type struct{", "type memory.form "} {
+			unnamed = unnamed || strings.Contains(d.Message, part)
+		}
+		switch {
+		case unnamed && strings.Contains(d.Hint, method):
+			t.Errorf("the hint gives a method to a type that cannot have one: %s", d)
+		case unnamed:
+			other++
+		case strings.Contains(d.Hint, method):
+			named++
+		}
+	}
+	if named == 0 || other < 4 {
+		t.Errorf("%d hints with a method and %d without one for the types that cannot have it, want some and at least 4", named, other)
+	}
 }
 
 // TestLogWriters: a method of the type of a logged value stops DOV703 only
@@ -1086,6 +1387,68 @@ func TestLogWriters(t *testing.T) {
 		{"embedded struct in zerolog Interface", `zl.Info().Interface("account", embedder{}).Msg("login")`, 1, "(account.Password)", ""},
 		{"unexported secret field in fmt", `fmt.Println(hidden{})`, 1, "", ""},
 		{"secret field hidden from JSON in fmt", `fmt.Println(dashed{})`, 1, "", ""},
+
+		// A field whose type has MarshalJSON: only encoding/json calls it.
+		{"field with MarshalJSON in fmt", `fmt.Printf("%+v\n", jsonField{})`, 1, "(jsonField.Password)", ""},
+		{"field with MarshalJSON in package log", `log.Printf("%+v", jsonField{})`, 1, "(jsonField.Password)", ""},
+		{"field with MarshalJSON in slog", `slog.Info("login", "account", jsonField{})`, 1, "(jsonField.Password)", ""},
+		{"field with MarshalJSON in logrus WithField", `logrus.WithField("account", jsonField{}).Info("login")`, 1, "(jsonField.Password)", ""},
+		{"field with MarshalJSON in zap sugared Infof", `sugar.Infof("login %+v", jsonField{})`, 1, "(jsonField.Password)", ""},
+		{"field with MarshalJSON in zap Any", `logger.Info("login", zap.Any("account", jsonField{}))`, 0, "", ""},
+		{"field with MarshalJSON in zap Reflect", `logger.Info("login", zap.Reflect("account", jsonField{}))`, 0, "", ""},
+		{"field with MarshalJSON in zerolog Interface", `zl.Info().Interface("account", jsonField{}).Msg("login")`, 0, "", ""},
+		// Behind a pointer, package fmt prints an address and encoding/json
+		// calls the method.
+		{"pointer field with MarshalJSON in slog", `slog.Info("login", "account", jsonPointerField{})`, 0, "", ""},
+		{"pointer field with MarshalJSON in fmt", `fmt.Println(jsonPointerField{})`, 0, "", ""},
+
+		// Package fmt follows a pointer only when it is the value that it
+		// was given, and prints the address of any other. encoding/json
+		// follows every pointer.
+		{"pointer in fmt", `fmt.Println(&acc)`, 1, "type *memory.account has fields", ""},
+		{"pointer to a slice in fmt", `fmt.Println(&[]account{acc})`, 1, "(account.Password)", ""},
+		{"pointer in a struct in fmt", `fmt.Println(holder{Owner: &acc})`, 0, "", ""},
+		{"pointer in a struct in package log", `log.Printf("%+v", holder{Owner: &acc})`, 0, "", ""},
+		{"pointer in a struct in zap sugared Infof", `sugar.Infof("%+v", holder{Owner: &acc})`, 0, "", ""},
+		{"pointer in a slice in fmt", `fmt.Println([]*account{&acc})`, 0, "", ""},
+		{"pointer in a map in fmt", `fmt.Println(map[string]*account{"a": &acc})`, 0, "", ""},
+		{"pointer to a pointer in fmt", "p := &acc\n\tfmt.Println(&p)", 0, "", ""},
+		{"pointer in a map literal in fmt", `fmt.Println(map[string]any{"account": &acc})`, 0, "", ""},
+		{"pointer in a map literal in logrus", `logrus.WithFields(logrus.Fields{"account": &acc}).Info("login")`, 1, "(account.Password)", ""},
+		{"pointer in a struct in slog", `slog.Info("login", "holder", holder{Owner: &acc})`, 1, "(account.Password)", ""},
+		{"pointer in a struct in zap Any", `logger.Info("login", zap.Any("holder", holder{Owner: &acc}))`, 1, "(account.Password)", ""},
+		{"pointer in a slice in zerolog Interface", `zl.Info().Interface("accounts", []*account{&acc}).Msg("login")`, 1, "(account.Password)", ""},
+		{"secret behind a pointer field in fmt", `fmt.Println(pinned{})`, 0, "", ""},
+		{"secret behind a pointer field in slog", `slog.Info("part", "part", pinned{})`, 1, "(pinned.PIN)", ""},
+		{"String on a pointer in a struct in fmt", `fmt.Println(holdsStringed{})`, 0, "", ""},
+		{"String on a pointer in a struct in slog", `slog.Info("login", "holder", holdsStringed{})`, 1, "(pointerStringed.Password)", ""},
+
+		// The verb decides which methods package fmt calls.
+		{"String and %v", `fmt.Printf("%v %s %q\n", stringed{}, stringed{}, stringed{})`, 0, "", ""},
+		{"String and %+v", `fmt.Printf("%+v\n", stringed{})`, 0, "", ""},
+		{"String and %#v", `fmt.Printf("%#v\n", stringed{})`, 1, "(stringed.Password)", "log only the fields"},
+		{"String and %#v in package log", `log.Printf("account: %#v", stringed{})`, 1, "(stringed.Password)", ""},
+		{"String and %#v in zap sugared Infof", `sugar.Infof("account: %#v", stringed{})`, 1, "", ""},
+		{"String and %#v in zerolog Msgf", `zl.Info().Msgf("account: %#v", stringed{})`, 1, "", ""},
+		{"String and %#v in logrus Infof", `logrus.Infof("account: %#v", stringed{})`, 1, "", ""},
+		{"String and %d", `fmt.Printf("%d\n", stringed{})`, 1, "", ""},
+		{"String and %#v below the argument", `fmt.Printf("%#v\n", wrapsExported{})`, 1, "(stringed.Password)", ""},
+		{"Error and %#v", `fmt.Printf("%#v\n", failed{})`, 1, "", ""},
+		{"GoString and %#v", `fmt.Printf("%#v\n", goStringed{})`, 0, "", ""},
+		{"GoString and %v", `fmt.Printf("%v\n", goStringed{})`, 1, "", ""},
+		{"Format and %#v", `fmt.Printf("%#v %d\n", formatted{}, formatted{})`, 0, "", ""},
+		{"Format in fmt", `fmt.Println(formatted{})`, 0, "", ""},
+		{"type of the value", `fmt.Printf("%T\n", acc)`, 0, "", ""},
+		{"type and value", `fmt.Printf("%T %v\n", acc, stringed{})`, 0, "", ""},
+		{"width from an operand", `fmt.Printf("%*d %v\n", 5, 42, stringed{})`, 0, "", ""},
+		{"precision from an operand", `fmt.Printf("%.*f %#v\n", 2, 1.5, stringed{})`, 1, "", ""},
+		{"operand index, %#v", `fmt.Printf("%[2]v %[1]#v\n", stringed{}, valued{})`, 2, "", ""},
+		{"operand index, %v", `fmt.Printf("%[2]d %[1]v\n", stringed{}, 42)`, 0, "", ""},
+		{"operand used twice", `fmt.Printf("%[1]v %[1]#v\n", stringed{})`, 1, "", ""},
+		{"percent sign", `fmt.Printf("100%% %v\n", stringed{})`, 0, "", ""},
+		{"operand without a verb", `fmt.Printf("account\n", stringed{})`, 0, "", ""},
+		{"format that is not a constant", `fmt.Printf(v, stringed{})`, 0, "", ""},
+		{"key-value method with a message", `sugar.Infow("account: %#v", "account", stringed{})`, 0, "", ""},
 	}
 	f, extra := logApp(t)
 	runStmts(t, f, memory, logParams, "DOV703", cases, extra...)
@@ -1175,6 +1538,69 @@ func TestV12ApplicationsKeepTheirErrors(t *testing.T) {
 			}
 			if analyzer.HasErrors(res.Diagnostics) || res.Manifest == nil {
 				t.Errorf("the application no longer passes: %v", res.Diagnostics)
+			}
+		})
+	}
+}
+
+// TestLogCookieInputWhole: logging the whole input reports the fields that
+// a cookie is bound to, whatever their names (DOV703).
+func TestLogCookieInputWhole(t *testing.T) {
+	t.Parallel()
+	const session = "\t// The session.\n\tSession string `cookie:\"sid\"`"
+	for name, c := range map[string]struct {
+		field, log string
+		want       string // a part of the message, or "" for no diagnostic
+	}{
+		"value":         {session, `slog.Info("renew", "in", in)`, "the logged value of type rest.GetNoteInput has fields that look like secrets (the cookie sid in GetNoteInput.Session), and the log gets them"},
+		"pointer":       {session, `slog.Info("renew", "in", &in)`, "type *rest.GetNoteInput has fields that look like secrets (the cookie sid in GetNoteInput.Session)"},
+		"fmt":           {session, `fmt.Printf("%+v\n", in)`, "(the cookie sid in GetNoteInput.Session)"},
+		"Cookie header": {"\t// The cookies.\n\tRaw string `header:\"Cookie\"`", `slog.Info("renew", "in", in)`, "(the whole Cookie header in GetNoteInput.Raw)"},
+		"a header":      {"\t// The session.\n\tSession string `header:\"X-Session\"`", `slog.Info("renew", "in", in)`, ""},
+		"field marked":  {"\t// The theme.\n\t//dovela:logsafe it is a public preference\n\tTheme string `cookie:\"theme\"`", `slog.Info("renew", "in", in)`, ""},
+		"statement":     {session, "//dovela:logsafe the session is a public preference\n\tslog.Info(\"renew\", \"in\", in)", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := withInput(t, c.field, "")
+			f.Replace(t, rest, "\t\"context\"\n", "\t\"context\"\n\t\"fmt\"\n\t\"log/slog\"\n")
+			f.Replace(t, rest, "\tn, err := h.notes.Note(ctx, in.ID)", "\t_, _ = fmt.Sprint, slog.Default\n\t"+c.log+"\n\tn, err := h.notes.Note(ctx, in.ID)")
+			res := run(t, f)
+			got := diagnosticsOf(res, "DOV703")
+			switch {
+			case analyzer.HasErrors(res.Diagnostics):
+				t.Errorf("unexpected errors: %v", res.Diagnostics)
+			case c.want == "" && len(got) != 0:
+				t.Errorf("DOV703: %v, want none", got)
+			case c.want != "" && (len(got) != 1 || !strings.Contains(got[0].Message, c.want) || got[0].Severity != analyzer.Warning):
+				t.Errorf("DOV703: %v, want one warning with %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestSQLTextMethodExpression: a GORM method called as a method expression
+// is checked like the method call (DOV701). The call also gets the error of
+// a query outside the unit of work, as in v1.2.0, so it has a test of its own.
+func TestSQLTextMethodExpression(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		stmt, want string
+	}{
+		"built text":     {`(*gorm.DB).Where(db, "text = '"+text+"'")`, "the SQL text passed to (*gorm.DB).Where is built from values that are not constants"},
+		"bare condition": {`(*gorm.DB).First(db, &domain.Note{}, text)`, "the string passed to (*gorm.DB).First as a condition runs as SQL"},
+		"constant":       {`(*gorm.DB).Where(db, "done = 0")`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, extra := sinkApp(t)
+			f[memory] += "\nfunc expression(db *gorm.DB, text string) {\n\t" + c.stmt + "\n}\n"
+			got := diagnosticsOf(run(t, f, extra...), "DOV701")
+			switch {
+			case c.want == "" && len(got) != 0:
+				t.Errorf("DOV701: %v, want none", got)
+			case c.want != "" && (len(got) != 1 || !strings.Contains(got[0].Message, c.want) || got[0].Severity != analyzer.Warning):
+				t.Errorf("DOV701: %v, want one warning with %q", got, c.want)
 			}
 		})
 	}
