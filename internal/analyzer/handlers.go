@@ -484,6 +484,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 	a.fileDirectives(r, fileDs)
 	a.uploadDirectives(r, acceptDs)
 	a.replyDirectives(r, replyDs, headerDs)
+	a.limitDirectives(r, ds)
 	if r.Input != nil {
 		a.checkPathParams(rd, ep, r.Input)
 	} else if len(pathParams(path)) > 0 {

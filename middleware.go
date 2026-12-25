@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 	"github.com/LautaroTiamat/dovela/internal/jsonopt"
 	"github.com/LautaroTiamat/dovela/internal/kinds"
@@ -95,6 +94,12 @@ type requestInfo struct {
 	base context.Context
 	// observing are the contexts each observer returned; nil with fewer than two.
 	observing []context.Context
+	// opts are the options of the route that took the request (routeopts.go);
+	// nil before a route takes it.
+	opts *routeOptions
+	// limit names the limit that refused the request with a 429, for the
+	// access log.
+	limit string
 }
 
 func info(ctx context.Context) *requestInfo {
@@ -275,7 +280,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			// Calls from transports without a network peer (Server.Invoke
 			// with no RemoteAddr) have no address to limit.
 			if limiter != nil && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && (inv == nil || !inv.internal) {
-				if ok, retry := s.allow(r.Context(), limiter, clientkey.Of(ri.ip)); !ok {
+				if ok, retry := s.allow(r.Context(), limiter, s.clientKey(ri.ip)); !ok {
 					hdr.Set("Retry-After", strconv.Itoa(retry))
 					s.writeError(sw, r, errRateLimited)
 					return
@@ -664,6 +669,9 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	}
 	if ri.authErr != "" {
 		attrs = append(attrs, slog.String("auth_error", ri.authErr))
+	}
+	if ri.limit != "" {
+		attrs = append(attrs, slog.String("limit", ri.limit))
 	}
 	if ri.stream != nil {
 		attrs = append(attrs, streamAttrs(ri.stream)...)

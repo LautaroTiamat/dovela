@@ -157,7 +157,7 @@ var replayedHeaders = []string{"Content-Type", "Content-Language", "Content-Enco
 
 // idempotentHandle wraps the handler of a POST or PATCH route with
 // idempotency keys, or returns nil when they do not apply.
-func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Request) error {
+func (s *Server) idempotentHandle(r Route, opts *routeOptions) func(http.ResponseWriter, *http.Request) error {
 	cfg := s.settings.idempotency
 	if cfg == nil || (r.Method != http.MethodPost && r.Method != http.MethodPatch) {
 		return nil
@@ -198,8 +198,8 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		}
 	}
 	// Claims expire on their own when a replica dies mid-request; no request
-	// outlives the write timeout.
-	lock := min(s.settings.timeouts.Write, cfg.ttl)
+	// outlives the write timeout, or the one of its endpoint.
+	lock := min(s.writeBound(opts), cfg.ttl)
 	next := r.Handle
 	return func(w http.ResponseWriter, req *http.Request) error {
 		vals := req.Header.Values("Idempotency-Key")

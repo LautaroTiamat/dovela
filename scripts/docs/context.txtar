@@ -433,6 +433,31 @@ type TillInput struct{ After string }
 func toStockChange(domain.StockChange) StockChange { return StockChange{} }
 -- docs/RESILIENCE.md: redisdovela.Setup(svc, c.Redis) --
 type Config struct{ Redis redisdovela.Settings }
+-- docs/RESILIENCE.md: h.reports.Export(ctx, in.Year) --
+type ReportHandler struct{ reports Reports }
+
+type Reports interface {
+	Export(ctx context.Context, year int) (dovela.File, error)
+	Import(ctx context.Context, data []byte) (ImportResult, error)
+	Search(ctx context.Context, query string) (SearchResult, error)
+}
+
+type ExportInput struct{ Year int }
+type ImportInput struct{ File dovela.Upload }
+type ImportResult struct{ Imported int }
+type SearchInput struct{ Query string }
+type SearchResult struct{ Titles []string }
+-- docs/RESILIENCE.md: h.profiles.SetAvatar(ctx --
+type ProfileHandler struct{ profiles Profiles }
+
+type Profiles interface {
+	SetAvatar(ctx context.Context, contentType string, data []byte) error
+	AddNote(ctx context.Context, text string) (Note, error)
+}
+
+type AvatarInput struct{ File dovela.Upload }
+type CreateNoteInput struct{ Body struct{ Text string } }
+type Note struct{ Text string }
 -- docs/RULES.md: ORDER BY "+column --
 var q *sql.DB
 var column string

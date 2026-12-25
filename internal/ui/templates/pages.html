@@ -134,6 +134,7 @@
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
       {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
       {{if .IdempotencyKey}}<li class="chip">{{$.Icon "key"}}<span>{{$.T "ep.idem"}}</span></li>{{end}}
+      {{range $.LimitChips .}}<li class="chip">{{if .Size}}{{$.Icon "upload"}}{{else}}{{$.Icon "clock"}}{{end}}<span>{{.Text}}</span></li>{{end}}
     </ul>
   </header>
 

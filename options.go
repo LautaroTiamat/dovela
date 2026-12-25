@@ -152,6 +152,8 @@ type settings struct {
 	// Memory (memory.go): MEMORY_*, HTTP_BODY_MEMORY and HTTP_SOCKET_BUFFER.
 	memory memoryConfig
 	errs   []error
+	// HTTP_MAX_IN_FLIGHT_PER_CLIENT (clientlimits.go).
+	maxInFlightPerClient int
 }
 
 func defaultSettings() settings {

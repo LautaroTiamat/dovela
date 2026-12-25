@@ -150,6 +150,10 @@ var ruleCases = []struct {
 		f["internal/rest/import.go"] = restSource("", "// ImportInput is the input of Import.\ntype ImportInput struct {\n\tFile dovela.Upload `body:\"\"`\n}\n\n// Import imports notes.\n//\n//dovela:route POST /import\nfunc (h *NoteHandler) Import(ctx context.Context, in ImportInput) error { return nil }\n")
 		return nil
 	}},
+	{"DOV118", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, rest, "//dovela:route GET", "//dovela:timeout 2h\n//dovela:route GET")
+		return nil
+	}},
 	{"DOV116", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, rest, "\tID int64 `path:", "\tRaw string `header:\"Cookie\"`\n\tID int64 `path:")
 		return nil

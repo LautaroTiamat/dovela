@@ -10,12 +10,14 @@ Un servicio debe seguir siendo útil cuando fallan los sistemas que lo rodean. L
 | Una ráfaga que necesitaría más memoria de la que tiene el contenedor | La guarda de memoria: `MEMORY_GUARD`, activada por defecto | `503 overloaded` |
 | Un cliente que envía demasiadas solicitudes | Límites de solicitudes (rate limits) por IP y por llamador, compartidos entre réplicas con `contrib/redisdovela` | `429 rate_limited` |
 | Una solicitud que tarda demasiado | Timeouts: `HTTP_REQUEST_TIMEOUT` y los timeouts de la conexión | `503 timeout` |
+| Un endpoint que necesita más tiempo o un cuerpo más grande que los demás | Límites de un endpoint: `//dovela:timeout`, `//dovela:maxbody` | `503 timeout`, `413 body_too_large` |
 | Una base de datos o un servicio que falla una y otra vez | Circuit breakers alrededor de los puertos de salida: `resilience.breakers` en `dovela.json` | `503 dependency_unavailable` |
 | Una parada o un despliegue nuevo | Apagado ordenado: `HTTP_SHUTDOWN_TIMEOUT` | Las solicitudes en curso terminan |
 
 - [Descarte de carga](#descarte-de-carga)
 - [Memoria](#memoria)
 - [Límites de solicitudes](#límites-de-solicitudes)
+- [Límites de un endpoint](#límites-de-un-endpoint)
 - [Timeouts](#timeouts)
 - [Circuit breakers](#circuit-breakers)
 - [Apagado ordenado](#apagado-ordenado)
@@ -61,9 +63,11 @@ Después del arranque, la guarda vigila la memoria. Cada 100 ms lee la memoria e
 
 Cuando el uso de memoria baja del 85 %, el servicio vuelve a aceptar solicitudes. Ambos eventos se registran (`memory nearly exhausted` y `memory back under its limit`). El segundo mensaje también indica la cantidad de solicitudes rechazadas mientras tanto.
 
-**Cuerpos.** Una solicitud ocupa espacio en `HTTP_BODY_MEMORY` a medida que llegan los bytes de su cuerpo, no según el tamaño que anuncia el cliente. Un cliente que anuncia un cuerpo grande y no envía nada no ocupa espacio. La solicitud libera su espacio cuando se responde. Una solicitud que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`. Luego recibe `503 overloaded`, y su conexión se cierra. Una solicitud cuyo cliente se desconecta mientras espera queda en el log con `499`, y no cuenta como un rechazo por memoria, cuando el servidor puede saber que el cliente se fue. Con HTTP/2 siempre puede saberlo. Con HTTP/1.1 solo puede saberlo cuando llegó el cuerpo completo, así que un cliente que se va en medio de su cuerpo sigue contando como un rechazo. Decodificar JSON ocupa más memoria que el propio cuerpo. Para un cuerpo de cadenas largas leído de la red, la decodificación usa unas cinco veces el tamaño del cuerpo. Esto incluye los bytes, la copia del decodificador JSON, los valores decodificados y la basura que dejan los búferes al crecer. La porción de Go cubre esta memoria. Deja ese margen si fijas el presupuesto a mano. Algunos cuerpos ya están en memoria, como los de `Server.Invoke` (gRPC, mensajería, trabajos) y los de las solicitudes con `Idempotency-Key`. Estos cuerpos se decodifican donde están, sin copia, y usan unas tres veces su tamaño. Una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) ocupa espacio de la misma forma. No se decodifica, así que usa poco más que su propio tamaño.
+**Cuerpos.** Una solicitud ocupa espacio en `HTTP_BODY_MEMORY` a medida que llegan los bytes de su cuerpo, no según el tamaño que anuncia el cliente. Un cliente que anuncia un cuerpo grande y no envía nada no ocupa espacio. Una solicitud que anuncia en `Content-Length` un cuerpo mayor que el límite de su endpoint recibe `413 body_too_large` antes de que se lea alguna parte del cuerpo. La solicitud libera su espacio cuando se responde. Una solicitud que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`. Luego recibe `503 overloaded`, y su conexión se cierra. Una solicitud cuyo cliente se desconecta mientras espera queda en el log con `499`, y no cuenta como un rechazo por memoria, cuando el servidor puede saber que el cliente se fue. Con HTTP/2 siempre puede saberlo. Con HTTP/1.1 solo puede saberlo cuando llegó el cuerpo completo, así que un cliente que se va en medio de su cuerpo sigue contando como un rechazo. Decodificar JSON ocupa más memoria que el propio cuerpo. Para un cuerpo de cadenas largas leído de la red, la decodificación usa unas cinco veces el tamaño del cuerpo. Esto incluye los bytes, la copia del decodificador JSON, los valores decodificados y la basura que dejan los búferes al crecer. La porción de Go cubre esta memoria. Deja ese margen si fijas el presupuesto a mano. Algunos cuerpos ya están en memoria, como los de `Server.Invoke` (gRPC, mensajería, trabajos) y los de las solicitudes con `Idempotency-Key`. Estos cuerpos se decodifican donde están, sin copia, y usan unas tres veces su tamaño. Una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) ocupa espacio de la misma forma. No se decodifica, así que usa poco más que su propio tamaño.
 
 **Archivos.** Un handler que responde con un [archivo](CONVENTIONS.md#archivos) lo arma en memoria. `HTTP_MAX_FILE_BYTES` (16 MiB) acota cada archivo. Mientras un archivo se escribe, su tamaño se toma de `HTTP_BODY_MEMORY`, como un cuerpo que se está leyendo. El espacio que ya ocupa el cuerpo de la misma solicitud cuenta para el archivo. Un archivo que no encuentra espacio libre espera hasta `HTTP_QUEUE_TIMEOUT`, y el cliente recibe entonces `503 overloaded`. Un cliente que se desconecta mientras su archivo espera queda en el log con `499`. Una solicitud cuyo `HTTP_REQUEST_TIMEOUT` vence mientras su archivo espera recibe `503 timeout`. Ninguno de los dos cuenta como un rechazo por memoria. Para entonces el handler ya armó el archivo, así que el límite protege el tiempo que el archivo pasa en una conexión lenta, no el tiempo que el handler tarda en armarlo. Cuando `HTTP_MAX_FILE_BYTES` supera un octavo del límite de memoria, se registra una advertencia al arrancar.
+
+**Límites de un endpoint.** `//dovela:maxbody` y `//dovela:timeout` dan a un endpoint un cuerpo más grande o plazos más largos ([Límites de un endpoint](#límites-de-un-endpoint)). Las directivas nunca cambian el reparto anterior: el presupuesto sigue siendo el que definiste o el que eligió la guarda. Un endpoint que sube su límite de cuerpo por encima de `HTTP_MAX_BODY_BYTES` necesita un presupuesto de al menos el doble de ese límite, o el servidor no arranca. Los endpoints con un límite de cuerpo más alto o con plazos más largos toman su espacio de la mitad del presupuesto, así que los demás endpoints siempre conservan la otra mitad. En esos endpoints, el presupuesto cuenta el búfer en el que se lee un cuerpo antes de crearlo, y no solo los bytes que llegaron. Dos cosas siguen sin contarse. Mientras un búfer crece, el búfer anterior y el nuevo existen durante el tiempo de una copia, así que la memoria en uso puede ser por un momento hasta el doble de lo que el presupuesto muestra para un cuerpo. El valor en el que se decodifica un cuerpo JSON tampoco se cuenta, y por eso un cuerpo JSON se detiene en 32 MiB.
 
 **Búferes.** Los búferes más pequeños limitan la memoria que usa cada conexión. También limitan la velocidad con la que una conexión puede transferir datos a larga distancia, a unos 64 KiB por ida y vuelta. Detrás de un proxy o un balanceador de carga en la misma red, como en Kubernetes, este límite no tiene un efecto visible. Para servir subidas o descargas grandes directamente a clientes lejanos, aumenta `HTTP_SOCKET_BUFFER`. Luego reduce `HTTP_MAX_CONNECTIONS` o aumenta el límite de memoria en la misma proporción.
 
@@ -85,6 +89,16 @@ HTTP_CALLER_RATE_LIMIT_BURST=100  # 1 o más cuando se define la tasa
 El llamador se identifica por la clave de API o por el sujeto del token. Para las claves de API, el llamador es `apikey:1` para la primera clave de `API_KEYS` y `apikey:<name>` para una clave con nombre. Solo cuentan para este límite las solicitudes que pasaron la autenticación. Los endpoints sin seguridad se limitan solo por IP. Las simulaciones de la documentación no se limitan por llamador. Los preflights de CORS cuentan como cualquier otra solicitud. Cuando un cliente supera un límite, recibe `429 rate_limited` con `Retry-After`. Las llamadas hechas con `Server.Invoke` sin una dirección de red, como los mensajes y los trabajos, no se limitan por IP. El límite por llamador sí se les aplica. Las llamadas gRPC llevan la dirección del cliente, así que se les aplican ambos límites.
 
 El límite en memoria por IP registra como máximo 100.000 clientes. Un cliente que pasa 10 minutos inactivo se elimina, o más tarde si su cubeta tarda más en llenarse. Cuando la tabla está llena, un cliente nuevo reemplaza al cliente usado hace más tiempo entre unos pocos clientes elegidos al azar. Así, una avalancha de direcciones nuevas, como la de un atacante con muchos bloques `/64` IPv6, nunca hace esperar a los clientes nuevos. Un cliente que sigue enviando solicitudes conserva su cuenta.
+
+Un tercer límite pone un tope a las solicitudes que un cliente tiene en curso al mismo tiempo:
+
+```sh
+HTTP_MAX_IN_FLIGHT_PER_CLIENT=20  # 0 (el valor por defecto) lo desactiva
+```
+
+Un cliente es el llamador autenticado, o la dirección del cliente cuando la solicitud no está autenticada. Una dirección IPv6 se cuenta por su bloque `/64`. Una solicitud que supera el tope recibe `429 rate_limited` con `Retry-After: 1` de inmediato. No espera en una cola, porque una cola por cliente dejaría que un cliente retuviera más del servidor, no menos. Una solicitud cuenta desde que se autentica hasta que se escribe su respuesta. Los streams de eventos y los WebSockets no se cuentan, porque los limita `HTTP_MAX_STREAMS_PER_CLIENT`. Las simulaciones de la documentación, la documentación y los health checks tampoco se cuentan. Una llamada hecha con `Server.Invoke` cuenta para su llamador, o para su dirección de red. Una llamada sin ninguno de los dos no se cuenta.
+
+Cada réplica lleva esta cuenta en su propia memoria. No se comparte mediante Redis. Los clientes que no están autenticados y comparten una dirección, como los usuarios de una oficina, comparten el tope. Un navegador abre hasta 6 conexiones por host con HTTP/1.1 y hasta 100 streams con HTTP/2. Usa un valor de 20 o más. Este tope es lo que impide que un solo cliente llene la porción de memoria que usan los endpoints con [plazos más largos o cuerpos más grandes](#lo-que-cuesta-un-tiempo-más-largo-o-un-cuerpo-más-grande). El log de acceso de una solicitud que este tope rechaza tiene `limit=in_flight`.
 
 Detrás de un proxy en un socket Unix (`srv.Serve` sobre un listener Unix), las conexiones no traen la dirección del cliente. Agrega `unix` a `HTTP_TRUSTED_PROXIES` para que el encabezado `X-Forwarded-For` del proxy identifique a cada cliente. Sin eso, todos los clientes comparten un mismo límite y se registran como `@`. El servidor registra una advertencia sobre esto al arrancar.
 
@@ -171,6 +185,124 @@ Cada réplica lee el conjunto al arrancar, con una espera máxima de 2 segundos.
 
 Quien puede escribir el conjunto puede bloquear cualquier clave con nombre. Quien puede borrar elementos del conjunto puede restaurar una clave revocada. Dale al servicio acceso de solo lectura al conjunto con `%R~dovela:apikeys:*` y `+eval +evalsha +scard +smembers` (Redis 7 o Valkey). El prefijo `%R` impide que los permisos `+set` y `+del` otorgados para los otros prefijos modifiquen el conjunto. Dales a los operadores que revocan claves una cuenta aparte con `~dovela:apikeys:* +sadd +srem`, más `+eval +evalsha` para los helpers de Go.
 
+## Límites de un endpoint
+
+Los tiempos máximos y el tamaño del cuerpo de la configuración se aplican a todos los endpoints. Algunos endpoints necesitan otros valores: una exportación que tarda minutos, una subida de más de 1 MiB, o una búsqueda que debe responder rápido o no responder. Una directiva en el handler cambia el límite solo para ese endpoint. Los demás endpoints conservan los valores del servidor.
+
+| Directiva | Reemplaza, para su endpoint |
+|---|---|
+| [`//dovela:timeout`](#tiempo-máximo) | `HTTP_REQUEST_TIMEOUT`. Con `read=` y `write=`, también `HTTP_READ_TIMEOUT` para el cuerpo y `HTTP_WRITE_TIMEOUT` para la respuesta. |
+| [`//dovela:maxbody`](#tamaño-del-cuerpo) | `HTTP_MAX_BODY_BYTES`. |
+
+`go tool dovela check` valida las dos directivas (regla [DOV118](RULES.md#endpoints)). Los límites viajan en el manifiesto. OpenAPI los incluye en la extensión `x-dovela-limits` de la operación, con las claves `timeout_ms`, `read_timeout_ms`, `write_timeout_ms` y `max_body_bytes`. La página del endpoint en la documentación también los muestra. Un servidor no arranca con un manifiesto cuyos límites no son válidos, así que un límite nunca se descarta sin aviso.
+
+### Tiempo máximo
+
+```
+//dovela:timeout <D> [read=<R>] [write=<W>]
+```
+
+```go
+// Export writes the yearly report.
+//
+//dovela:route GET /reports/{year}
+//dovela:file text/csv
+//dovela:timeout 5m
+func (h *ReportHandler) Export(ctx context.Context, in ExportInput) (dovela.File, error) {
+	return h.reports.Export(ctx, in.Year)
+}
+
+// Import takes a large file from a slow client.
+//
+//dovela:route POST /imports
+//dovela:accepts text/csv
+//dovela:maxbody 200MiB
+//dovela:timeout 10m read=10m
+func (h *ReportHandler) Import(ctx context.Context, in ImportInput) (ImportResult, error) {
+	return h.reports.Import(ctx, in.File.Data)
+}
+
+// Search must answer fast or not at all.
+//
+//dovela:route GET /search
+//dovela:timeout 2s
+func (h *ReportHandler) Search(ctx context.Context, in SearchInput) (SearchResult, error) {
+	return h.reports.Search(ctx, in.Query)
+}
+```
+
+`D`, `R` y `W` son duraciones de Go, como `500ms`, `2s`, `1m30s` o `1h`. Cada una es un número entero de milisegundos entre `1ms` y `1h`. `D` va primero. `read=` y `write=` son opcionales y pueden ir en cualquier orden. Un endpoint lleva un solo `//dovela:timeout`.
+
+- **`D`** reemplaza `HTTP_REQUEST_TIMEOUT` para el endpoint. El contexto del handler termina después de `D`, y la respuesta es el mismo `503 timeout`. `D` puede ser menor o mayor que el valor de la configuración.
+- **`read=R`** reemplaza `HTTP_READ_TIMEOUT` para el cuerpo de la solicitud. El cuerpo debe llegar dentro de `R`, contado desde el momento en que el endpoint empieza a atender la solicitud, que es después de la autenticación. `R` no puede ser mayor que `D`, y el endpoint debe leer un cuerpo. Un cuerpo que no llega a tiempo recibe `400 body_timeout`, como siempre. Sin `read=`, el cuerpo conserva `HTTP_READ_TIMEOUT`.
+- **`write=W`** reemplaza `HTTP_WRITE_TIMEOUT` para la respuesta. La respuesta debe escribirse dentro de `W`, contado desde el mismo momento. `W` debe ser mayor que `D`, porque la respuesta, o el `503` de un timeout, se escribe después del handler. Sin `write=`, un `D` mayor que `HTTP_REQUEST_TIMEOUT` mueve el plazo de escritura a `D` más el margen que conserva la configuración (`HTTP_WRITE_TIMEOUT` menos `HTTP_REQUEST_TIMEOUT`, 5 segundos por defecto). Un `D` que no es mayor deja el plazo de escritura del servidor como está.
+
+La directiva se aplica así en las demás partes del servidor:
+
+- **Archivos y subidas.** Un [archivo](CONVENTIONS.md#archivos) que necesita más de `HTTP_WRITE_TIMEOUT` para llegar a un cliente lento necesita un `D` que cubra la transferencia, o un `D` corto con un `write=` más largo. Una [subida](CONVENTIONS.md#subidas-de-archivos) de un cliente lento necesita `read=`.
+- **Streams de eventos y WebSockets.** La directiva no se acepta en ellos. `HTTP_STREAM_MAX_DURATION` limita un stream, y cada mensaje de un WebSocket se atiende dentro de `HTTP_REQUEST_TIMEOUT`.
+- **Otros transportes.** Con `Server.Invoke`, gRPC y mensajería solo se aplica `D`, como el tiempo del handler. Esos transportes tienen sus propios plazos de lectura y de escritura.
+- **Consola de la documentación.** Una simulación, o una solicitud enviada desde la documentación, recibe `D`, y nunca más de 30 segundos.
+- **Verificación de tokens.** Un verificador de tokens conserva `HTTP_REQUEST_TIMEOUT`. Se ejecuta antes de que empiece el endpoint.
+- **Idempotencia.** La reserva de una `Idempotency-Key` dura lo que puede durar una solicitud del endpoint, que es su plazo de escritura. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md).
+- **Apagado.** `HTTP_SHUTDOWN_TIMEOUT` sigue limitando el tiempo que tiene una solicitud en curso para terminar. Un endpoint largo se corta en el apagado como cualquier otro.
+
+### Tamaño del cuerpo
+
+```
+//dovela:maxbody <size>
+```
+
+```go
+// Avatar stores the picture of the caller.
+//
+//dovela:route PUT /me/avatar
+//dovela:accepts image/png image/jpeg
+//dovela:maxbody 5MiB
+func (h *ProfileHandler) Avatar(ctx context.Context, in AvatarInput) error {
+	return h.profiles.SetAvatar(ctx, in.File.ContentType, in.File.Data)
+}
+
+// Create takes a short text. The limit is lower than the one of the server.
+//
+//dovela:route POST /notes
+//dovela:maxbody 4KiB
+func (h *ProfileHandler) Create(ctx context.Context, in CreateNoteInput) (Note, error) {
+	return h.profiles.AddNote(ctx, in.Body.Text)
+}
+```
+
+`<size>` es un número entero de bytes, o un número entero seguido de `KiB`, `MiB` o `GiB`, sin espacio: `65536`, `512KiB`, `10MiB`, `1GiB`. Las unidades son potencias de 1024. `KB`, `MB` y los decimales se rechazan, para que un límite nunca signifique dos cosas. Un endpoint lleva un solo `//dovela:maxbody`, y debe leer un cuerpo: un cuerpo JSON, un `dovela.Upload`, o un stream de eventos que se abre con `POST` y un cuerpo.
+
+El límite reemplaza `HTTP_MAX_BODY_BYTES` para el endpoint. Puede ser menor o mayor. Un cuerpo más grande recibe `413 body_too_large`. El valor máximo depende de lo que contiene el cuerpo: un cuerpo JSON admite hasta 32MiB y un dovela.Upload hasta 1GiB. Un cuerpo JSON se detiene en 32 MiB porque la guarda de memoria no cuenta el valor en el que se decodifica, y ese valor puede ocupar varias veces el tamaño del texto.
+
+Un límite por encima de `HTTP_MAX_BODY_BYTES` es una decisión sobre la memoria. La directiva lo pide, y el operador lo concede. El servidor arranca solo cuando su presupuesto de cuerpos es al menos el doble del límite. El presupuesto es `HTTP_BODY_MEMORY`, o un octavo del límite de memoria cuando esa variable no está definida (consulta [Memoria](#memoria)). Si no, el servidor se detiene al arrancar con uno de estos errores. El primero es para un servidor sin presupuesto, y el segundo para un presupuesto demasiado pequeño:
+
+```
+dovela: endpoint imports.create takes bodies of up to 209715200 bytes (//dovela:maxbody), more than HTTP_MAX_BODY_BYTES (1048576): that needs a body budget; set HTTP_BODY_MEMORY to 419430400 or more, or MEMORY_LIMIT
+dovela: endpoint imports.create holds bodies of up to 209715200 bytes: the body budget must be at least twice that (419430400) and is 67108864 (an eighth of the memory limit); raise HTTP_BODY_MEMORY or MEMORY_LIMIT, or lower the limits of the endpoint
+```
+
+Esto se aplica en todos los entornos, incluidos el desarrollo y las pruebas. Define `HTTP_BODY_MEMORY`, o ejecuta el servicio con un límite de memoria suficiente. En una prueba, define el presupuesto en la configuración:
+
+```go
+s := dovela.DefaultSettings()
+s.HTTP.BodyMemory = 512 << 20 // at least twice the largest //dovela:maxbody
+```
+
+Un límite por debajo de `HTTP_MAX_BODY_BYTES` no necesita presupuesto. `GRPC_MAX_MESSAGE_BYTES` limita un mensaje gRPC antes de que se aplique el límite del endpoint, y la directiva no lo aumenta ([Transportes](TRANSPORTS.md#grpc-grpcdovela)).
+
+### Lo que cuesta un tiempo más largo o un cuerpo más grande
+
+Una solicitud conserva su espacio en el presupuesto de cuerpos hasta que recibe su respuesta. Un cliente que deja de enviar o de leer conserva ese espacio, junto con una conexión y un lugar de `HTTP_MAX_IN_FLIGHT`. Con la configuración del servidor, los conserva durante 15 o 35 segundos como máximo. Con una directiva, puede conservarlos hasta una hora. La autenticación no elimina este riesgo, porque cualquier titular de una credencial válida puede hacerlo.
+
+Aquí se llama extendido a un endpoint cuyo límite de cuerpo supera `HTTP_MAX_BODY_BYTES`, cuyo `read=` supera `HTTP_READ_TIMEOUT`, o cuyo plazo de escritura supera `HTTP_WRITE_TIMEOUT`. Dovela limita de dos maneras lo que pueden retener los endpoints extendidos:
+
+- **La mitad del presupuesto de cuerpos.** Las solicitudes de todos los endpoints extendidos toman en conjunto como máximo la mitad del presupuesto, para sus cuerpos y para los archivos con los que responden. Una solicitud a cualquier otro endpoint siempre encuentra la otra mitad libre de ellas. Por ejemplo, un contenedor de 512 MiB tiene un presupuesto de 64 MiB, así que los endpoints extendidos comparten 32 MiB. Con `//dovela:maxbody 10MiB` y `read=10m`, tres subidas que se detienen llenan esa mitad durante diez minutos cada una. Con `//dovela:timeout 5m` en un endpoint que responde con archivos de 16 MiB, dos clientes que no leen la llenan durante cinco minutos. Durante ese tiempo, los demás endpoints extendidos responden `503 overloaded`, y todos los otros endpoints conservan 32 MiB. El servidor necesita un presupuesto de cuerpos para esto. Sin presupuesto, nada limita los cuerpos de ningún endpoint, como se describe en [Memoria](#memoria).
+- **Solicitudes por cliente.** `HTTP_MAX_IN_FLIGHT_PER_CLIENT` limita cuántas solicitudes mantiene un cliente al mismo tiempo (consulta [Límites de solicitudes](#límites-de-solicitudes)). En producción, el servidor registra una advertencia al arrancar cuando un endpoint es extendido y este límite está desactivado.
+
+Los plazos del endpoint empiezan después de la autenticación. Un cliente sin credenciales nunca recibe los tiempos más largos en un endpoint protegido. En un endpoint público, todos los clientes los reciben. Por eso `dovela check` advierte (DOV118) sobre un endpoint público que da más de un minuto o admite cuerpos de más de 1 MiB. Exige autenticación en un endpoint así cuando puedas.
+
 ## Timeouts
 
 Cada solicitud tiene un límite de tiempo, haga lo que haga el handler. [Configuración](CONFIGURATION.md#variables-estándar) lista los valores y sus valores por defecto.
@@ -184,6 +316,8 @@ Cada solicitud tiene un límite de tiempo, haga lo que haga el handler. [Configu
 | `HTTP_IDLE_TIMEOUT` | `60s` | El tiempo que se mantiene abierta una conexión keep-alive inactiva. |
 
 `HTTP_REQUEST_TIMEOUT` empieza a contar después de la autenticación. Un verificador de tokens recibe su propio plazo, de la misma duración ([Autenticación](AUTHENTICATION.md#tu-propio-verificador)). Cuando vence el timeout, se cancela el contexto del handler. Un error causado por la cancelación se responde con `503 timeout` y el mensaje "The request took too long to complete.", sin `Retry-After`. Ese error es `context.DeadlineExceeded`, o una llamada cancelada de una solicitud cuyo tiempo se acabó. El handler no se detiene desde afuera. El código que ignora su contexto sigue ejecutándose, y `HTTP_WRITE_TIMEOUT` corta su respuesta. Pasa el contexto a cada consulta a la base de datos y a cada llamada de salida, como hacen el código generado y las integraciones del framework. Si tu código devuelve un fault por un timeout propio, como una llamada limitada por un plazo más corto, ese fault conserva su propio código.
+
+`//dovela:timeout` cambia estos valores para un endpoint: el tiempo del handler y, con `read=` y `write=`, el tiempo para leer su cuerpo y para escribir su respuesta. `HTTP_READ_TIMEOUT` y `HTTP_WRITE_TIMEOUT` son entonces los valores por defecto de los demás endpoints. Consulta [Límites de un endpoint](#tiempo-máximo).
 
 `HTTP_REQUEST_TIMEOUT` limita los streams de eventos y los WebSockets solo hasta que empiezan. Después se aplica `HTTP_STREAM_MAX_DURATION`, y cada mensaje de un WebSocket debe atenderse dentro de `HTTP_REQUEST_TIMEOUT` ([Tiempo real](REALTIME.md#límites-y-configuración)).
 

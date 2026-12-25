@@ -421,6 +421,7 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.MaxBodyBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlightPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Port int

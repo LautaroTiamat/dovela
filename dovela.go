@@ -157,6 +157,13 @@ type Server struct {
 	// the request bodies it reads (nil without one).
 	mem    memoryPlan
 	bodies *bodyBudget
+	// The share of the body budget that the routes with extended limits take
+	// their room from as well (bodyshare.go); nil without such a route or
+	// without a budget.
+	extendedBodies *bodyBudget
+	// The requests each client holds (clientlimits.go); nil without
+	// HTTP_MAX_IN_FLIGHT_PER_CLIENT.
+	clients *clientGauge
 
 	// The operations catalog (Operations), built on first use.
 	opsOnce sync.Once
@@ -209,6 +216,12 @@ func New(app App, opts ...Option) (*Server, error) {
 	if srv.mem.body > 0 {
 		srv.bodies = newBodyBudget(srv.mem.body)
 	}
+	if err := srv.planEndpointBodies(m); err != nil {
+		return nil, err
+	}
+	if s.maxInFlightPerClient > 0 {
+		srv.clients = newClientGauge()
+	}
 	if s.maxConnections == 0 && srv.mem.conns > 0 {
 		// The guard chose the cap on connections: event streams and
 		// WebSockets, which hold theirs, leave a quarter of them to requests.
@@ -223,6 +236,7 @@ func New(app App, opts ...Option) (*Server, error) {
 	}
 	srv.apiKeyHeader = header
 	routes := http.NewServeMux()
+	routed := make(map[string]bool, len(app.Routes))
 	for i := range app.Routes {
 		r := app.Routes[i]
 		if r.Handle == nil {
@@ -235,9 +249,17 @@ func New(app App, opts ...Option) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := register(routes, r.Method+" "+r.Path, srv.adapt(r, auth)); err != nil {
+		ro, err := srv.routeOptions(r)
+		if err != nil {
+			return nil, err
+		}
+		routed[r.ID] = true
+		if err := register(routes, r.Method+" "+r.Path, srv.adapt(r, auth, ro)); err != nil {
 			return nil, fmt.Errorf("dovela: route %s: %w", r.ID, err)
 		}
+	}
+	if err := srv.checkUnrouted(routed); err != nil {
+		return nil, err
 	}
 	// What no route takes gets a problem document like every other error, not
 	// the plain text of net/http.
@@ -524,7 +546,7 @@ func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.
 
 // adapt wraps a generated route with authentication, the handler timeout and
 // error rendering.
-func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
+func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handler {
 	conditional := s.conditionalGET(r)
 	streaming, socket := s.streaming(r)
 	// A WebSocket whose handshake reads cookies (cookie:"name" or the whole
@@ -537,7 +559,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	if ep, ok := s.manifest.Endpoint(r.ID); ok && len(ep.FileTypes) > 0 {
 		file = &fileServing{limit: s.settings.maxFileBytes, srv: s}
 	}
-	if h := s.idempotentHandle(r); h != nil && !streaming {
+	if h := s.idempotentHandle(r, opts); h != nil && !streaming {
 		r.Handle = h
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -545,6 +567,19 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			w = m.ResponseWriter // a route took the request
 		}
 		setRoute(req, r.ID, r.Path)
+		if ri := info(req.Context()); ri != nil {
+			// From here on the request has the options of its route: its
+			// body is read under the limit of the endpoint.
+			ri.opts = opts
+			if ri.body != nil {
+				if opts.limits.body > 0 {
+					ri.body.limit = opts.limits.body
+				}
+				if opts.limits.extended {
+					ri.body.share = s.extendedBodies
+				}
+			}
+		}
 		if sim.IsSimulation(req.Context()) && sim.Target(req.Context()) != r.ID {
 			// The simulated URL leads to a route other than the endpoint that
 			// was checked to be simulable: never run it, with authentication
@@ -588,10 +623,17 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			s.streamHandler(w, req.WithContext(ctx), r, auth)
 			return
 		}
+		release, ok := s.enterClient(ctx, w, req)
+		if !ok {
+			return
+		}
+		defer release()
 		if file != nil {
 			ctx = withFileServing(ctx, file)
 		}
-		ctx, cancel := context.WithTimeout(ctx, s.settings.timeouts.Handler)
+		restore := s.applyTimeouts(w, req, opts)
+		defer restore()
+		ctx, cancel := context.WithTimeout(ctx, s.handlerTimeout(opts))
 		defer cancel()
 		req = req.WithContext(ctx)
 		if conditional {
@@ -605,6 +647,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 				s.settings.logger.ErrorContext(req.Context(), "dovela: handler failed after writing the response", "route", r.ID, "error", err, "request_id", RequestID(req.Context()))
 				return
 			}
+			restore() // before the answer is written, not only once it was
 			s.writeError(w, req, err)
 		}
 	})

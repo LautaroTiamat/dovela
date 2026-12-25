@@ -14,11 +14,19 @@ package rt
 // which the unsigned EnforceGeneration cannot hold. The build then stops on
 // that line, next to a comment that says what to do, instead of on a helper
 // that does not exist.
+//
+// A generation is also raised when the manifest starts to carry what an
+// earlier runtime would ignore without notice. What each generation added:
+//
+//	1: the first generated code
+//	2: cookie inputs (rt.Cookie) and file responses (dovela.ServeFile)
+//	3: uploads (dovela.ReadUpload)
+//	4: limits of one endpoint in the manifest (//dovela:timeout, //dovela:maxbody, //dovela:ratelimit)
 const (
 	// Generation is the generation of the code this release of Dovela
 	// generates. It grows when the generator starts to use runtime API that
 	// earlier releases lack.
-	Generation = 3
+	Generation = 4
 	// MinGeneration is the oldest generated code this runtime runs. Within
 	// a major version it grows only when a security fix needs the code
 	// regenerated (see docs/COMPATIBILITY.md).

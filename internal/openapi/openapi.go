@@ -346,6 +346,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 	if len(ep.Errors) > 0 {
 		op.set("x-dovela-errors", ep.Errors)
 	}
+	if ep.Limits != nil {
+		// The limits that the endpoint declares in place of the server's,
+		// with the keys of the manifest.
+		op.set("x-dovela-limits", ep.Limits)
+	}
 	return op
 }
 

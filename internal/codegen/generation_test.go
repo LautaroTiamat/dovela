@@ -34,7 +34,9 @@ func TestGenerationChecks(t *testing.T) {
 		t.Skip("go command not found")
 	}
 	t.Parallel()
-	dir := testmod.Write(t, testmod.Base())
+	base := testmod.Base()
+	base["internal/e2e/e2e_test.go"] = e2eTest
+	dir := testmod.Write(t, base)
 	out := generate(t, dir)
 	if err := codegen.Write(out); err != nil {
 		t.Fatal(err)
@@ -61,6 +63,39 @@ func TestGenerationChecks(t *testing.T) {
 	}
 	if b, err := build(); err != nil {
 		t.Fatalf("the generated code does not build: %v\n%s", err, b)
+	}
+	// Code of the generation before this one, with its manifest, is what an
+	// application has right after it upgrades the runtime and before it
+	// generates again. It builds, and it answers as it did: the manifest
+	// declares nothing of what this generation added, so every route gets the
+	// settings of the server.
+	if rt.MinGeneration >= rt.Generation {
+		t.Fatal("no earlier generation is supported: this test would prove nothing")
+	}
+	earlier := strconv.Itoa(rt.Generation - 1)
+	kept := strings.Replace(string(src), tooOld, "rt.EnforceGeneration("+earlier+" - rt.MinGeneration)", 1)
+	kept = strings.Replace(kept, tooNew, "rt.EnforceGeneration(rt.Generation - "+earlier+")", 1)
+	if strings.Contains(kept, tooOld) || strings.Contains(kept, tooNew) {
+		t.Fatal("the generation checks were not rewritten")
+	}
+	if err := os.WriteFile(app, []byte(kept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(out.Dir, "dovela.manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(manifest), "\"limits\"") {
+		t.Fatalf("the manifest of an application without limits declares them:\n%s", manifest)
+	}
+	if b, err := build(); err != nil {
+		t.Fatalf("code of generation %s does not build: %v\n%s", earlier, err, b)
+	}
+	run := exec.Command(gobin, "test", "-count=1", "./...")
+	run.Dir = dir
+	run.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	if b, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("code of generation %s does not answer as before: %v\n%s", earlier, err, b)
 	}
 	for name, c := range map[string]struct{ old, new, comment string }{
 		"code newer than the runtime": {tooNew, "rt.EnforceGeneration(rt.Generation - " + strconv.Itoa(rt.Generation+1) + ")", "upgrade Dovela"},

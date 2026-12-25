@@ -121,6 +121,12 @@ type HTTPSettings struct {
 	// request over the cap waits up to QueueTimeout, then gets 503 overloaded.
 	MaxInFlight  int           `env:"HTTP_MAX_IN_FLIGHT" default:"0" min:"0"`
 	QueueTimeout time.Duration `env:"HTTP_QUEUE_TIMEOUT" default:"100ms" min:"0s"`
+	// MaxInFlightPerClient caps the API requests of one client handled at
+	// once, on each replica (0 turns it off). A client is the authenticated
+	// caller, or the client address without one. A request over the cap gets
+	// 429 rate_limited at once, without a queue. Event streams and
+	// WebSockets are not counted: they have MaxStreamsPerClient.
+	MaxInFlightPerClient int `env:"HTTP_MAX_IN_FLIGHT_PER_CLIENT" default:"0" min:"0"`
 	// MaxStreams caps the event streams open at once, and MaxStreamsPerClient
 	// those of each authenticated caller, or client IP without one (0 turns
 	// them off). Over them a client gets 503 overloaded or 429
@@ -364,6 +370,9 @@ func (s Settings) Options() []Option {
 	}
 	if h.MaxInFlight > 0 {
 		opts = append(opts, withMaxInFlight(h.MaxInFlight, h.QueueTimeout))
+	}
+	if h.MaxInFlightPerClient > 0 {
+		opts = append(opts, withMaxInFlightPerClient(h.MaxInFlightPerClient))
 	}
 	if h.StreamHeartbeat > 0 { // else the settings were built without defaults
 		opts = append(opts, withStreams(h.MaxStreams, h.MaxStreamsPerClient, h.StreamMaxDuration, h.StreamHeartbeat))
