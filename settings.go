@@ -163,6 +163,67 @@ type HTTPSettings struct {
 	// guard and a memory limit, 64 KiB; otherwise the system's, which grow
 	// to several MiB per connection. At least 4096.
 	SocketBuffer int `env:"HTTP_SOCKET_BUFFER" default:"0" min:"0"`
+	// CORSOriginPatterns allow the browser origins of every direct subdomain
+	// of a domain, comma separated: "https://*.example.com" allows
+	// https://app.example.com, and not https://example.com,
+	// https://a.b.example.com or another scheme or port. Each entry is
+	// scheme://*.domain, with an optional port. Every subdomain is trusted,
+	// so a pattern never grants what needs an origin listed by name in
+	// CORSOrigins (see docs/SECURITY.md).
+	CORSOriginPatterns []string `env:"HTTP_CORS_ORIGIN_PATTERNS"`
+	// CORSMaxAge is how long browsers may reuse the answer to a preflight
+	// (Access-Control-Max-Age), from 1s to 24h. It is read only with
+	// CORSOrigins or CORSOriginPatterns. 0, in Settings built by hand, is
+	// the default.
+	CORSMaxAge time.Duration `env:"HTTP_CORS_MAX_AGE" default:"10m"`
+	// CORSPrivateNetwork answers the preflights of Private Network Access
+	// (Access-Control-Request-Private-Network) with
+	// Access-Control-Allow-Private-Network, for origins that CORSOrigins
+	// lists by name only.
+	CORSPrivateNetwork bool `env:"HTTP_CORS_PRIVATE_NETWORK"`
+	// MaxHeaderBytes is the largest size of the headers of a request, from
+	// 4096 to 262144. A value over the default lowers the automatic cap on
+	// connections, and needs a cap on them (see docs/RESILIENCE.md). 0, in
+	// Settings built by hand, is the default.
+	MaxHeaderBytes int `env:"HTTP_MAX_HEADER_BYTES" default:"32768" min:"4096" max:"262144"`
+	// H2MaxConcurrentStreams is how many requests one HTTP/2 connection
+	// carries at once, from 1 to 250. A value over the default needs a cap
+	// on connections, like MaxHeaderBytes. 0, in Settings built by hand, is
+	// the default.
+	H2MaxConcurrentStreams int `env:"HTTP_H2_MAX_CONCURRENT_STREAMS" default:"100" min:"1" max:"250"`
+	// H2C serves HTTP/2 without TLS (prior knowledge) next to HTTP/1.1, for
+	// a proxy in front that speaks it. It has no effect with TLSCertFile.
+	H2C bool `env:"HTTP_H2C"`
+	// ClientIPHeader is the header of the trusted proxies that names the
+	// client: X-Forwarded-For (the default), X-Real-IP or Forwarded
+	// (RFC 7239). The other two are then ignored. It is read only with
+	// TrustedProxies.
+	ClientIPHeader string `env:"HTTP_CLIENT_IP_HEADER" default:"X-Forwarded-For"`
+	// TLSClientCAFile is a PEM file with the authorities of client
+	// certificates. With it the server asks clients for a certificate and
+	// verifies the one they present. It needs TLSCertFile and TLSKeyFile.
+	TLSClientCAFile string `env:"HTTP_TLS_CLIENT_CA_FILE"`
+	// TLSClientAuth is "required" (also when empty): every request but the
+	// health checks needs a verified client certificate; or "optional": the
+	// application decides with ClientCertificate. It is read only with
+	// TLSClientCAFile.
+	TLSClientAuth string `env:"HTTP_TLS_CLIENT_AUTH"`
+	// TLSClientCAReload applies changes to the file of TLSClientCAFile
+	// without a restart: it is checked at most this often. 0, the default,
+	// reads it once at startup; otherwise at least 1s. It is read only with
+	// TLSClientCAFile.
+	TLSClientCAReload time.Duration `env:"HTTP_TLS_CLIENT_CA_RELOAD"`
+	// IdempotencyMaxBytes is the largest response body stored for the
+	// retries of an Idempotency-Key, from 1024 to 16777216. A larger
+	// response is sent and not stored. A value over the default needs a
+	// body budget (BodyMemory) of twice its size. It is read only with
+	// idempotency on. 0, in Settings built by hand, is the default.
+	IdempotencyMaxBytes int64 `env:"HTTP_IDEMPOTENCY_MAX_BYTES" default:"1048576"`
+	// ReadyTimeout bounds the readiness checks of one run, and ReadyCache is
+	// how long /readyz reuses their results. 0, in Settings built by hand,
+	// are the defaults.
+	ReadyTimeout time.Duration `env:"HTTP_READY_TIMEOUT" default:"3s" min:"100ms" max:"5m"`
+	ReadyCache   time.Duration `env:"HTTP_READY_CACHE" default:"1s" min:"100ms" max:"1m"`
 }
 
 // MemorySettings keep the service within the memory it may use, so that a
@@ -409,6 +470,7 @@ func (s Settings) Options() []Option {
 	if len(h.CORSOrigins) > 0 {
 		opts = append(opts, withCORS(h.CORSOrigins...))
 	}
+	opts = append(opts, h.runtimeOptions()...)
 	if s.DocsEnabled() {
 		language := s.Docs.Language
 		if language == "" {
@@ -463,6 +525,7 @@ func (s Settings) check() error {
 		add("memoryLimit")
 	}
 	errs = append(errs, s.checkHardening()...)
+	errs = append(errs, s.checkRuntime()...)
 	if s.Production() {
 		if s.SimulationEnabled() {
 			add("prodSimulation")

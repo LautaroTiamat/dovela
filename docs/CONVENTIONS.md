@@ -544,6 +544,8 @@ Each endpoint documents its success response and the errors of your code. It als
 | `too_many_streams` | 429 | Event streams and WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
 
+With [client certificates](CONFIGURATION.md#client-certificates), every endpoint can also answer `403 client_certificate_required`, and a request that changes something can answer `403 cors_origin_not_allowed`. The docs and OpenAPI do not list them, because they depend on a setting of the deployment.
+
 An endpoint that answers with a [file](#files) documents the same errors. Its success response lists the media types that `//dovela:file` declares. An endpoint that takes an [upload](#uploads) documents `invalid_input`, `body_required`, `body_timeout`, `body_too_large` and `unsupported_upload_type`, but not `invalid_json` or `unsupported_media_type`.
 
 ### Conditional requests (ETag)

@@ -33,10 +33,11 @@ Without a cap, a server accepts every request during a burst. It then slows down
 - A request waits at most `HTTP_QUEUE_TIMEOUT`, which must be shorter than `HTTP_REQUEST_TIMEOUT`. The request stops waiting if the client disconnects. A value of `0s` refuses requests over the cap immediately.
 - Shed requests are logged as warnings in the access log. They are not logged as errors.
 - An [event stream](REALTIME.md) releases its slot when it starts. `HTTP_MAX_STREAMS` and `HTTP_MAX_STREAMS_PER_CLIENT` limit the number of streams. The same applies to a [WebSocket](REALTIME.md#websockets). Each WebSocket message takes a slot while it is being handled.
+- One HTTP/2 connection carries up to 100 requests at the same time (`HTTP_H2_MAX_CONCURRENT_STREAMS`, at most 250), so the cap on connections does not limit the requests in progress. `HTTP_MAX_IN_FLIGHT` does. In production, the service logs a warning at startup when that number is over 100 and `HTTP_MAX_IN_FLIGHT` is `0`.
 
 Choose the cap with a load test. Use the concurrency level at which latency starts to increase.
 
-Set `"resilience": {"overload": true}` in `dovela.json` to list `503 overloaded` on every endpoint in the docs and in OpenAPI. This setting changes only the documentation.
+Set `"resilience": {"overload": true}` in `dovela.json` to list `503 overloaded` on every endpoint in the docs and in OpenAPI. This setting changes only the documentation. When `HTTP_MAX_IN_FLIGHT` is set and no endpoint lists `503 overloaded`, the service logs a warning at startup, because clients can then receive an answer that the docs do not describe.
 
 ## Memory
 
@@ -47,7 +48,7 @@ The memory guard keeps the service within its limit. It is enabled by default (`
 | Part | Share | Setting |
 |---|---|---|
 | The Go runtime. It collects garbage more aggressively as it approaches its share. | 75 % | `GOMEMLIMIT` |
-| Open connections | One per 2 MiB, with a minimum of 32. Event streams and WebSockets can use at most three quarters of them. | `HTTP_MAX_CONNECTIONS`, `HTTP_MAX_STREAMS` |
+| Open connections | One per 2 MiB, with a minimum of 32. A connection counts for more when the header size or the HTTP/2 requests are raised (see below). Event streams and WebSockets can use at most three quarters of them. | `HTTP_MAX_CONNECTIONS`, `HTTP_MAX_STREAMS` |
 | The buffers that the operating system keeps for each connection | 64 KiB in each direction | `HTTP_SOCKET_BUFFER` (minimum 4096) |
 | Request bodies being read | One eighth, with a minimum of `HTTP_MAX_BODY_BYTES` | `HTTP_BODY_MEMORY` |
 
@@ -67,7 +68,19 @@ When memory use drops below 85 %, the service accepts requests again. Both event
 
 **Buffers.** Smaller buffers limit the memory that each connection uses. They also limit how fast one connection can transfer data over a long distance, to about 64 KiB per round trip. Behind a proxy or a load balancer in the same network, as in Kubernetes, this limit has no visible effect. To serve large uploads or downloads directly to distant clients, raise `HTTP_SOCKET_BUFFER`. Then lower `HTTP_MAX_CONNECTIONS` or raise the memory limit to match.
 
-**Measured results.** The test sent three consecutive 10-second bursts of 1 MB bodies to the example application with 256 MiB. With the guard enabled, the application kept answering in the runs with 200 clients and with 500 clients, and its memory peaked at 205 MiB. With the guard disabled, the process was killed during the first burst. When the connection cap is reached, the server closes the connection that has been idle the longest to make room ([Configuration](CONFIGURATION.md#https-hosts-and-connections)). A client that sends a request on that connection at that moment sees the connection closed. HTTP clients retry such a request only if it is idempotent. In the test, this affected about 7 % of the requests of the 200 clients, which were 72 more than the cap.
+**Headers and HTTP/2 requests.** The server reads the headers of a request before it can apply any limit to that request. Each open connection can therefore make the process hold up to `HTTP_MAX_HEADER_BYTES`, and an HTTP/2 connection can do so for each request that it carries. With the defaults (32 KiB and 100 requests), the 2 MiB that the guard counts for a connection cover this memory. A raised value is counted on top. A connection then counts for 2 MiB, plus twice the header bytes above 32 KiB, plus one block of headers for each HTTP/2 request above 100. The last part is counted only when the server speaks HTTP/2, that is, with TLS files or with `HTTP_H2C`. The automatic connection cap goes down to match. For example, with 256 MiB and `HTTP_MAX_HEADER_BYTES=262144`, a connection counts for about 2.4 MiB, and the cap is 105 connections instead of 128.
+
+A raised value never runs without a cap on connections. The service refuses to start in these cases, and the error names the setting to change and a value that works:
+
+- There is no cap at all. No memory limit is known, or `MEMORY_GUARD` is `false`, and `HTTP_MAX_CONNECTIONS` is `0`.
+- The cap is automatic, and the limit covers fewer than 32 connections of that size. The automatic cap never goes under 32.
+- `HTTP_MAX_CONNECTIONS` is set, a memory limit is known, and the extra memory of all those connections is over a quarter of the limit.
+
+With `HTTP_MAX_CONNECTIONS` set and no known memory limit, nothing is refused, because you chose both numbers. With the default values, none of these checks runs.
+
+**Stored responses.** With `HTTP_IDEMPOTENCY_MAX_BYTES` over 1 MiB, the copy of a response that a request keeps for the idempotency store takes its size from `HTTP_BODY_MEMORY` until it is stored. See [IDEMPOTENCY.md](IDEMPOTENCY.md#limits).
+
+**Measured results.** The test sent three consecutive 10-second bursts of 1 MB bodies to the example application with 256 MiB. With the guard enabled, the application kept answering in the runs with 200 clients and with 500 clients, and its memory peaked at 205 MiB. With the guard disabled, the process was killed during the first burst. With `HTTP_MAX_HEADER_BYTES=262144` and 250 KB of headers in each of those requests, the application also kept answering, and its memory peaked at 208 MiB. When the connection cap is reached, the server closes the connection that has been idle the longest to make room ([Configuration](CONFIGURATION.md#https-hosts-and-connections)). A client that sends a request on that connection at that moment sees the connection closed. HTTP clients retry such a request only if it is idempotent. In the test, this affected about 7 % of the requests of the 200 clients, which were 72 more than the cap.
 
 **State.** `dovela.Memory()` returns the limit, the memory in use, whether the service is under memory pressure, the number of requests refused for memory, and the memory used by bodies being read and files being written. `oteldovela` exports these values as the `dovela.memory.*` metrics.
 

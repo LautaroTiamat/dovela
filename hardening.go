@@ -99,6 +99,9 @@ func (s *Server) startupWarnings() {
 	s.rotationWarnings()
 	s.streamWarnings()
 	s.fileWarnings()
+	s.corsWarnings()
+	s.runtimeWarnings()
+	s.flagWarnings()
 	if st.auditUserAgent && !s.auditing() {
 		st.logger.Warn("dovela: AUDIT_USER_AGENT is set, but the audit log is off: turn it on with AUDIT_LOG or WithAuditSink")
 	}

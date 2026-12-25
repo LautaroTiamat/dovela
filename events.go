@@ -499,7 +499,7 @@ func (st *stream) pump() {
 		expired = t.C
 	}
 	simulated := sim.IsSimulation(st.ctx)
-	if st.auth.secured() && !simulated {
+	if (st.auth.secured() || st.s.certRechecked(st.req)) && !simulated {
 		t := time.NewTicker(cfg.recheck + rand.N(cfg.recheck/10+1))
 		defer t.Stop()
 		recheck = t.C
@@ -596,6 +596,9 @@ func (st *stream) recheck() (err error) {
 			err = nil
 		}
 	}()
+	if err := st.s.certRevoked(st.req); err != nil || !st.auth.secured() {
+		return err
+	}
 	_, err = st.s.authenticate(st.req, st.auth, nil)
 	if fe, ok := fault.As(err); ok && (fe.Kind() == fault.KindUnauthenticated || fe.Kind() == fault.KindForbidden) {
 		return err

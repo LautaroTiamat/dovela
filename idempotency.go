@@ -260,7 +260,8 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			return nil
 		}
 
-		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep}
+		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep, srv: s}
+		defer rec.release()
 		finished := false
 		defer func() {
 			if !finished { // a panic: the client may retry
@@ -414,6 +415,9 @@ func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies, cre
 			h.Write([]byte{0})
 		}
 	}
+	if !authenticated {
+		certKeyPart(ctx, h)
+	}
 	scope := sha256.Sum256([]byte(caller))
 	return hex.EncodeToString(scope[:8]) + ":" + hex.EncodeToString(h.Sum(nil))[:47]
 }
@@ -542,7 +546,8 @@ func replay(w http.ResponseWriter, resp *IdempotentResponse) {
 }
 
 // idempotencyRecorder passes the response through and keeps a copy of its
-// status, replayable headers and body (up to 1 MiB).
+// status, replayable headers and body (up to HTTP_IDEMPOTENCY_MAX_BYTES,
+// 1 MiB by default).
 type idempotencyRecorder struct {
 	http.ResponseWriter
 	keep     []string
@@ -551,6 +556,10 @@ type idempotencyRecorder struct {
 	header   http.Header
 	body     bytes.Buffer
 	overflow bool
+	// srv gives the cap of the copy and the body budget, where a copy over
+	// 1 MiB takes room; held is the room taken (idempotency_cap.go).
+	srv  *Server
+	held int64
 }
 
 func (rw *idempotencyRecorder) WriteHeader(code int) {
@@ -576,9 +585,10 @@ func (rw *idempotencyRecorder) Write(b []byte) (int, error) {
 		rw.WriteHeader(http.StatusOK)
 	}
 	if !rw.overflow {
-		if rw.body.Len()+len(b) > maxIdempotentResponseBytes {
+		if !rw.room(len(b)) {
 			rw.overflow = true
 			rw.body = bytes.Buffer{}
+			rw.release()
 		} else {
 			rw.body.Write(b)
 		}

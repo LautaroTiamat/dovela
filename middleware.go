@@ -95,6 +95,9 @@ type requestInfo struct {
 	base context.Context
 	// observing are the contexts each observer returned; nil with fewer than two.
 	observing []context.Context
+	// clientCert is the verified client certificate of the connection, with
+	// HTTP_TLS_CLIENT_CA_FILE; nil without one (mtls.go).
+	clientCert *clientCert
 }
 
 func info(ctx context.Context) *requestInfo {
@@ -258,6 +261,9 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			if checkHost && inv == nil && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" &&
 				r.Context().Value(hostCheckedKey{}) == nil && !s.hostAllowed(r.Host) {
 				s.writeError(sw, r, errMisdirected)
+				return
+			}
+			if s.clientCAs != nil && s.clientCertGate(sw, r, ri) {
 				return
 			}
 			if inv != nil && !s.observable(r.URL.Path) {
@@ -480,7 +486,7 @@ func (s *Server) securityHeaders(h http.Header, r *http.Request, id string) {
 func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	h := w.Header()
-	if origin != "" || len(s.settings.corsOrigins) > 0 {
+	if origin != "" || len(s.settings.corsOrigins) > 0 || len(s.settings.corsPatterns) > 0 {
 		// Also without an origin: a cache must not give this answer to a page
 		// that needs the headers below.
 		h.Add("Vary", "Origin")
@@ -499,6 +505,9 @@ func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 			break
 		}
 	}
+	if allowed == "" && matchOriginPatterns(s.settings.corsPatterns, origin) {
+		allowed = origin
+	}
 	preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
 	if allowed == "" {
 		if preflight {
@@ -512,7 +521,8 @@ func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 	if preflight {
 		h.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE")
 		h.Set("Access-Control-Allow-Headers", s.corsHeaders)
-		h.Set("Access-Control-Max-Age", "600")
+		h.Set("Access-Control-Max-Age", s.settings.corsMaxAge)
+		s.privateNetwork(h, r.Header.Get("Access-Control-Request-Private-Network"), origin)
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -665,6 +675,9 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	if ri.authErr != "" {
 		attrs = append(attrs, slog.String("auth_error", ri.authErr))
 	}
+	if ri.clientCert != nil {
+		attrs = append(attrs, slog.String("client_cert", certSubject(ri.clientCert)))
+	}
 	if ri.stream != nil {
 		attrs = append(attrs, streamAttrs(ri.stream)...)
 	}
@@ -748,22 +761,22 @@ func (s *Server) clientIP(r *http.Request) string {
 		// A peer of a unix socket: a proxy on the same host, when
 		// withTrustedProxies lists "unix".
 		if s.settings.trustUnix && unixPeer(r) {
-			if a, ok := s.forwardedClient(r); ok {
+			if a, ok := s.proxyClient(r); ok {
 				return a.Unmap().String()
 			}
 		}
 		return host
 	}
 	if !s.trusted(remote) {
-		if _, fwd := r.Header["X-Forwarded-For"]; fwd {
-			s.noteUntrustedForwarding(r.Context(), remote)
+		if sent := s.forwardingSent(r.Header); sent != "" {
+			s.noteUntrustedForwarding(r.Context(), remote, sent)
 		}
 		if remote.Is4() {
 			return host // ParseAddr accepted it, so it is already canonical
 		}
 		return remote.Unmap().String()
 	}
-	if a, ok := s.forwardedClient(r); ok {
+	if a, ok := s.proxyClient(r); ok {
 		return a.Unmap().String()
 	}
 	return remote.Unmap().String()
@@ -787,7 +800,7 @@ const fwdWarnEvery = time.Hour
 // is never logged: it holds client addresses and text that a client chose.
 // Only the time of the last line is shared, and it is read, not written,
 // until the hour is over.
-func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
+func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr, sent string) {
 	peer = peer.Unmap()
 	if !peer.IsPrivate() && !peer.IsLoopback() && !peer.IsLinkLocalUnicast() && !sharedSpace.Contains(peer) {
 		return
@@ -796,9 +809,9 @@ func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
 	if (last != 0 && now-last < int64(fwdWarnEvery)) || !s.fwdWarned.CompareAndSwap(last, now) {
 		return
 	}
-	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent X-Forwarded-For but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
+	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent "+sent+" but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
 		"If the peer is your proxy, every client counts as the proxy: one rate limit, one address in the logs and one scope for the idempotency keys of anonymous callers. "+
-		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy overwrites or appends X-Forwarded-For",
+		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy "+s.forwardingRule(),
 		"peer", peer.WithZone("").String())
 }
 
@@ -975,7 +988,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		Checks []result `json:"checks,omitempty"`
 	}{Status: "ok"}
 	code := http.StatusOK
-	errs, err := s.readiness.results(r.Context(), readyFor, s.runChecks)
+	errs, err := s.readiness.results(r.Context(), s.readyCache(), s.runChecks)
 	if err != nil {
 		// The client left while the checks ran, or they did not finish: an
 		// empty answer would be a 200.
@@ -1108,6 +1121,7 @@ var errCheckBusy = errors.New("the previous run of the check has not returned ye
 // runChecks runs every readiness check at once, each within 3 seconds, and
 // logs the ones that fail.
 func (s *Server) runChecks(ctx context.Context) []error {
+	checkTimeout := s.readyTimeout()
 	errs := make([]error, len(s.settings.health))
 	var wg sync.WaitGroup
 	for i, c := range s.settings.health {

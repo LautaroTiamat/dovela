@@ -1,9 +1,14 @@
 package dovela
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -41,13 +46,18 @@ var tlsCipherSuites = []uint16{
 	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 }
 
-// tlsConfig is the configuration of HTTPS (withTLS).
+// tlsConfig is the configuration of HTTPS (withTLS), with the client
+// certificates of withClientCA.
 func (s *Server) tlsConfig() *tls.Config {
-	return &tls.Config{
+	cfg := &tls.Config{
 		MinVersion:     tls.VersionTLS12,
 		CipherSuites:   tlsCipherSuites,
 		GetCertificate: s.certs.certificate,
 	}
+	if s.clientCAs != nil {
+		s.clientCAs.apply(cfg)
+	}
+	return cfg
 }
 
 // certReloadEvery is how often the certificate files are checked for changes.
@@ -164,4 +174,256 @@ func (c *certReloader) warnExpiry() {
 	case left <= 14*24*time.Hour:
 		c.log.Warn("dovela: the TLS certificate expires soon", "cert_file", c.certFile, "not_after", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
+}
+
+// ───────────────────────────── client certificates ─────────────────────────────
+
+// Values of HTTP_TLS_CLIENT_AUTH.
+const (
+	clientAuthRequired = "required"
+	clientAuthOptional = "optional"
+)
+
+// withClientCA asks the clients of HTTPS for a certificate signed by one of
+// the authorities of a PEM file, and verifies the one they present. mode is
+// "required" (also ""): every request but the health checks needs a verified
+// certificate, which the middleware enforces (clientCertGate); or
+// "optional": the application decides with ClientCertificate.
+//
+// The file is read when the server is built, which fails if it holds no
+// certificate. With reload it is read again at most that often (at least
+// one second), when a client connects or a request arrives on a connection
+// with a certificate: authorities are added and removed without a restart.
+// A version that cannot be read or parsed keeps the current one.
+func withClientCA(file, mode string, reload time.Duration) Option {
+	return func(s *settings) {
+		switch {
+		case file == "":
+			s.errs = append(s.errs, errors.New("dovela: HTTP_TLS_CLIENT_CA_FILE must name a file"))
+		case mode != "" && mode != clientAuthRequired && mode != clientAuthOptional:
+			s.errs = append(s.errs, errors.New("dovela: HTTP_TLS_CLIENT_AUTH must be required or optional"))
+		case reload != 0 && reload < minKeyRefresh:
+			s.errs = append(s.errs, errors.New("dovela: HTTP_TLS_CLIENT_CA_RELOAD must be 0 (off) or at least 1s"))
+		default:
+			s.clientCA, s.clientAuthOptional, s.clientCAReload = file, mode == clientAuthOptional, reload
+		}
+	}
+}
+
+// loadClientCA reads the file of withClientCA, in New.
+func (s *Server) loadClientCA() error {
+	st := &s.settings
+	if st.clientCA == "" {
+		return nil
+	}
+	if s.certs == nil {
+		return errors.New("dovela: HTTP_TLS_CLIENT_CA_FILE needs HTTP_TLS_CERT_FILE and HTTP_TLS_KEY_FILE: without TLS no client certificate can be checked")
+	}
+	ca, err := newCAReloader(st.clientCA, st.clientAuthOptional, st.clientCAReload, st.logger)
+	if err != nil {
+		return err
+	}
+	s.clientCAs = ca
+	return nil
+}
+
+const (
+	// maxCABytes is the largest file of client authorities that is read.
+	maxCABytes = 1 << 20
+	// caErrorEvery is how often a failed reload is logged again while the
+	// file on disk is not the version in use.
+	caErrorEvery = 10 * time.Minute
+)
+
+// caState is one accepted version of the client authorities.
+type caState struct {
+	pool    *x509.CertPool
+	version uint64 // from 1; a connection remembers the one that verified it
+}
+
+// caReloader holds the authorities of client certificates and, with an
+// interval, reloads them when their file changes. Like certReloader, it
+// checks the file when it is needed, at most once per interval: an idle
+// server does no work.
+type caReloader struct {
+	file     string
+	every    time.Duration // 0: the file is read once
+	optional bool          // HTTP_TLS_CLIENT_AUTH=optional
+	log      *slog.Logger
+	repeat   time.Duration // caErrorEvery; tests shorten it
+
+	state atomic.Pointer[caState]
+	next  atomic.Int64 // Unix nanoseconds of the next check
+
+	mu         sync.Mutex // guards what follows, during a check
+	stamp      fileStamp  // of the version in use
+	refused    *fileStamp // of the version last refused, which is not parsed again
+	refusedErr error      // why
+	lastErr    time.Time  // when a failure was last logged
+	lastText   string     // and its text
+}
+
+func newCAReloader(file string, optional bool, every time.Duration, log *slog.Logger) (*caReloader, error) {
+	c := &caReloader{file: file, every: every, optional: optional, log: log, repeat: caErrorEvery}
+	b, err := readCAFile(file)
+	if err != nil {
+		return nil, errors.New("dovela: loading the client CA (HTTP_TLS_CLIENT_CA_FILE): " + err.Error())
+	}
+	pool, _, err := parseCAs(b)
+	if err != nil {
+		return nil, fmt.Errorf("dovela: loading the client CA (HTTP_TLS_CLIENT_CA_FILE) %s: %w", file, err)
+	}
+	c.stamp = stampOfBytes(b)
+	c.state.Store(&caState{pool: pool, version: 1})
+	c.next.Store(time.Now().Add(every).UnixNano())
+	return c, nil
+}
+
+// readCAFile reads at most maxCABytes of a file of authorities. A larger
+// file is refused: nobody lists that many, and the file is read on the path
+// of a handshake.
+func readCAFile(file string) ([]byte, error) {
+	f, err := os.Open(file) // #nosec G304 -- the path is the operator's setting
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxCABytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxCABytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", file, maxCABytes)
+	}
+	return b, nil
+}
+
+// parseCAs reads the certificates of a PEM bundle, strictly: every
+// CERTIFICATE block must parse, there must be at least one, and no block may
+// be cut short at the end, which is what a file that is still being written
+// looks like. Blocks of other types are ignored. It never returns an empty
+// pool without an error. The errors hold no contents of the file.
+func parseCAs(b []byte) (pool *x509.CertPool, n int, err error) {
+	pool = x509.NewCertPool()
+	rest := b
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, 0, fmt.Errorf("certificate %d of the file is not valid: %w", n+1, err)
+		}
+		pool.AddCert(cert)
+		n++
+	}
+	if bytes.Contains(rest, []byte("-----BEGIN")) {
+		return nil, 0, errors.New("the file ends inside a PEM block: it may still be being written")
+	}
+	if n == 0 {
+		return nil, 0, errors.New("the file holds no PEM certificate")
+	}
+	return pool, n, nil
+}
+
+// apply adds the client certificates to the configuration of HTTPS. Without
+// a reload interval that is two fields. With one, each handshake gets the
+// configuration of the authorities of that moment (GetConfigForClient): a
+// clone of cfg, so the protocol versions, the cipher suites and the server
+// certificate are always those of cfg. Sessions are then not resumed, so
+// every handshake verifies the certificate against the authorities in use.
+func (c *caReloader) apply(cfg *tls.Config) {
+	cfg.ClientCAs, cfg.ClientAuth = c.state.Load().pool, tls.VerifyClientCertIfGiven
+	if c.every <= 0 {
+		return
+	}
+	cfg.SessionTicketsDisabled = true
+	base := cfg.Clone()
+	type versioned struct {
+		version uint64
+		cfg     *tls.Config
+	}
+	var cached atomic.Pointer[versioned] // built once per accepted version
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		c.due()
+		st := c.state.Load()
+		v := cached.Load()
+		if v == nil || v.version != st.version {
+			inner := base.Clone()
+			inner.ClientCAs, inner.ClientAuth = st.pool, tls.VerifyClientCertIfGiven
+			// net/http adds these to its own copy of the outer configuration only.
+			inner.NextProtos = []string{"h2", "http/1.1"}
+			inner.SessionTicketsDisabled = true
+			inner.GetConfigForClient = nil
+			v = &versioned{version: st.version, cfg: inner}
+			cached.Store(v)
+		}
+		if ctx := hello.Context(); ctx != nil {
+			if t, ok := ctx.Value(connTrustKey{}).(*connTrust); ok {
+				t.version.Store(v.version)
+			}
+		}
+		return v.cfg, nil
+	}
+}
+
+// due checks the file when the interval has passed since the last check.
+func (c *caReloader) due() {
+	if c.every <= 0 {
+		return
+	}
+	now := time.Now().UnixNano()
+	if n := c.next.Load(); now >= n && c.next.CompareAndSwap(n, now+int64(c.every)) {
+		c.reload()
+	}
+}
+
+// reload reads the file and, when it changed, replaces the authorities. A
+// file that cannot be read, or a version that parseCAs refuses, leaves the
+// current ones in use: the authorities never become empty through a reload.
+// A refused version is not parsed again.
+func (c *caReloader) reload() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, err := readCAFile(c.file)
+	if err != nil {
+		c.failed(err, false)
+		return
+	}
+	stamp := stampOfBytes(b)
+	switch {
+	case stamp.same(c.stamp):
+		c.refused, c.refusedErr, c.lastErr, c.lastText = nil, nil, time.Time{}, ""
+		return
+	case c.refused != nil && stamp.same(*c.refused):
+		c.failed(c.refusedErr, false)
+		return
+	}
+	pool, n, err := parseCAs(b)
+	if err != nil {
+		c.refused, c.refusedErr = &stamp, err
+		c.failed(err, true)
+		return
+	}
+	c.stamp, c.refused, c.refusedErr, c.lastErr, c.lastText = stamp, nil, nil, time.Time{}, ""
+	c.state.Store(&caState{pool: pool, version: c.state.Load().version + 1})
+	c.log.Info("dovela: client CA reloaded", "file", c.file, "certificates", n)
+}
+
+// failed logs a reload that did not happen: at once for a version not seen
+// before or for another reason than the last time, and otherwise at most
+// once per c.repeat, for as long as the file on disk is not the version in
+// use. An authority that had to go and did not must stay visible. c.mu is
+// held.
+func (c *caReloader) failed(err error, fresh bool) {
+	text := err.Error()
+	if !fresh && text == c.lastText && !c.lastErr.IsZero() && time.Since(c.lastErr) < c.repeat {
+		return
+	}
+	c.lastErr, c.lastText = time.Now(), text
+	c.log.Error("dovela: reloading the client CA failed; the current one stays in use", "file", c.file, "error", text)
 }

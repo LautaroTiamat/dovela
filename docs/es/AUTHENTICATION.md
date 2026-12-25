@@ -379,3 +379,21 @@ El proveedor debe incluir los roles en el **ID token**. En Keycloak, activa *Add
 - Las respuestas del proveedor se limitan a 1 MiB.
 - Los navegadores de otros orígenes pueden enviar `Authorization` cuando un endpoint acepta tokens bearer y `HTTP_CORS_ORIGINS` permite el origen.
 - Dovela nunca autentica con cookies. Un endpoint que lee una es público en lo que respecta a Dovela (consulta [Renovar la sesión con una cookie](#renovar-la-sesión-con-una-cookie)).
+- Un certificado de cliente (`HTTP_TLS_CLIENT_CA_FILE`, consulta [Certificados de cliente](CONFIGURATION.md#certificados-de-cliente)) no es un esquema ni un `Principal`. Un endpoint que confía en él lo comprueba en su handler, como se muestra abajo.
+
+**Certificados de cliente en un handler.** `PrincipalFrom` nunca devuelve un certificado de cliente, `//dovela:security` no puede exigirlo, y el límite por llamador no lo usa. El servidor verifica que el certificado encadena con tus autoridades. Qué puede hacer cada titular es una comprobación tuya:
+
+```go
+var errClientNotAllowed = fault.Forbidden("client_not_allowed", "This client may not read reports.")
+
+// GetReport responde solo al cliente cuyo certificado nombra al servicio de facturación.
+func (h *ReportHandler) GetReport(ctx context.Context, in GetReportInput) (Report, error) {
+	cert := dovela.ClientCertificate(ctx)
+	if cert == nil || cert.Subject.CommonName != "billing" {
+		return Report{}, errClientNotAllowed
+	}
+	return h.reports.Get(ctx, in.ID)
+}
+```
+
+`ClientCertificate` devuelve nil para un cliente sin certificado (`HTTP_TLS_CLIENT_AUTH=optional`), y para las llamadas que no llegaron por una conexión así: `Server.Invoke`, gRPC, mensajes, simulaciones y solicitudes enviadas desde la documentación. El navegador adjunta el certificado por sí solo, como hace con una cookie, así que un endpoint que confía en él necesita las mismas defensas (consulta [Seguridad](SECURITY.md#api)).

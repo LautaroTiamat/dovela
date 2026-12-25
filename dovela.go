@@ -144,6 +144,9 @@ type Server struct {
 	keyFiles    *keyReloader
 	revocations *revocationList
 	certs       *certReloader
+	// clientCAs are the authorities of client certificates (tls.go, mtls.go);
+	// nil without HTTP_TLS_CLIENT_CA_FILE.
+	clientCAs *caReloader
 	// scopedRoutes: some route requires scopes (//dovela:scope).
 	scopedRoutes bool
 
@@ -182,6 +185,7 @@ func New(app App, opts ...Option) (*Server, error) {
 	if err := checkKeyLists(&s); err != nil {
 		s.errs = append(s.errs, err)
 	}
+	s.checkIdempotencyCap()
 	if err := errors.Join(s.errs...); err != nil {
 		return nil, err
 	}
@@ -196,6 +200,9 @@ func New(app App, opts ...Option) (*Server, error) {
 		if srv.certs, err = newCertReloader(s.tlsCert, s.tlsKey, s.logger); err != nil {
 			return nil, err
 		}
+	}
+	if err := srv.loadClientCA(); err != nil {
+		return nil, err
 	}
 	srv.corsHeaders = corsAllowHeaders(m)
 	srv.corsExpose = corsExposeHeaders(m)
@@ -215,6 +222,9 @@ func New(app App, opts ...Option) (*Server, error) {
 		if room := srv.mem.conns - srv.mem.conns/4; s.streams.max == 0 || s.streams.max > room {
 			srv.settings.streams.max = room
 		}
+	}
+	if err := srv.checkMemoryCover(); err != nil {
+		return nil, err
 	}
 
 	header := m.Security.APIKeyHeader
@@ -347,19 +357,17 @@ func (s *Server) httpServer(ctx context.Context) *http.Server {
 		// HTTP/2 (over TLS): fewer concurrent streams per connection than
 		// net/http allows by default, so one connection cannot hold a
 		// large share of the server.
-		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: maxHTTP2Streams},
+		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: s.settings.h2Streams},
 		ErrorLog:    slog.NewLogLogger(s.settings.logger.Handler(), slog.LevelWarn),
 		BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
 	if s.certs != nil {
 		hs.TLSConfig = s.tlsConfig()
 	}
+	s.protocols(hs)
 	s.streams.shutdown(hs)
 	return hs
 }
-
-// maxHTTP2Streams caps the concurrent requests of one HTTP/2 connection.
-const maxHTTP2Streams = 100
 
 func (s *Server) serve(ctx context.Context, addr string, listen func() (net.Listener, error)) error {
 	if r := s.revocations; r != nil {
@@ -380,6 +388,7 @@ func (s *Server) serve(ctx context.Context, addr string, listen func() (net.List
 		hs.ConnState = limit.connState
 		hs.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
 	}
+	s.trackConnTrust(hs)
 	hs.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		running.Add(1)
 		defer running.Add(-1)

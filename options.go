@@ -152,6 +152,31 @@ type settings struct {
 	// Memory (memory.go): MEMORY_*, HTTP_BODY_MEMORY and HTTP_SOCKET_BUFFER.
 	memory memoryConfig
 	errs   []error
+	// Origin patterns, the age of preflights and Private Network Access
+	// (cors_patterns.go).
+	corsPatterns       []originPattern
+	corsMaxAge         string // Access-Control-Max-Age, in seconds
+	corsPrivateNetwork bool
+	// HTTP/2: the streams of one connection, and HTTP/2 without TLS
+	// (settings_runtime.go).
+	h2Streams int
+	h2c       bool
+	// clientIPHeader is the header of the trusted proxies that names the
+	// client, in canonical form (clientip.go).
+	clientIPHeader string
+	// Client certificates (tls.go, mtls.go): the file of authorities, whether
+	// a request without a certificate is let through, how often the file is
+	// checked, and whether HTTP_TLS_CLIENT_CA_RELOAD is set without a file.
+	clientCA             string
+	clientAuthOptional   bool
+	clientCAReload       time.Duration
+	clientCAReloadUnused bool
+	// idemMaxBytes is HTTP_IDEMPOTENCY_MAX_BYTES as given; New reads it when
+	// idempotency is on (idempotencyCap).
+	idemMaxBytes int64
+	// Readiness (settings_runtime.go): 0 keeps the defaults.
+	readyTimeout time.Duration
+	readyCache   time.Duration
 }
 
 func defaultSettings() settings {
@@ -161,7 +186,10 @@ func defaultSettings() settings {
 		rateBurst:      40,
 		maxBodyBytes:   1 << 20,
 		maxFileBytes:   defaultMaxFileBytes,
-		maxHeaderBytes: 32 << 10,
+		maxHeaderBytes: defaultMaxHeaderBytes,
+		corsMaxAge:     defaultCORSMaxAge,
+		h2Streams:      defaultH2Streams,
+		clientIPHeader: headerForwardedFor,
 		timeouts: requestTimeouts{
 			ReadHeader: 5 * time.Second,
 			Read:       15 * time.Second,

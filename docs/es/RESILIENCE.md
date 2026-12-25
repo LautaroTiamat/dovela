@@ -33,10 +33,11 @@ Sin un tope, un servidor acepta todas las solicitudes durante una ráfaga. Luego
 - Una solicitud espera como máximo `HTTP_QUEUE_TIMEOUT`, que debe ser menor que `HTTP_REQUEST_TIMEOUT`. La solicitud deja de esperar si el cliente se desconecta. Un valor de `0s` rechaza de inmediato las solicitudes que superan el tope.
 - Las solicitudes descartadas se registran como advertencias en el log de acceso. No se registran como errores.
 - Un [stream de eventos](REALTIME.md) libera su lugar cuando empieza. `HTTP_MAX_STREAMS` y `HTTP_MAX_STREAMS_PER_CLIENT` limitan la cantidad de streams. Lo mismo se aplica a un [WebSocket](REALTIME.md#websockets). Cada mensaje de un WebSocket ocupa un lugar mientras se atiende.
+- Una conexión HTTP/2 lleva hasta 100 solicitudes al mismo tiempo (`HTTP_H2_MAX_CONCURRENT_STREAMS`, como máximo 250), así que el tope de conexiones no limita las solicitudes en curso. `HTTP_MAX_IN_FLIGHT` sí lo hace. En producción, el servicio registra una advertencia al iniciar cuando esa cantidad supera 100 y `HTTP_MAX_IN_FLIGHT` es `0`.
 
 Elige el tope con una prueba de carga. Usa el nivel de concurrencia en el que la latencia empieza a subir.
 
-Define `"resilience": {"overload": true}` en `dovela.json` para listar `503 overloaded` en cada endpoint de la documentación y de OpenAPI. Este ajuste solo cambia la documentación.
+Define `"resilience": {"overload": true}` en `dovela.json` para listar `503 overloaded` en cada endpoint de la documentación y de OpenAPI. Este ajuste solo cambia la documentación. Cuando `HTTP_MAX_IN_FLIGHT` está definida y ningún endpoint lista `503 overloaded`, el servicio registra una advertencia al iniciar, porque los clientes pueden recibir entonces una respuesta que la documentación no describe.
 
 ## Memoria
 
@@ -47,7 +48,7 @@ La guarda de memoria mantiene al servicio dentro de su límite. Está activada p
 | Parte | Porción | Ajuste |
 |---|---|---|
 | El runtime de Go. Recolecta basura con más intensidad a medida que se acerca a su porción. | 75 % | `GOMEMLIMIT` |
-| Conexiones abiertas | Una por cada 2 MiB, con un mínimo de 32. Los streams de eventos y los WebSockets pueden usar como máximo tres cuartos de ellas. | `HTTP_MAX_CONNECTIONS`, `HTTP_MAX_STREAMS` |
+| Conexiones abiertas | Una por cada 2 MiB, con un mínimo de 32. Una conexión cuenta por más cuando se aumenta el tamaño de los encabezados o la cantidad de solicitudes HTTP/2 (consulta más abajo). Los streams de eventos y los WebSockets pueden usar como máximo tres cuartos de ellas. | `HTTP_MAX_CONNECTIONS`, `HTTP_MAX_STREAMS` |
 | Los búferes que el sistema operativo guarda para cada conexión | 64 KiB en cada sentido | `HTTP_SOCKET_BUFFER` (mínimo 4096) |
 | Los cuerpos de solicitud que se están leyendo | Un octavo, con un mínimo de `HTTP_MAX_BODY_BYTES` | `HTTP_BODY_MEMORY` |
 
@@ -67,7 +68,19 @@ Cuando el uso de memoria baja del 85 %, el servicio vuelve a aceptar solicitudes
 
 **Búferes.** Los búferes más pequeños limitan la memoria que usa cada conexión. También limitan la velocidad con la que una conexión puede transferir datos a larga distancia, a unos 64 KiB por ida y vuelta. Detrás de un proxy o un balanceador de carga en la misma red, como en Kubernetes, este límite no tiene un efecto visible. Para servir subidas o descargas grandes directamente a clientes lejanos, aumenta `HTTP_SOCKET_BUFFER`. Luego reduce `HTTP_MAX_CONNECTIONS` o aumenta el límite de memoria en la misma proporción.
 
-**Resultados medidos.** La prueba envió tres ráfagas seguidas de 10 segundos, con cuerpos de 1 MB, a la aplicación de ejemplo con 256 MiB. Con la guarda activada, la aplicación siguió respondiendo en las pruebas con 200 clientes y con 500 clientes, y su memoria llegó como máximo a 205 MiB. Con la guarda desactivada, el proceso se terminó en la primera ráfaga. Cuando se alcanza el tope de conexiones, el servidor cierra la conexión que lleva más tiempo inactiva para hacer lugar ([Configuración](CONFIGURATION.md#https-hosts-y-conexiones)). Un cliente que envía una solicitud por esa conexión en ese momento ve la conexión cerrada. Los clientes HTTP reintentan esa solicitud solo si es idempotente. En la prueba, esto afectó a cerca del 7 % de las solicitudes de los 200 clientes, que eran 72 más que el tope.
+**Encabezados y solicitudes HTTP/2.** El servidor lee los encabezados de una solicitud antes de poder aplicarle ningún límite. Por eso, cada conexión abierta puede hacer que el proceso retenga hasta `HTTP_MAX_HEADER_BYTES`, y una conexión HTTP/2 puede hacerlo por cada solicitud que lleva. Con los valores predeterminados (32 KiB y 100 solicitudes), los 2 MiB que la guarda cuenta por conexión cubren esta memoria. Un valor mayor se cuenta aparte. Una conexión cuenta entonces por 2 MiB, más el doble de los bytes de encabezados por encima de 32 KiB, más un bloque de encabezados por cada solicitud HTTP/2 por encima de 100. La última parte solo se cuenta cuando el servidor habla HTTP/2, es decir, con archivos TLS o con `HTTP_H2C`. El tope automático de conexiones baja en la misma medida. Por ejemplo, con 256 MiB y `HTTP_MAX_HEADER_BYTES=262144`, una conexión cuenta por unos 2,4 MiB, y el tope es de 105 conexiones en lugar de 128.
+
+Un valor mayor nunca funciona sin un tope de conexiones. El servicio se niega a iniciar en estos casos, y el error nombra el ajuste que hay que cambiar y un valor que funciona:
+
+- No hay ningún tope. No se conoce un límite de memoria, o `MEMORY_GUARD` es `false`, y `HTTP_MAX_CONNECTIONS` es `0`.
+- El tope es automático, y el límite cubre menos de 32 conexiones de ese tamaño. El tope automático nunca baja de 32.
+- `HTTP_MAX_CONNECTIONS` está definida, se conoce un límite de memoria, y la memoria adicional de todas esas conexiones supera un cuarto del límite.
+
+Con `HTTP_MAX_CONNECTIONS` definida y sin un límite de memoria conocido, no se rechaza nada, porque elegiste ambos números. Con los valores predeterminados, ninguna de estas comprobaciones se ejecuta.
+
+**Respuestas guardadas.** Con `HTTP_IDEMPOTENCY_MAX_BYTES` por encima de 1 MiB, la copia de una respuesta que una solicitud conserva para el almacén de idempotencia toma su tamaño de `HTTP_BODY_MEMORY` hasta que se guarda. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#límites).
+
+**Resultados medidos.** La prueba envió tres ráfagas seguidas de 10 segundos, con cuerpos de 1 MB, a la aplicación de ejemplo con 256 MiB. Con la guarda activada, la aplicación siguió respondiendo en las pruebas con 200 clientes y con 500 clientes, y su memoria llegó como máximo a 205 MiB. Con la guarda desactivada, el proceso se terminó en la primera ráfaga. Con `HTTP_MAX_HEADER_BYTES=262144` y 250 KB de encabezados en cada una de esas solicitudes, la aplicación también siguió respondiendo, y su memoria llegó como máximo a 208 MiB. Cuando se alcanza el tope de conexiones, el servidor cierra la conexión que lleva más tiempo inactiva para hacer lugar ([Configuración](CONFIGURATION.md#https-hosts-y-conexiones)). Un cliente que envía una solicitud por esa conexión en ese momento ve la conexión cerrada. Los clientes HTTP reintentan esa solicitud solo si es idempotente. En la prueba, esto afectó a cerca del 7 % de las solicitudes de los 200 clientes, que eran 72 más que el tope.
 
 **Estado.** `dovela.Memory()` devuelve el límite, la memoria en uso, si el servicio está bajo presión de memoria, la cantidad de solicitudes rechazadas por memoria y la memoria que ocupan los cuerpos que se están leyendo y los archivos que se están escribiendo. `oteldovela` exporta estos valores como las métricas `dovela.memory.*`.
 

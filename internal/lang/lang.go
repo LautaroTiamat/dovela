@@ -187,6 +187,9 @@ var builtin = map[string]map[string]string{
 
 	// Uploads (dovela.Upload) whose Content-Type //dovela:accepts does not list.
 	"unsupported_upload_type": {English: "The request body must be a file of a type that this operation accepts.", Spanish: "El cuerpo de la solicitud debe ser un archivo de un tipo que esta operación acepte."},
+
+	// Client certificates (HTTP_TLS_CLIENT_CA_FILE).
+	"client_certificate_required": {English: "A client certificate is required.", Spanish: "Se requiere un certificado de cliente."},
 }
 
 // Builtin returns the message of one of Dovela's own errors in language tag.

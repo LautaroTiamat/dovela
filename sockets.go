@@ -119,7 +119,7 @@ func (s *Server) handshake(w http.ResponseWriter, req *http.Request, auth *route
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		return nil, errUpgradeRequired
 	}
-	if !s.socketOrigin(req, cookies) {
+	if !s.socketOrigin(req, cookies || s.ambientCert(req)) {
 		return nil, errCORS
 	}
 	var protocols []string
@@ -184,8 +184,12 @@ func hasToken(h http.Header, name, token string) bool {
 // readsCookies), the browser opens the socket with the user's cookies, and
 // nothing like the missing Access-Control-Allow-Credentials of fetch keeps
 // the page from reading the answers: "*" then counts for nothing, and only
-// the same host or an origin listed by name may open it.
-func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
+// the same host or an origin listed by name may open it. The same holds for
+// a handshake on a connection that presented a client certificate, which the
+// browser also attaches by itself (ambient), and for the patterns of
+// HTTP_CORS_ORIGIN_PATTERNS, which count like "*": they trust every
+// subdomain, also a forgotten one.
+func (s *Server) socketOrigin(req *http.Request, ambient bool) bool {
 	origin := req.Header.Get("Origin")
 	if origin == "" {
 		return true // not a browser
@@ -194,11 +198,11 @@ func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 		return true
 	}
 	for _, o := range s.settings.corsOrigins {
-		if (o == "*" && !cookies) || strings.EqualFold(o, origin) {
+		if (o == "*" && !ambient) || strings.EqualFold(o, origin) {
 			return true
 		}
 	}
-	return false
+	return !ambient && matchOriginPatterns(s.settings.corsPatterns, origin)
 }
 
 // readsCookies reports whether the endpoint of route id binds a cookie
@@ -435,7 +439,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 	st, s := so.st, so.st.s
 	conn := info(st.ctx)
 	start := time.Now()
-	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject}
+	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject, clientCert: conn.clientCert}
 	inv := &invocation{target: conn.route, transport: "websocket", internal: true, message: true}
 	ctx = context.WithValue(context.WithValue(ctx, infoKey, ri), invocationKey{}, inv)
 	r := (&http.Request{

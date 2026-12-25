@@ -195,6 +195,13 @@ type OrderHandler struct{ orders ports.Orders }
 type OrderStore struct{ db *sql.DB }
 
 func toOrder(*domain.Order) Order { return Order{} }
+-- docs/AUTHENTICATION.md: dovela.ClientCertificate(ctx) --
+type Report struct{}
+type GetReportInput struct{ ID int64 }
+type ReportHandler struct{ reports Reports }
+type Reports interface {
+	Get(ctx context.Context, id int64) (Report, error)
+}
 -- docs/AUTHENTICATION.md: h.sessions.Refresh(ctx, in.Session) --
 type AuthHandler struct{ sessions Sessions }
 

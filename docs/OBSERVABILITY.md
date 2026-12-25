@@ -50,6 +50,7 @@ One record is written for each request when its response ends. The record has th
 | `request_id` | The `X-Request-ID` of the request, if it has up to 64 characters and they are letters, digits, `-`, `_` or `.`. Otherwise, a new ID of 24 hexadecimal digits. The response returns it in `X-Request-ID`, and problem documents include it in `request_id`. |
 | `auth`, `subject` | How the caller authenticated (`apikey`, `bearer`) and who the caller is. They are absent for anonymous requests. |
 | `auth_error` | The reason the credentials were rejected (`expired API key apikey:billing`, `missing scope orders:write`…). It never contains the credential itself. |
+| `client_cert` | The subject of the client certificate that the connection presented and the server verified, such as `CN=billing,O=Example`. It appears only with [client certificates](CONFIGURATION.md#client-certificates). It is an identity, like `subject`, and it is cut to 256 bytes. |
 | `transport` | `grpc`, `messaging` or `websocket` for calls that did not arrive as an HTTP request ([Transports](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). It is absent for HTTP. |
 | `events`, `stream_end`, `messages` | For [event streams and WebSockets](REALTIME.md#logs-metrics-and-tools): the events sent, the reason the stream ended and the messages received. |
 
@@ -88,7 +89,8 @@ Every server answers two probes. They are handled before the application's route
 
 - The probes need no credentials and answer any `Host`, even when `HTTP_ALLOWED_HOSTS` is set. They are not rate limited, and neither `HTTP_MAX_IN_FLIGHT` nor the memory guard holds them back. This prevents the orchestrator from restarting a service that is busy but healthy. The probes are not logged, traced or audited.
 - `/readyz` reports the names of the checks that failed, but never their errors. The errors are written to the log.
-- The checks run at the same time, and each one has up to 3 seconds. A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second. Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database.
+- The checks run at the same time, and each one has up to 3 seconds (`HTTP_READY_TIMEOUT`). A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second (`HTTP_READY_CACHE`). Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database. The probes need no credentials, so this time cannot be set under 100 ms.
+- With [client certificates](CONFIGURATION.md#client-certificates), `GET` and `HEAD` on both probes are answered without a certificate.
 - `Server.Ready(ctx)` runs the same checks for a transport that has its own health protocol, such as the [gRPC health service](TRANSPORTS.md). It shares a run that is in progress, but it never reuses an older result.
 
 Add a check with `dovela.WithHealthCheck(name, fn)`. `gormdovela.Setup` and `sqldovela.Setup` add a `database` check. `oidcdovela` adds an `oidc` check, which fails until the provider's keys are loaded. The following example adds a check of your own:

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/ui"
@@ -115,8 +114,9 @@ func (a signInAdapter) Finish(w http.ResponseWriter, r *http.Request) (ui.Reader
 }
 
 // overHTTPS reports whether r reached the server over HTTPS: directly, or
-// through a trusted proxy that says so in X-Forwarded-Proto. It decides HSTS
-// and the __Host- prefix of the docs session cookie.
+// through a trusted proxy that says so in X-Forwarded-Proto (or in Forwarded,
+// when HTTP_CLIENT_IP_HEADER chooses it). It decides HSTS and the __Host-
+// prefix of the docs session cookie.
 func (s *Server) overHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (s.fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	return r.TLS != nil || (s.fromTrustedProxy(r) && s.forwardedHTTPS(r))
 }

@@ -480,7 +480,7 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	}
 	req.ContentLength = int64(len(body))
 	for k, vs := range c.Header {
-		if invocableHeader(k) {
+		if s.invocableHeader(k) {
 			for _, v := range vs {
 				req.Header.Add(k, v)
 			}

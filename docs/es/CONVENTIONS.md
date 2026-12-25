@@ -544,6 +544,8 @@ Cada endpoint documenta su respuesta de éxito y los errores de tu código. Tamb
 | `too_many_streams` | 429 | Streams de eventos y WebSockets. |
 | `upgrade_required`, `cors_origin_not_allowed` | 426, 403 | WebSockets. |
 
+Con [certificados de cliente](CONFIGURATION.md#certificados-de-cliente), cada endpoint también puede responder `403 client_certificate_required`, y una solicitud que cambia algo puede responder `403 cors_origin_not_allowed`. La documentación y OpenAPI no los listan, porque dependen de un ajuste del despliegue.
+
 Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`. Un endpoint que recibe una [subida de archivo](#subidas-de-archivos) documenta `invalid_input`, `body_required`, `body_timeout`, `body_too_large` y `unsupported_upload_type`, pero no `invalid_json` ni `unsupported_media_type`.
 
 ### Solicitudes condicionales (ETag)
