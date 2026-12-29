@@ -109,7 +109,10 @@ type Settings struct {
 	// ExtraPropagators are propagators of your own added after those of
 	// Propagators, for formats this package does not include (AWS X-Ray,
 	// Jaeger, OpenTracing…). Set it in code, before Setup; no variable fills
-	// it. Nil entries are ignored. They apply even when Propagators is none.
+	// it. Nil entries and nil pointers are ignored. They apply even when
+	// Propagators is none. A panic of one of them does not stop the request:
+	// the call goes on without that format, and an error names the type of
+	// the propagator, at most once a minute.
 	ExtraPropagators []propagation.TextMapPropagator
 	// PrometheusHost and PrometheusPort are the address of the /metrics
 	// endpoint. An empty host listens on every interface, as a container
@@ -216,7 +219,7 @@ func Setup(svc *dovela.Service, s Settings) (*Telemetry, error) {
 	otel.SetErrorHandler(errorLogger(svc.Logger))
 
 	cfg := Config{
-		Propagator:  s.propagator(),
+		Propagator:  s.propagator(svc.Logger),
 		SQLText:     s.SQLText,
 		OmitURLPath: s.OmitURLPath,
 	}

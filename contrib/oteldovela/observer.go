@@ -32,7 +32,8 @@ type Config struct {
 	// MeterProvider creates the request and circuit breaker metrics.
 	MeterProvider metric.MeterProvider
 	// Propagator reads the caller's trace context from the request headers;
-	// nil reads nothing.
+	// nil reads nothing. It must not panic: it reads the request before the
+	// server can recover, so its panic ends the request.
 	Propagator propagation.TextMapPropagator
 	// SQLText adds the text of each statement, with its placeholders, to its
 	// span.

@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -455,7 +457,7 @@ func TestFormatsSentAgree(t *testing.T) {
 func TestB3IgnoresMarksOfOtherPropagators(t *testing.T) {
 	marked := markDebug{}
 	s := Settings{Propagators: []string{"b3", "b3multi"}, ExtraPropagators: []propagation.TextMapPropagator{marked}}
-	ctx := s.propagator().Extract(context.Background(), propagation.HeaderCarrier(http.Header{"B3": {b3Trace + "-" + b3Span + "-0"}}))
+	ctx := s.propagator(quiet).Extract(context.Background(), propagation.HeaderCarrier(http.Header{"B3": {b3Trace + "-" + b3Span + "-0"}}))
 	sent := http.Header{}
 	Propagator("b3", "b3multi").Inject(ctx, propagation.HeaderCarrier(sent))
 	for name, c := range sentContext(t, sent) {
@@ -520,7 +522,7 @@ func TestExtraPropagators(t *testing.T) {
 		{Settings{Propagators: []string{"tracecontext"}, ExtraPropagators: []propagation.TextMapPropagator{nil}}, w3cTrace, []string{"traceparent", "tracestate"}},
 		{Settings{Propagators: []string{"none"}, ExtraPropagators: []propagation.TextMapPropagator{nil}}, "", nil},
 	} {
-		prop := tc.s.withDefaults().propagator()
+		prop := tc.s.withDefaults().propagator(quiet)
 		if got := fields(prop); !slices.Equal(got, tc.fields) {
 			t.Errorf("%+v: fields %v, want %v", tc.s, got, tc.fields)
 		}
@@ -683,7 +685,7 @@ func TestPropagatorsOfV120(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, s := range map[string]Settings{"built in code": Settings{}.withDefaults(), "loaded": loaded.Telemetry} {
-		p := s.propagator()
+		p := s.propagator(quiet)
 		if !slices.Equal(fields(p), w3c) {
 			t.Errorf("%s: the default propagator writes %v", name, p.Fields())
 		}
@@ -691,10 +693,10 @@ func TestPropagatorsOfV120(t *testing.T) {
 			t.Errorf("%s: the default propagator is %#v", name, p)
 		}
 	}
-	if p := (Settings{Propagators: []string{"tracecontext", "baggage"}}).propagator(); !reflect.DeepEqual(p, propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})) {
+	if p := (Settings{Propagators: []string{"tracecontext", "baggage"}}).propagator(quiet); !reflect.DeepEqual(p, propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})) {
 		t.Errorf("tracecontext,baggage is %#v", p)
 	}
-	if p := (Settings{Propagators: []string{"none"}}).propagator(); len(p.Fields()) != 0 {
+	if p := (Settings{Propagators: []string{"none"}}).propagator(quiet); len(p.Fields()) != 0 {
 		t.Errorf("none writes %v", p.Fields())
 	}
 
@@ -763,7 +765,7 @@ func TestExtraPropagatorsAreNotRead(t *testing.T) {
 	if got := cfg.Telemetry.ExtraPropagators; len(got) != 1 || got[0] != own {
 		t.Errorf("extra propagators after Load: %v", got)
 	}
-	if got := fields(cfg.Telemetry.propagator()); !slices.Equal(got, []string{"b3", "traceparent", "tracestate", "x-own-trace"}) {
+	if got := fields(cfg.Telemetry.propagator(quiet)); !slices.Equal(got, []string{"b3", "traceparent", "tracestate", "x-own-trace"}) {
 		t.Errorf("fields %v", got)
 	}
 }
@@ -832,5 +834,107 @@ func TestB3LeavesOnlyTheSpanContext(t *testing.T) {
 				t.Errorf("%s: after %s another B3 propagator writes %q, want %q", format, header, got, want)
 			}
 		}
+	}
+}
+
+// quiet is a logger for the propagators that are not expected to fail.
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// Only what is not nil is guarded, and without anything to guard the
+// propagator is the one v1.2.0 built.
+func TestExtraPropagatorsThatAreNil(t *testing.T) {
+	var unset *pointerFormat
+	s := Settings{Propagators: []string{"tracecontext"}, ExtraPropagators: []propagation.TextMapPropagator{nil, unset}}
+	if p := s.propagator(quiet); !reflect.DeepEqual(p, Propagator("tracecontext")) {
+		t.Errorf("with nil entries alone the propagator is %#v", p)
+	}
+	for _, p := range []propagation.TextMapPropagator{headerFormat{}, &pointerFormat{}, markDebug{}, propagation.TraceContext{}, propagation.NewCompositeTextMapPropagator()} {
+		if missing(p) {
+			t.Errorf("%T is taken for a nil entry", p)
+		}
+	}
+	if !missing(nil) || !missing(unset) {
+		t.Error("a nil entry is taken for a propagator")
+	}
+}
+
+// The guard of an extra propagator: what each method leaves after a panic,
+// and how often it is logged.
+func TestGuard(t *testing.T) {
+	logs := &logLines{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "kept")
+
+	g := &guarded{next: brokenFormat{extract: true, inject: true, fields: true}, log: log}
+	if got := g.Extract(ctx, propagation.MapCarrier{"x-broken": secretHeader}); got != ctx {
+		t.Errorf("Extract returned %v after a panic", got)
+	}
+	if lines := logs.panics(); len(lines) != 1 || !strings.Contains(lines[0], `"method":"Extract"`) || !strings.Contains(lines[0], `"panic":"string"`) {
+		t.Fatalf("after Extract: %v", lines)
+	}
+	carrier := propagation.MapCarrier{}
+	g.Inject(ctx, carrier)
+	if len(carrier) != 1 || carrier["x-broken"] != "half" {
+		t.Errorf("Inject left %v", carrier)
+	}
+	if names := g.Fields(); names != nil {
+		t.Errorf("Fields returned %v after a panic", names)
+	}
+	// Within the minute nothing more is logged.
+	g.last.Add(-int64(time.Minute) + int64(10*time.Second))
+	g.Extract(ctx, propagation.MapCarrier{})
+	if lines := logs.panics(); len(lines) != 1 {
+		t.Fatalf("logged again within the minute: %v", lines)
+	}
+	// After it, the next panic is.
+	g.last.Add(-int64(10 * time.Second))
+	g.Inject(ctx, propagation.MapCarrier{})
+	g.Inject(ctx, propagation.MapCarrier{})
+	lines := logs.panics()
+	if len(lines) != 2 || !strings.Contains(lines[1], `"method":"Inject"`) || !strings.Contains(lines[1], `"panic":"*errors.errorString"`) || !strings.Contains(lines[1], `"propagator":"oteldovela.brokenFormat"`) {
+		t.Fatalf("after a minute: %v", lines)
+	}
+	g.last.Add(-int64(time.Minute))
+	_ = g.Fields()
+	if lines = logs.panics(); len(lines) != 3 || !strings.Contains(lines[2], `"method":"Fields"`) {
+		t.Fatalf("after Fields: %v", lines)
+	}
+	if all := logs.String(); strings.Contains(all, secretHeader) || strings.Contains(all, "cannot") || strings.Contains(all, "no fields") {
+		t.Errorf("the log quotes a panic: %s", all)
+	}
+
+	// Many requests at once leave one error.
+	many := &guarded{next: brokenFormat{extract: true}, log: log}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if got := many.Extract(ctx, propagation.MapCarrier{}); got != ctx {
+				t.Errorf("Extract returned %v", got)
+			}
+		})
+	}
+	wg.Wait()
+	if lines = logs.panics(); len(lines) != 4 {
+		t.Errorf("%d errors after 50 panics at once", len(lines)-3)
+	}
+
+	// A propagator that works is not changed by its guard, and each one has
+	// its own minute.
+	const own = "abcdefabcdefabcdefabcdefabcdefab"
+	fine := &guarded{next: headerFormat{"x-own-trace"}, log: log}
+	got := fine.Extract(ctx, propagation.MapCarrier{"x-own-trace": own + ":" + b3Span})
+	if sc := oteltrace.SpanContextFromContext(got); sc.TraceID().String() != own || got.Value(key{}) != "kept" {
+		t.Errorf("Extract read %v", sc)
+	}
+	carrier = propagation.MapCarrier{}
+	fine.Inject(got, carrier)
+	if carrier["x-own-trace"] != own+":"+b3Span || !slices.Equal(fine.Fields(), []string{"x-own-trace"}) {
+		t.Errorf("Inject wrote %v, Fields %v", carrier, fine.Fields())
+	}
+	other := &guarded{next: brokenFormat{inject: true}, log: log}
+	other.Inject(ctx, propagation.MapCarrier{})
+	if lines = logs.panics(); len(lines) != 5 {
+		t.Errorf("%d errors, want one more for another propagator", len(lines))
 	}
 }

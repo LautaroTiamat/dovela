@@ -2,15 +2,24 @@ package oteldovela
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/LautaroTiamat/dovela"
 	"github.com/LautaroTiamat/dovela/env"
+	"github.com/LautaroTiamat/dovela/live"
 )
 
 // Config stays comparable: an application may compare two of them or use
@@ -304,6 +313,228 @@ func TestOmitURLPathSampler(t *testing.T) {
 		}
 		if want := map[bool]string{false: "url.path", true: ""}[omit]; path != want {
 			t.Errorf("omit %v: the sampler got the path in %q, want %q", omit, path, want)
+		}
+	}
+}
+
+const liveManifest = `{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {"name": "Items", "version": "1.0.0", "module": "example.com/items"},
+  "security": {"api_key_header": "X-API-Key"},
+  "endpoints": [
+    {"id": "items.watch", "method": "GET", "path": "/items/{id}/events", "summary": "Sends the changes of one item.", "security": "none", "status": 200, "stream": true,
+     "params": [{"name": "id", "in": "path", "field": "ID", "schema": {"type": "string"}, "required": true}]},
+    {"id": "items.desk", "method": "GET", "path": "/items/{id}/desk", "summary": "Talks about one item.", "security": "none", "status": 101, "stream": true, "message": {"name": "Change"},
+     "params": [{"name": "id", "in": "path", "field": "ID", "schema": {"type": "string"}, "required": true}]}
+  ],
+  "schemas": [{"name": "Change", "type": "object", "properties": [{"name": "n", "type": "integer"}]}]
+}`
+
+type change struct {
+	N int `json:"n"`
+}
+
+// pipe is the connection of a WebSocket client, without the protocol.
+type pipe struct {
+	in     chan string // closed when the client leaves
+	out    chan string
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *pipe) Read(context.Context) ([]byte, error) {
+	select {
+	case m, ok := <-c.in:
+		if !ok {
+			return nil, errors.New("the client left")
+		}
+		return []byte(m), nil
+	case <-c.closed:
+		return nil, errors.New("closed")
+	}
+}
+
+func (c *pipe) Write(_ context.Context, m []byte) error {
+	c.out <- string(m)
+	return nil
+}
+
+func (c *pipe) Ping(context.Context) error { return nil }
+
+func (c *pipe) Close(int, string) error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// pipes opens a pipe for each WebSocket, as contrib/wsdovela opens a
+// connection.
+type pipes chan *pipe
+
+func (u pipes) Upgrade(w http.ResponseWriter, _ *http.Request, _ string) (dovela.WebSocketConn, error) {
+	w.WriteHeader(http.StatusSwitchingProtocols)
+	c := &pipe{in: make(chan string), out: make(chan string, 100), closed: make(chan struct{})}
+	u <- c
+	return c, nil
+}
+
+// An event stream and a WebSocket are requests whose path holds the path
+// parameters, and each message of a WebSocket is one more with the path of
+// its connection: the option covers the three spans.
+func TestOmitURLPathStreams(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		spans, reader := tracetest.NewSpanRecorder(), sdkmetric.NewManualReader()
+		obs, err := NewObserver(Config{
+			TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
+			MeterProvider:  sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+			OmitURLPath:    omit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		received := make(chan string, 1)
+		opened := make(pipes, 1)
+		st := testSettings(testKey)
+		st.HTTP.RateLimitRPS = 0
+		srv, err := dovela.New(dovela.App{Manifest: []byte(liveManifest), OpenAPI: []byte(`{}`), Routes: []dovela.Route{
+			{ID: "items.watch", Method: "GET", Path: "/items/{id}/events", Security: "none", Handle: func(w http.ResponseWriter, r *http.Request) error {
+				id := r.PathValue("id")
+				return dovela.ServeEvents(w, r, live.Events[change](func(yield func(live.Event[change], error) bool) {
+					_ = yield(live.Event[change]{Name: "item-" + id, Data: change{N: 1}}, nil)
+				}))
+			}},
+			{ID: "items.desk", Method: "GET", Path: "/items/{id}/desk", Security: "none", Handle: func(w http.ResponseWriter, r *http.Request) error {
+				id := r.PathValue("id")
+				return dovela.ServeSocket(w, r, "Desk message", live.Socket[change, change]{
+					Receive: func(context.Context, change) error { received <- id; return nil },
+				}, func(_ *http.Request, message []byte, in *change) error { return json.Unmarshal(message, in) })
+			}},
+		}}, append(st.Options(), dovela.WithLogger(quiet), dovela.WithObserver(obs), dovela.WithWebSockets(opened, dovela.WebSocketOptions{}))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The event stream, over a real connection.
+		ts := httptest.NewServer(srv.Handler())
+		resp, err := http.Get(ts.URL + "/items/4521/events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || !strings.Contains(string(body), "event: item-4521\ndata: {\"n\":1}\n") {
+			t.Fatalf("omit %v: the stream sent %d %q: %v", omit, resp.StatusCode, body, err)
+		}
+
+		// The WebSocket: one message, answered, and the client leaves.
+		done := make(chan int, 1)
+		go func() {
+			r := httptest.NewRequest("GET", "/items/4521/desk", http.NoBody)
+			for k, v := range map[string]string{"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="} {
+				r.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, r)
+			done <- w.Code
+		}()
+		var c *pipe
+		select {
+		case c = <-opened:
+		case code := <-done:
+			t.Fatalf("omit %v: the WebSocket was not opened: %d", omit, code)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("omit %v: the WebSocket was not opened", omit)
+		}
+		c.in <- `{"id":"m1","data":{"n":7}}`
+		select {
+		case answer := <-c.out:
+			if !strings.Contains(answer, `"dovela.ok"`) || <-received != "4521" {
+				t.Fatalf("omit %v: the message was answered %s", omit, answer)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("omit %v: the message was not answered", omit)
+		}
+		close(c.in)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("omit %v: the WebSocket did not end", omit)
+		}
+		ts.CloseClientConnections()
+		ts.Close()
+
+		// Three requests: the stream, the WebSocket and its message.
+		var reqs []sdktrace.ReadOnlySpan
+		for range 5000 {
+			if reqs = requestSpans(spans.Ended()); len(reqs) == 3 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		paths := map[string]int{}
+		for _, s := range reqs {
+			name := s.Name()
+			if attr(s, "dovela.transport") == "websocket" {
+				name += " message"
+			}
+			paths[name+" "+attr(s, "url.path")]++
+			if hasAttr(s, "url.path") == omit {
+				t.Errorf("omit %v: span %s has url.path = %q", omit, s.Name(), attr(s, "url.path"))
+			}
+			if attr(s, "http.route") == "" || attr(s, "url.scheme") != "http" {
+				t.Errorf("omit %v: the span lost more than its path: %s %v", omit, s.Name(), s.Attributes())
+			}
+		}
+		want := map[string]int{"GET /items/{id}/events /items/4521/events": 1, "GET /items/{id}/desk /items/4521/desk": 1, "GET /items/{id}/desk message /items/4521/desk": 1}
+		if omit {
+			want = map[string]int{"GET /items/{id}/events ": 1, "GET /items/{id}/desk ": 1, "GET /items/{id}/desk message ": 1}
+		}
+		if len(reqs) != 3 || len(paths) != 3 {
+			t.Fatalf("omit %v: request spans %v", omit, paths)
+		}
+		for k, n := range want {
+			if paths[k] != n {
+				t.Errorf("omit %v: request spans %v, want %v", omit, paths, want)
+			}
+		}
+		if where := holds(spans.Ended(), "4521"); omit && len(where) > 0 {
+			t.Errorf("the path is in the spans: %v", where)
+		}
+
+		// The stream metrics hold the route pattern with the option or
+		// without it.
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		streams := 0
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				var sets []string
+				switch d := m.Data.(type) {
+				case metricdata.Histogram[float64]:
+					for _, dp := range d.DataPoints {
+						sets = append(sets, dp.Attributes.Encoded(nil))
+					}
+				case metricdata.Sum[int64]:
+					for _, dp := range d.DataPoints {
+						sets = append(sets, dp.Attributes.Encoded(nil))
+					}
+				default:
+					t.Fatalf("metric %s is a %T", m.Name, m.Data)
+				}
+				for _, set := range sets {
+					if strings.HasPrefix(m.Name, "dovela.stream.") {
+						streams++
+					}
+					if strings.Contains(set, "4521") || strings.Contains(set, "url.path") {
+						t.Errorf("omit %v: metric %s has %s", omit, m.Name, set)
+					}
+				}
+			}
+		}
+		if streams == 0 {
+			t.Errorf("omit %v: no stream metrics", omit)
 		}
 	}
 }

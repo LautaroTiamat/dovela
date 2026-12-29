@@ -2,7 +2,12 @@ package oteldovela
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"reflect"
 	"slices"
+	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/contrib/propagators/b3"
 	"go.opentelemetry.io/otel/propagation"
@@ -10,20 +15,83 @@ import (
 )
 
 // propagator is the propagator of Setup: the named ones in the order of the
-// list, then ExtraPropagators in their order, without the nil entries. With
-// no extra propagator it is the value Propagator returns, as before.
-func (s Settings) propagator() propagation.TextMapPropagator {
+// list, then ExtraPropagators in their order, without the nil entries and
+// each one guarded; log gets their panics. With no extra propagator it is
+// the value Propagator returns, as before.
+func (s Settings) propagator(log *slog.Logger) propagation.TextMapPropagator {
 	named := Propagator(s.Propagators...)
 	var extra []propagation.TextMapPropagator
 	for _, p := range s.ExtraPropagators {
-		if p != nil {
-			extra = append(extra, p)
+		if !missing(p) {
+			extra = append(extra, &guarded{next: p, log: log})
 		}
 	}
 	if len(extra) == 0 {
 		return named
 	}
 	return propagation.NewCompositeTextMapPropagator(append([]propagation.TextMapPropagator{named}, extra...)...)
+}
+
+// missing reports whether p is nil or a nil pointer, which is what a
+// variable of a pointer type that was never set leaves in the list.
+func missing(p propagation.TextMapPropagator) bool {
+	if p == nil {
+		return true
+	}
+	v := reflect.ValueOf(p)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// guarded is one of ExtraPropagators. Its code is not of this package and it
+// reads every request before the server can recover a panic, so a panic of
+// that code ends here: the call goes on without that format, and an error
+// says which propagator it was, at most once a minute.
+type guarded struct {
+	next propagation.TextMapPropagator
+	log  *slog.Logger
+	last atomic.Int64 // when the last error was logged
+}
+
+func (g *guarded) Extract(ctx context.Context, carrier propagation.TextMapCarrier) (out context.Context) {
+	defer func() {
+		if v := recover(); v != nil {
+			out = ctx
+			g.report("Extract", v)
+		}
+	}()
+	return g.next.Extract(ctx, carrier)
+}
+
+// Inject keeps what next wrote before the panic: it cannot be taken back.
+func (g *guarded) Inject(ctx context.Context, carrier propagation.TextMapCarrier) {
+	defer func() {
+		if v := recover(); v != nil {
+			g.report("Inject", v)
+		}
+	}()
+	g.next.Inject(ctx, carrier)
+}
+
+// Fields returns nothing after a panic.
+func (g *guarded) Fields() []string {
+	defer func() {
+		if v := recover(); v != nil {
+			g.report("Fields", v)
+		}
+	}()
+	return g.next.Fields()
+}
+
+// report logs the panic v of a method of next. The text of a panic may quote
+// a header of the request, so only its type is logged.
+func (g *guarded) report(method string, v any) {
+	now := time.Now().UnixNano()
+	prev := g.last.Load()
+	if now-prev < int64(time.Minute) || !g.last.CompareAndSwap(prev, now) {
+		return
+	}
+	g.log.Error("oteldovela: an extra propagator panicked; the call continues without it",
+		"propagator", fmt.Sprintf("%T", g.next), "method", method, "panic", fmt.Sprintf("%T", v))
 }
 
 // b3Format reads and writes the Zipkin B3 headers with the propagator of
