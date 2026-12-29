@@ -180,7 +180,9 @@ func TestResponseRequired(t *testing.T) {
 	for comp, want := range map[string][]string{
 		// In the order of the fields. Extra is embedded by pointer: when it
 		// is nil, its fields are not written.
-		"Report":     {"kind", "plain", "Untagged", "needed", "needed_empty", "list", "map", "bytes", "names", "pointer", "fixed", "part", "part_pointer", "code", "any", "inline", "page", "tree"},
+		// needed_empty has the rule required and omitempty: it is left out
+		// when it is nil, whatever the rule says of a request.
+		"Report":     {"kind", "plain", "Untagged", "needed", "list", "map", "bytes", "names", "pointer", "fixed", "part", "part_pointer", "code", "any", "inline", "page", "tree"},
 		"Part":       {"n", "tags"},
 		"Node":       {"name", "children"},
 		"PageOfPart": {"items"},
@@ -230,7 +232,9 @@ func TestResponseNullable(t *testing.T) {
 	onlyRules(t, res)
 	m := res.Manifest
 	for name, want := range map[string]bool{
-		"plain": false, "needed": false, "needed_empty": false,
+		// needed has the rule required, which nothing checks on a response:
+		// a nil list is written as null.
+		"plain": false, "needed": true, "needed_empty": false,
 		"list": true, "list_empty": false, "list_zero": false,
 		"map": true, "map_empty": false, "bytes": true, "names": true, "odds": true, "odds_empty": false,
 		"pointer": true, "pointer_empty": false, "pointer_list": true,
@@ -559,8 +563,18 @@ type (
 			Tags []string `json:"tags"`
 			Opt  *int     `json:"opt,omitempty"`
 		} `json:"inline"`
+		// Fields with the rule of a request, which nothing checks on what
+		// the service sends.
+		RuleList []int `json:"rule_list" validate:"required"`
+		RuleOpt  []int `json:"rule_opt,omitempty" validate:"required"`
+		RulePtr  *int  `json:"rule_ptr" validate:"required"`
 	}
 )
+
+// truthRuled are the properties that a rule of a request lists as required
+// although the service may leave them out: the statement of v1.2.0, which
+// stays while schemas.responseRequired is off.
+var truthRuled = map[string]bool{"TruthReport.rule_opt": true}
 
 // TruthOdds decides by itself when it is zero: a nil list is not.
 type TruthOdds []int
@@ -631,6 +645,7 @@ func truthValues() []TruthReport {
 		Tree: TruthNode{Name: "n", Children: []*TruthNode{{Name: "c", Children: []*TruthNode{}}}},
 	}
 	full.Inline.Tags, full.Inline.Opt = []string{"t"}, &one
+	full.RuleList, full.RuleOpt, full.RulePtr = []int{1}, []int{1}, &one
 	return []TruthReport{{}, empty, full}
 }
 
@@ -640,6 +655,7 @@ type truth struct {
 	t       *testing.T
 	m       *model.Manifest
 	exact   bool            // the schemas say exactly what can be null
+	always  bool            // the schemas say exactly what is always written
 	nulls   map[string]bool // paths of properties that were null
 	missing map[string]bool // paths of properties that were left out
 	present map[string]bool // paths of properties that were written
@@ -685,7 +701,7 @@ func (c *truth) check(path string, v any, s model.Schema) {
 			e, written := obj[p.Name]
 			if !written {
 				c.missing[at] = true
-				if slices.Contains(s.Required, p.Name) {
+				if slices.Contains(s.Required, p.Name) && (c.always || !truthRuled[at]) {
 					c.t.Errorf("%s is required and was not written", at)
 				}
 				continue
@@ -745,7 +761,7 @@ func TestResponseSchemasAreTrue(t *testing.T) {
 	for _, sw := range []struct{ required, nullable bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
 		res := run(t, exact(t, files, sw.required, sw.nullable))
 		onlyRules(t, res)
-		c := &truth{t: t, m: res.Manifest, exact: sw.nullable, nulls: map[string]bool{}, missing: map[string]bool{}, present: map[string]bool{}}
+		c := &truth{t: t, m: res.Manifest, exact: sw.nullable, always: sw.required, nulls: map[string]bool{}, missing: map[string]bool{}, present: map[string]bool{}}
 		for _, value := range truthValues() {
 			raw, err := json.Marshal(value)
 			if err != nil {

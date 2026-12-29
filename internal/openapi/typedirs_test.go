@@ -21,6 +21,9 @@ func TestOpenAPIDeclaredSchemas(t *testing.T) {
 		{"nullable", model.Schema{Type: "integer", Format: "int32", Nullable: true}, `{"type":["integer","null"],"format":"int32"}`},
 		{"boolean", model.Schema{Type: "boolean"}, `{"type":"boolean"}`},
 		{"object", model.Schema{Type: "object"}, `{"type":"object","properties":{}}`},
+		// What //dovela:schema object declares: an object with any members.
+		{"declared object", model.Schema{Type: "object", AdditionalProperties: &model.Schema{}}, `{"type":"object","additionalProperties":{}}`},
+		{"nullable declared object", model.Schema{Type: "object", AdditionalProperties: &model.Schema{}, Nullable: true}, `{"type":["object","null"],"additionalProperties":{}}`},
 		{"array", model.Schema{Type: "array"}, `{"type":"array"}`},
 		// A list or a map that can be null (schemas.responseNullable too).
 		{"nullable array", model.Schema{Type: "array", Nullable: true}, `{"type":["array","null"]}`},
@@ -42,7 +45,7 @@ func TestOpenAPIDeclaredSchemas(t *testing.T) {
 		}
 		// In a document, the values read back as they were written.
 		m := describing(nil)
-		m.Schemas = append(m.Schemas, model.Schema{Name: "Value", Type: c.schema.Type, Format: c.schema.Format, Nullable: c.schema.Nullable, Enum: c.schema.Enum})
+		m.Schemas = append(m.Schemas, model.Schema{Name: "Value", Type: c.schema.Type, Format: c.schema.Format, Nullable: c.schema.Nullable, Enum: c.schema.Enum, AdditionalProperties: c.schema.AdditionalProperties})
 		raw, err := openapi.Generate(m)
 		if err != nil {
 			t.Fatal(err)
@@ -50,7 +53,8 @@ func TestOpenAPIDeclaredSchemas(t *testing.T) {
 		var doc struct {
 			Components struct {
 				Schemas map[string]struct {
-					Enum []any `json:"enum"`
+					Enum                 []any            `json:"enum"`
+					AdditionalProperties *json.RawMessage `json:"additionalProperties"`
 				} `json:"schemas"`
 			} `json:"components"`
 		}
@@ -60,6 +64,9 @@ func TestOpenAPIDeclaredSchemas(t *testing.T) {
 		value, ok := doc.Components.Schemas["Value"]
 		if !ok || len(doc.Components.Schemas) != 3 { // Book, Value and the problem
 			t.Fatalf("%s: components %v", c.name, doc.Components.Schemas)
+		}
+		if declared := c.schema.AdditionalProperties != nil; declared != (value.AdditionalProperties != nil) || declared && string(*value.AdditionalProperties) != "{}" {
+			t.Errorf("%s: the members of the component: %v", c.name, value.AdditionalProperties)
 		}
 		if c.schema.Type == "string" && !c.schema.Nullable {
 			if len(value.Enum) != len(c.schema.Enum) {

@@ -37,6 +37,8 @@ type schemaBuilder struct {
 	types                        map[string]*types.Named
 	read                         map[string]bool
 	exactRequired, exactNullable bool
+	// asParam is set while paramSchema builds the schema of a parameter.
+	asParam bool
 }
 
 func newSchemaBuilder(a *analysis) *schemaBuilder {
@@ -85,8 +87,34 @@ func (b *schemaBuilder) bodyRef(t types.Type, rules []ValidationRule) *model.Typ
 }
 
 // paramSchema builds the schema of a path/query/header parameter.
+//
+// A parameter is read from text by the kind of its Go type, never through the
+// methods that encode the type in JSON. So what //dovela:schema, or the
+// values of //dovela:enum on a type that encodes itself, say about the JSON
+// of the type is not said of a parameter: it is documented as what the
+// server reads (named).
 func (b *schemaBuilder) paramSchema(t types.Type, rules []ValidationRule, example, def string) model.Schema {
+	b.asParam = true
+	defer func() { b.asParam = false }()
 	return b.schema(t, rules, example, def)
+}
+
+// paramKind returns the schema of a parameter of type n when the directives
+// of n describe a JSON form that the parameter does not have: the schema of
+// the Go kind, which is what the server reads. ok is false for every other
+// type, whose parameter schema is the one it always had.
+func (b *schemaBuilder) paramKind(n *types.Named) (s model.Schema, ok bool) {
+	d := b.a.typeDirectives(n.Origin().Obj())
+	if d == nil || d.schema == nil && !(d.enum != nil && hasMarshal(n)) {
+		return model.Schema{}, false
+	}
+	basic, isBasic := n.Underlying().(*types.Basic)
+	if !isBasic {
+		return model.Schema{}, false
+	}
+	s = basicSchema(basic)
+	s.Description = b.typeDoc(n)
+	return s, true
 }
 
 func typeKey(t types.Type) string { return types.TypeString(t, nil) }
@@ -261,6 +289,11 @@ func basicSchema(x *types.Basic) model.Schema {
 // other named types as their underlying schema plus enum values found in
 // constants of that type.
 func (b *schemaBuilder) named(n *types.Named) model.Schema {
+	if b.asParam {
+		if s, ok := b.paramKind(n); ok {
+			return s
+		}
+	}
 	if s, ok := b.override(n); ok {
 		// //dovela:schema says what the type writes. The schema stays
 		// where it was: a struct is a component under its name, any other
@@ -440,7 +473,10 @@ func (b *schemaBuilder) structFields(s *model.Schema, st *types.Struct, owner *t
 		if b.exactNullable {
 			ps.Nullable = exactNull(f.Type(), opts, ps.Nullable)
 		}
-		if hasRule(rules, "required") {
+		// A rule checks what a request brings. While finish builds again a
+		// type that is only sent, with schemas.responseNullable, nothing
+		// enforces it: the schema says what encoding/json writes.
+		if hasRule(rules, "required") && !b.exactNullable {
 			ps.Nullable = false // null fails the rule
 		}
 		desc := tag.Get("doc")
@@ -458,9 +494,10 @@ func (b *schemaBuilder) structFields(s *model.Schema, st *types.Struct, owner *t
 			ps.Type, ps.Format = "string", ""
 		}
 		s.Properties = append(s.Properties, model.Property{Name: name, Schema: ps})
-		// With schemas.responseRequired, also what encoding/json always
-		// writes: a field that no option of its tag leaves out.
-		if hasRule(rules, "required") || b.exactRequired && !leftOut(opts) {
+		// With schemas.responseRequired, what encoding/json always writes:
+		// a field that no option of its tag leaves out, whatever its rules
+		// say, since nothing checks them on what the service sends.
+		if required := hasRule(rules, "required"); !b.exactRequired && required || b.exactRequired && !leftOut(opts) {
 			s.Required = append(s.Required, name)
 		}
 	}

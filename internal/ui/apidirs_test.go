@@ -145,8 +145,11 @@ func TestDeclaredSchemasAreEscaped(t *testing.T) {
 				{Name: "state", Schema: model.Schema{Type: "string", Format: "decimal", Enum: []string{evil, `a"b`, "paid"}}},
 				{Name: "level", Schema: model.Schema{Type: "integer", Enum: []string{"3", "7"}}},
 				{Name: "amount", Schema: model.Schema{Ref: "Amount"}},
+				{Name: "money", Schema: model.Schema{Ref: "Money"}},
+				{Name: "attrs", Schema: model.Schema{Type: "object", AdditionalProperties: &model.Schema{}}},
 			}},
 			{Name: "Amount", Type: "string", Format: "decimal", Description: "An amount."},
+			{Name: "Money", Type: "object", AdditionalProperties: &model.Schema{}, Description: "An object that the type writes."},
 		}}
 	for _, path := range []string{"/endpoints/books.get"} {
 		page := pageOf(t, m, "en", path)
@@ -158,6 +161,17 @@ func TestDeclaredSchemasAreEscaped(t *testing.T) {
 		}
 		if !strings.Contains(page, "paid") || !strings.Contains(page, "decimal") {
 			t.Errorf("%s: the values or the format are not shown", path)
+		}
+		// What //dovela:schema object declares is an object with any
+		// members: a component is shown by its name, and a type that stays
+		// inline as a map.
+		for _, row := range []string{
+			`<code class="sch-name">money</code><code class="sch-t">Money</code>`,
+			`<code class="sch-name">attrs</code><code class="sch-t">map of any</code>`,
+		} {
+			if !strings.Contains(page, row) {
+				t.Errorf("%s: no %s", path, row)
+			}
 		}
 	}
 }

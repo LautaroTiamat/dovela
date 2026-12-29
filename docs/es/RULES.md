@@ -41,7 +41,7 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 | DOV118 | Límite de endpoint no válido | error, o advertencia en algunos casos | |
 | DOV140 | Tipo que el código generado no puede usar | error | |
 | DOV141 | Tipo de respuesta que también se lee de las solicitudes | advertencia | |
-| DOV142 | Directiva de descripción de la API no válida | error, o advertencia en un tipo | |
+| DOV142 | Directiva de descripción de la API no válida | error, o advertencia en un tipo o fuera de una función | |
 | DOV200 | Puerto sin implementación | error | |
 | DOV201 | Implementación ambigua | error | |
 | DOV202 | Puerto no admitido | error | |
@@ -152,9 +152,11 @@ Una etiqueta `cookie` en un campo que también tiene otra etiqueta de enlace, en
 - `//dovela:deprecation` y `//dovela:sunset` llevan una fecha: un día, como `2027-01-01` (medianoche UTC), o una hora RFC 3339 con su zona y segundos enteros, como `2027-01-01T09:00:00-03:00`. La fecha va de 1970 a 9999. Cada directiva se escribe una sola vez, y la fecha de retiro no puede ser anterior a la fecha de obsolescencia.
 - `//dovela:produces` lleva un tipo de contenido de la forma `application/<subtipo>+json`, en minúsculas y sin parámetros, como `//dovela:produces application/vnd.acme.book+json`. `application/problem+json` es el tipo de los errores y no se puede declarar. El handler debe responder con un cuerpo JSON: no con un archivo, un stream de eventos, un WebSocket o una respuesta vacía.
 
+Estas cuatro directivas van en el comentario de documentación de un método handler, junto con `//dovela:route`. En cualquier otra función es un error. En cualquier otro lugar es una advertencia: la directiva no hace nada allí, y ningún endpoint recibe lo que declara. Algunos ejemplos son el tipo del handler, un campo, una sentencia y un comentario que una línea en blanco separa del método. El tipo de un handler no pasa estas directivas a sus métodos.
+
 En la declaración de un tipo es una advertencia, y la directiva se ignora, así que el esquema del tipo es el que da su definición en Go:
 
-- `//dovela:schema` tiene la forma `//dovela:schema TYPE [format=NAME] [nullable]`, donde el tipo es `string`, `integer`, `number`, `boolean`, `object`, `array` o `any`. El formato es un nombre de hasta 32 letras minúsculas, dígitos y guiones que empieza con una letra, y solo va con `string`, `integer` y `number`. `any` no puede ser `nullable`. El tipo debe tener un método `MarshalJSON` o `MarshalText`, y la directiva se escribe una sola vez.
+- `//dovela:schema` tiene la forma `//dovela:schema TYPE [format=NAME] [nullable]`, donde el tipo es `string`, `integer`, `number`, `boolean`, `object`, `array` o `any`. El formato es un nombre de hasta 32 letras minúsculas, dígitos y guiones que empieza con una letra, y solo va con `string`, `integer` y `number`. `any` no puede ser `nullable`. El tipo debe tener un método `MarshalJSON` o `MarshalText`, y la directiva se escribe una sola vez. Cuando solo el puntero tiene el método, la regla advierte y la directiva se aplica igual: `encoding/json` no llama al método para un valor cuya dirección no puede tomar, y allí escribe la definición de Go. Consulta [Tipos que se codifican a sí mismos](CONVENTIONS.md#tipos-que-se-codifican-a-sí-mismos).
 - `//dovela:enum` enumera de 1 a 100 valores distintos de hasta 100 bytes cada uno, escritos como aparecen en el JSON, en un tipo que es una cadena o un número en JSON: `//dovela:enum 1 2 3` en un entero, `//dovela:enum pending paid` en una cadena. Sin valores, el tipo necesita constantes exportadas y no debe codificarse a sí mismo.
 - `//dovela:noenum` no lleva argumentos. Un tipo no puede tener `//dovela:enum` y `//dovela:noenum` a la vez, ni una de ellas dos veces.
 

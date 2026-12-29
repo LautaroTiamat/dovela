@@ -43,6 +43,10 @@ type typeDirs struct {
 // typeDirectiveNames are the directives that belong on a type declaration.
 var typeDirectiveNames = map[string]bool{"schema": true, "enum": true, "noenum": true}
 
+// handlerDirectiveNames are the directives of release v1.3.0 that belong in
+// the doc comment of a handler method, next to //dovela:route.
+var handlerDirectiveNames = map[string]bool{"anyscope": true, "deprecation": true, "sunset": true, "produces": true}
+
 // typeDocs returns the comment groups that describe the type of td: the doc
 // of its spec, and the doc of the declaration when it declares that type
 // alone. An alias has none: it is another name of a type, not a declaration
@@ -117,6 +121,12 @@ func (a *analysis) readTypeDirectives(tn *types.TypeName, td *typeDecl) *typeDir
 				"//dovela:schema on %s is ignored: the type has no MarshalJSON or MarshalText method, so encoding/json writes it from its Go definition", name)
 		default:
 			out.schema = &s
+			if method := marshalMethod(n); !valueHas(n, method) {
+				// The directive stays: the method runs for a pointer and
+				// for what encoding/json can address.
+				a.d.warnf(d.pos, "DOV142", "declare "+method+" on the value ("+name+", not *"+name+"), or use *"+name+" wherever the type is sent",
+					"the %s method of %s has a pointer receiver: encoding/json does not call it for a value that it cannot address, such as a field of a response that the handler returns by value or a value of a map, and writes the Go definition there, not what //dovela:schema declares", method, name)
+			}
 		}
 	}
 
@@ -186,6 +196,24 @@ func marshals(n *types.Named) bool {
 		}
 	}
 	return false
+}
+
+// marshalMethod names the method that encoding/json calls to write n when it
+// can take its address: MarshalJSON, or MarshalText without it.
+func marshalMethod(n *types.Named) string {
+	if obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(n), true, n.Obj().Pkg(), "MarshalJSON"); obj != nil {
+		if _, ok := obj.(*types.Func); ok {
+			return "MarshalJSON"
+		}
+	}
+	return "MarshalText"
+}
+
+// valueHas reports whether a value of type n, not only a pointer to it, has
+// the method name: its own or promoted.
+func valueHas(n *types.Named, name string) bool {
+	sel := types.NewMethodSet(n).Lookup(n.Obj().Pkg(), name)
+	return sel != nil
 }
 
 // enumBase is the JSON type of n as far as a list of values needs it: the
@@ -324,7 +352,8 @@ func numberText(s string) bool {
 }
 
 // constantValues collects the exported constants of type n declared in its
-// package, sorted as text: every one of them, also a single integer.
+// package, sorted as text: every one of them, also a single integer, and the
+// constants of a type based on a float, as JSON writes them.
 func constantValues(n *types.Named) []string {
 	pkg := n.Obj().Pkg()
 	if pkg == nil {
@@ -342,10 +371,17 @@ func constantValues(n *types.Named) []string {
 			out = append(out, constant.StringVal(c.Val()))
 		case constant.Int:
 			out = append(out, c.Val().ExactString())
+		case constant.Float:
+			// A constant of a float type that is not a whole number. The
+			// text is the one encoding/json writes for the value.
+			f, _ := constant.Float64Val(c.Val())
+			if b, err := json.Marshal(f); err == nil {
+				out = append(out, string(b))
+			}
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // checkTypeDirectives reads the directives of every type declaration of the
@@ -353,6 +389,13 @@ func constantValues(n *types.Named) []string {
 // type, and reports the three names in every other place: an error in the doc
 // comment of a function, where an unknown directive always was one, and a
 // warning elsewhere.
+//
+// It also reports the handler directives of release v1.3.0 wherever they do
+// nothing, with the severity that an unknown directive had there: a warning
+// outside the doc comment of a function (a comment that a blank line
+// separates from the handler, the handler type, a group), and an error on a
+// function that is not a handler. A directive that restricts access is never
+// dropped in silence.
 func (a *analysis) checkTypeDirectives() {
 	onType := map[*ast.CommentGroup]bool{}
 	names := make([]*types.TypeName, 0, len(a.types_))
@@ -366,20 +409,32 @@ func (a *analysis) checkTypeDirectives() {
 	for _, tn := range names {
 		a.typeDirectives(tn)
 	}
-	onFunc := map[*ast.CommentGroup]bool{}
-	for _, fd := range a.funcs {
-		onFunc[fd.decl.Doc] = true
+	onFunc := map[*ast.CommentGroup]*types.Func{}
+	for fn, fd := range a.funcs {
+		if fd.decl.Doc != nil {
+			onFunc[fd.decl.Doc] = fn
+		}
+	}
+	// handler reports whether fn is a method that collectRoutes reads as a
+	// handler: only there are the directives of a handler read.
+	handler := func(fn *types.Func) bool {
+		fd := a.funcs[fn]
+		return fd.decl.Recv != nil && a.layer(fn) == model.LayerInbound && hasDirective(fd.decl.Doc, "route")
 	}
 	for _, p := range a.pkgs {
 		for _, f := range p.Syntax {
 			for _, cg := range f.Comments {
-				if onType[cg] {
-					continue
-				}
 				for _, d := range directives(cg) {
+					fn := onFunc[cg]
 					switch {
-					case !typeDirectiveNames[d.name]:
-					case onFunc[cg]:
+					case handlerDirectiveNames[d.name] && fn == nil:
+						a.d.warnf(d.pos, "DOV142", "write it in the doc comment of the handler method, with //dovela:route and without a blank line: a handler type does not pass it on to its methods",
+							"//dovela:%s does nothing here, so no endpoint gets what it declares", d.name)
+					case handlerDirectiveNames[d.name] && !handler(fn):
+						a.d.errorf(d.pos, "DOV142", "it describes an endpoint: write it on a handler method of the inbound layer that has //dovela:route",
+							"//dovela:%s on %s, which is not a handler", d.name, fn.Name())
+					case !typeDirectiveNames[d.name] || onType[cg]:
+					case fn != nil:
 						a.d.errorf(d.pos, "DOV142", "", "//dovela:%s belongs in the doc comment of a type declaration", d.name)
 					default:
 						a.d.warnf(d.pos, "DOV142", "", "//dovela:%s does nothing here: it belongs in the doc comment of a type declaration", d.name)
@@ -400,6 +455,13 @@ func (b *schemaBuilder) override(n *types.Named) (s model.Schema, ok bool) {
 		return model.Schema{}, false
 	}
 	s = *d.schema
+	if s.Type == "object" {
+		// An object with any members. Without this, a struct would be a
+		// named object that has no property, which the transports that
+		// build messages from the schemas (gRPC) read as an empty message:
+		// every member would be dropped in both directions.
+		s.AdditionalProperties = &model.Schema{}
+	}
 	s.Description = b.typeDoc(n)
 	if s.Type == "" && s.Description == "" {
 		s.Description = "Any JSON value."
@@ -432,7 +494,8 @@ func (b *schemaBuilder) enumOf(n *types.Named, detect func(*types.Named) []strin
 // the directive.
 func (b *schemaBuilder) declaredKind(t types.Type) (kind string, declared *model.Schema) {
 	n := namedOf(t)
-	if n == nil {
+	if n == nil || b.asParam {
+		// A parameter is read by its Go kind (paramSchema).
 		return "", nil
 	}
 	d := b.a.typeDirectives(n.Origin().Obj())

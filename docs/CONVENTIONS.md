@@ -382,11 +382,14 @@ func (m Money) MarshalJSON() ([]byte, error) {
 
 The form is `//dovela:schema TYPE [format=NAME] [nullable]`. The type is `string`, `integer`, `number`, `boolean`, `object`, `array` or `any`. `format=` goes with `string`, `integer` and `number`, and `nullable` adds `null` to the type. These rules apply:
 
-- The directive changes the documentation only. Encoding, decoding and validation follow the Go type.
+- The directive changes the documentation only. Encoding, decoding and validation follow the Go type. gRPC is the exception, as described below.
+- `object` declares an object whose members are not described: it can have any names, with values of any type. `array` declares a list of values of any type, and `any` a value of any type.
+- Declare the marshal method on the value, as in the example. When only the pointer has it, as in `func (m *Money) MarshalJSON`, `encoding/json` does not call it for a value that it cannot address. Examples are a field of a response that the handler returns by value, and a value of a map. There it writes the Go definition, not what the directive declares. DOV142 warns about such a type, and the directive still applies.
+- The directive describes JSON. A path, query, header or cookie parameter is not JSON: the server reads it as its underlying Go type. A parameter of a type with the directive is therefore documented with that underlying type, and its `example`, `default` and `validate` tags are read in the same way. For example, a `query:"min"` parameter of `type Cents int64` is an integer, also when `Cents` is declared as a string.
 - A struct stays a component with the name that it had, and any other type stays inline in the schemas that use it.
 - On a field of such a type, the `example` and `default` tags are read as the declared type. A `validate` rule appears in the schema only when it is a rule of the declared type: `min=1` on a field whose type is declared as a string adds nothing, because it bounds the Go value. The rule is still enforced.
 - The type of another module cannot carry the directive. Declare a type of your own that embeds it or converts to it, with its own marshal method, and put the directive on that type.
-- With [grpcdovela](TRANSPORTS.md), the type of the field in the generated `.proto` follows the declared type. Adding the directive to a type therefore changes the gRPC contract of the operations that use it.
+- With [grpcdovela](TRANSPORTS.md), the type of the field in the generated `.proto` follows the declared type. Adding the directive to a type therefore changes the gRPC contract of the operations that use it. An `object` becomes `map<string, google.protobuf.Value>`, and an `array` or `any` becomes `google.protobuf.Value`, so the whole value is carried in both directions. See [the contract](TRANSPORTS.md#the-contract).
 - A directive that cannot be used is reported as a warning (DOV142) and ignored.
 
 #### Enumerations
@@ -394,10 +397,15 @@ The form is `//dovela:schema TYPE [format=NAME] [nullable]`. The type is `string
 A named type whose underlying type is a string or an integer gets a list of values in the documentation (`enum` in OpenAPI) when its package declares exported constants of that type. The values are sorted as text. A single integer constant is not a list: it is usually a limit, such as `const MaxPrice Cents = 1000000`. A type that encodes itself gets no list, because its constants are not what JSON carries. Two directives in the doc comment of the type change this rule:
 
 ```go
-// Status is the state of an order.
+// Status is the state of an order. JSON carries its name.
 //
 //dovela:enum pending paid shipped
 type Status int
+
+// MarshalText writes the name of the state.
+func (s Status) MarshalText() ([]byte, error) {
+	return []byte([...]string{"pending", "paid", "shipped"}[s]), nil
+}
 
 // Priority is a number from 1 to 5. Its constants name two of the values.
 //
@@ -405,8 +413,9 @@ type Status int
 type Priority int
 ```
 
-- `//dovela:enum` with values lists exactly those values, in that order. Write them as they appear in JSON. Use it for a type that encodes itself, such as a number that `MarshalText` writes as a word. It needs a type that is a string or a number in JSON.
-- `//dovela:enum` without values lists the exported constants, also when there is only one integer constant.
+- `//dovela:enum` with values lists exactly those values, in that order. Write them as they appear in JSON. Use it for a type that encodes itself, such as a number that `MarshalText` writes as a word. It needs a type that is a string or a number in JSON. In the example, `Status` is a string in JSON because it has `MarshalText`. Without that method it is an integer, and the directive is refused because `pending` is not an integer.
+- `//dovela:enum` without values lists the exported constants, also when there is only one integer constant. It also lists the constants of a type whose underlying type is a floating-point number, which gets no list otherwise.
+- The values describe JSON. A path, query, header or cookie parameter of a type that encodes itself does not get the values of `//dovela:enum`, because the server reads the parameter as its underlying Go type and not with the methods of the type.
 - `//dovela:noenum` removes the list, for a type whose constants are only some of its values.
 
 A `validate:"oneof=..."` rule on a field still replaces the list for that field. The directives change the documentation only. A directive that cannot be used is reported as a warning (DOV142) and ignored.
@@ -433,7 +442,7 @@ With `schemas.responseNullable`:
 - An output that is a list or a map can be `null`: the handler may return nil.
 - A pointer to a type that encodes itself stays nullable in both cases, because the type may write `null`.
 
-A field with `validate:"required"` is still required and not nullable. The two settings change the manifest, the documentation and OpenAPI. They never change what the service sends. To send `[]` instead of `null`, return an empty list that is not nil.
+In those types, each setting decides its own side alone, whatever `validate:"required"` says, because nothing validates what a service sends. With `schemas.responseRequired`, a field with `validate:"required"` and `omitempty` is not required: the service leaves it out when it is empty. With `schemas.responseNullable`, a list with `validate:"required"` and without `omitempty` can be `null`. While a setting is off, `validate:"required"` keeps its effect on that side: the property is required, or it is not nullable. The two settings change the manifest, the documentation and OpenAPI. They never change what the service sends. To send `[]` instead of `null`, return an empty list that is not nil.
 
 ### Files
 
@@ -651,7 +660,7 @@ func (h *OrderHandler) GetOrderV1(ctx context.Context, in GetOrderInput) (OrderV
 - `//dovela:sunset DATE` sends `Sunset: Fri, 01 Jan 2027 00:00:00 GMT` (RFC 8594): the date after which the endpoint may stop working. It does not mark the endpoint as deprecated by itself.
 - A date is a day, such as `2027-01-01`, which means midnight UTC, or an RFC 3339 time with its zone, such as `2027-01-01T09:00:00-03:00`. The sunset date cannot be before the deprecation date (DOV142).
 
-Every response of the endpoint carries the headers: success responses, errors such as `401`, `400` and `429`, a `304`, the head of an event stream, the answer to a WebSocket handshake and idempotent replays. Responses that are sent before a request reaches the endpoint do not carry them: the server rate limits, CORS preflights and `404`. A handler that sets one of the two headers in `dovela.Response` replaces the value. With CORS, the two headers are exposed to browser clients. OpenAPI shows the dates as `x-dovela-deprecation` and `x-dovela-sunset`, and documents the headers on the success responses.
+Every response of the endpoint carries the headers: success responses, errors such as `401`, `400` and `429`, a `304`, the head of an event stream, the answer to a WebSocket handshake and idempotent replays. Responses that are sent before a request reaches the endpoint do not carry them: the server rate limits, CORS preflights, `404` and `405`. A handler that sets one of the two headers in `dovela.Response` replaces the value. With CORS, the two headers are exposed to browser clients. OpenAPI shows the dates as `x-dovela-deprecation` and `x-dovela-sunset`, and documents the headers on the success responses.
 
 The dates are only announced. The endpoint keeps working after its sunset date until you remove it.
 

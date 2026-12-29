@@ -74,6 +74,9 @@ func runtimeOptions(ep *model.Endpoint) string {
 	if ep.Limits != nil {
 		return "limits"
 	}
+	if ep.Deprecation != "" || ep.Sunset != "" {
+		return "dates"
+	}
 	return ""
 }
 

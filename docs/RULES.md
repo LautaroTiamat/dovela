@@ -41,7 +41,7 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV118 | Invalid endpoint limit | error, or warning in some cases | |
 | DOV140 | Type that generated code cannot use | error | |
 | DOV141 | Response type also read from requests | warning | |
-| DOV142 | Invalid API description directive | error, or warning on a type | |
+| DOV142 | Invalid API description directive | error, or warning on a type or outside a function | |
 | DOV200 | Port without implementation | error | |
 | DOV201 | Ambiguous implementation | error | |
 | DOV202 | Unsupported port | error | |
@@ -152,9 +152,11 @@ A `cookie` tag on a field that also has another binding tag, on an unexported fi
 - `//dovela:deprecation` and `//dovela:sunset` take one date: a day, such as `2027-01-01` (midnight UTC), or an RFC 3339 time with its zone and whole seconds, such as `2027-01-01T09:00:00-03:00`. The date is from 1970 to 9999. Each directive is written once, and the sunset date cannot be before the deprecation date.
 - `//dovela:produces` takes one media type of the form `application/<subtype>+json`, in lower case and without parameters, such as `//dovela:produces application/vnd.acme.book+json`. `application/problem+json` is the type of errors and cannot be declared. The handler must answer with a JSON body: not a file, an event stream, a WebSocket or an empty response.
 
+These four directives belong in the doc comment of a handler method, together with `//dovela:route`. On any other function it is an error. Anywhere else it is a warning: the directive does nothing there, and no endpoint gets what it declares. Examples are the handler type, a field, a statement, and a comment that a blank line separates from the method. A handler type does not pass these directives on to its methods.
+
 On a type declaration it is a warning, and the directive is ignored, so the schema of the type is the one that its Go definition gives:
 
-- `//dovela:schema` has the form `//dovela:schema TYPE [format=NAME] [nullable]`, where the type is one of `string`, `integer`, `number`, `boolean`, `object`, `array` or `any`. The format is a name of at most 32 lower-case letters, digits and hyphens that starts with a letter, and goes with `string`, `integer` and `number` only. `any` cannot be `nullable`. The type must have a `MarshalJSON` or `MarshalText` method, and the directive is written once.
+- `//dovela:schema` has the form `//dovela:schema TYPE [format=NAME] [nullable]`, where the type is one of `string`, `integer`, `number`, `boolean`, `object`, `array` or `any`. The format is a name of at most 32 lower-case letters, digits and hyphens that starts with a letter, and goes with `string`, `integer` and `number` only. `any` cannot be `nullable`. The type must have a `MarshalJSON` or `MarshalText` method, and the directive is written once. When only the pointer has the method, the rule warns and the directive still applies: `encoding/json` does not call the method for a value that it cannot address, and writes the Go definition there. See [Types that encode themselves](CONVENTIONS.md#types-that-encode-themselves).
 - `//dovela:enum` lists from 1 to 100 distinct values of at most 100 bytes each, written as they appear in JSON, on a type that is a string or a number in JSON: `//dovela:enum 1 2 3` on an integer, `//dovela:enum pending paid` on a string. Without values, the type needs exported constants and must not encode itself.
 - `//dovela:noenum` takes no arguments. A type cannot have both `//dovela:enum` and `//dovela:noenum`, or one of them twice.
 

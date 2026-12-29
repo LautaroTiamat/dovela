@@ -1,7 +1,12 @@
 package analyzer_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -95,20 +100,21 @@ func TestSchemaDirective(t *testing.T) {
 		{"integer", typed(amount("//dovela:schema integer format=int64"), "Amount", ""), model.Schema{Type: "integer", Format: "int64"}, false},
 		{"number", typed(amount("//dovela:schema number format=double"), "Amount", ""), model.Schema{Type: "number", Format: "double"}, false},
 		{"boolean", typed(amount("//dovela:schema boolean"), "Amount", ""), model.Schema{Type: "boolean"}, false},
-		{"object", typed(amount("//dovela:schema object"), "Amount", ""), model.Schema{Type: "object"}, false},
+		// An object with any members, which is not an object without members.
+		{"object", typed(amount("//dovela:schema object"), "Amount", ""), model.Schema{Type: "object", AdditionalProperties: &model.Schema{}}, false},
+		{"nullable object", typed(amount("//dovela:schema object nullable"), "Amount", ""), model.Schema{Type: "object", Nullable: true, AdditionalProperties: &model.Schema{}}, false},
 		{"array", typed(amount("//dovela:schema array"), "Amount", ""), model.Schema{Type: "array"}, false},
 		{"any", typed(amount("//dovela:schema any"), "Amount", ""), model.Schema{}, false},
 		{"nullable", typed(amount("//dovela:schema string nullable"), "Amount", ""), model.Schema{Type: "string", Nullable: true}, false},
 		{"nullable first", typed(amount("//dovela:schema integer nullable format=int32"), "Amount", ""), model.Schema{Type: "integer", Format: "int32", Nullable: true}, false},
 		{"longest format", typed(amount("//dovela:schema string format=a"+strings.Repeat("-9", 15)+"z"), "Amount", ""), model.Schema{Type: "string", Format: "a" + strings.Repeat("-9", 15) + "z"}, false},
 		{"spaces", typed(amount("//dovela:schema   string \t format=decimal  "), "Amount", ""), model.Schema{Type: "string", Format: "decimal"}, false},
-		{"pointer receiver", typed("// Amount is an amount of money.\n//\n//dovela:schema string\ntype Amount struct{ cents int64 }\n"+marshalText("*Amount"), "Amount", ""), model.Schema{Type: "string"}, false},
 		{"promoted method", typed("type inner struct{}\n"+marshalText("inner")+"\n// Amount is an amount of money.\n//\n//dovela:schema string\ntype Amount struct{ inner }\n", "Amount", ""), model.Schema{Type: "string"}, false},
 		{"declaration in a group", typed("type (\n\t// Amount is an amount of money.\n\t//\n\t//dovela:schema string\n\tAmount struct{ cents int64 }\n\n\t// Other is another type.\n\tOther struct{}\n)\n"+marshalJSON("Amount"), "Amount", ""), model.Schema{Type: "string"}, false},
 		{"not a struct", typed("// Amount is an amount of money.\n//\n//dovela:schema string format=decimal\ntype Amount int64\n"+marshalText("Amount"), "Amount", ""),
 			model.Schema{Type: "string", Format: "decimal", Description: "V is the value.", GoType: "rest.Amount"}, true},
 		{"a list", typed("// Amount is an amount of money.\n//\n//dovela:schema object\ntype Amount []int\n"+marshalJSON("Amount"), "Amount", ""),
-			model.Schema{Type: "object", Description: "V is the value.", GoType: "rest.Amount"}, true},
+			model.Schema{Type: "object", Description: "V is the value.", GoType: "rest.Amount", AdditionalProperties: &model.Schema{}}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -375,6 +381,7 @@ func TestEnumDirectives(t *testing.T) {
 	const (
 		colors = "\n// The colors.\nconst (\n\tRed Color = \"red\"\n\tBlue Color = \"blue\"\n)\n"
 		levels = "\n// The levels.\nconst (\n\tLow Level = 1\n\tMid Level = 5\n\tHigh Level = 10\n)\n"
+		rates  = "\n// The rates.\nconst (\n\tHalf Rate = 0.5\n\tOne Rate = 1\n\tTwo Rate = 2.0\n\tAlsoTwo Rate = 2\n\tHuge Rate = 1e21\n)\n"
 	)
 	text := func(directives string) string {
 		return "// Color is a color.\n//\n" + directives + "type Color string\n"
@@ -401,6 +408,8 @@ func TestEnumDirectives(t *testing.T) {
 		{"enum, one integer constant", number("//dovela:enum\n") + "\n// Max is the limit.\nconst Max Level = 1000\n", "Level", "", "integer", []string{"1000"}},
 		{"enum, string constants", text("//dovela:enum\n") + colors, "Color", "", "string", []string{"blue", "red"}},
 		{"enum, integer constants", number("//dovela:enum\n") + levels, "Level", "", "integer", []string{"1", "10", "5"}},
+		{"enum, constants of a float", "// Rate is a rate.\n//\n//dovela:enum\ntype Rate float64\n" + rates, "Rate", "", "number", []string{"0.5", "1", "1e+21", "2"}},
+		{"enum, one constant of a float", "// Rate is a rate.\n//\n//dovela:enum\ntype Rate float32\n\n// Half is a half.\nconst Half Rate = 0.5\n", "Rate", "", "number", []string{"0.5"}},
 		// //dovela:enum with values
 		{"values of a string", text("//dovela:enum green red amber\n") + colors, "Color", "", "string", []string{"green", "red", "amber"}},
 		{"one value", text("//dovela:enum green\n"), "Color", "", "string", []string{"green"}},
@@ -509,5 +518,278 @@ func TestEnumDirectiveRules(t *testing.T) {
 				t.Errorf("a directive that is ignored changed the schemas:\n%s\n%s", got, want)
 			}
 		})
+	}
+}
+
+// //dovela:schema on a type whose marshal method has a pointer receiver is
+// accepted, with a warning: encoding/json does not call that method for a
+// value that it cannot address, so what the type declares may not be what a
+// response carries. The method that counts is the one encoding/json prefers.
+func TestSchemaDirectivePointerReceiver(t *testing.T) {
+	t.Parallel()
+	const amount = "// Amount is an amount of money.\n//\n//dovela:schema string\ntype Amount struct{ cents int64 }\n"
+	for _, c := range []struct{ name, methods, method string }{
+		{"text on the pointer", marshalText("*Amount"), "MarshalText"},
+		{"JSON on the pointer", marshalJSON("*Amount"), "MarshalJSON"},
+		{"JSON on the pointer, text on the value", marshalJSON("*Amount") + marshalText("Amount"), "MarshalJSON"},
+		{"text on the value", marshalText("Amount"), ""},
+		{"JSON on the value", marshalJSON("Amount"), ""},
+		{"JSON on the value, text on the pointer", marshalJSON("Amount") + marshalText("*Amount"), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, typed(amount+c.methods, "Amount", ""))
+			onlyRules(t, res, "DOV142")
+			got := diagnosticsOf(res, "DOV142")
+			switch {
+			case c.method == "" && len(got) != 0:
+				t.Errorf("unexpected: %v", got)
+			case c.method != "" && (len(got) != 1 || got[0].Severity != analyzer.Warning ||
+				!strings.HasPrefix(got[0].Message, "the "+c.method+" method of Amount has a pointer receiver: encoding/json does not call it for a value that it cannot address") ||
+				got[0].Hint != "declare "+c.method+" on the value (Amount, not *Amount), or use *Amount wherever the type is sent"):
+				t.Errorf("%v", got)
+			}
+			// The directive is applied in both cases.
+			if comp := component(res.Manifest, "Amount"); comp == nil || comp.Type != "string" || len(comp.Properties) != 0 {
+				t.Errorf("the component: %+v", comp)
+			}
+		})
+	}
+}
+
+// The default rule of the constants is the one it was: it reads no constant
+// of a float type that is not a whole number.
+func TestEnumDefaultRuleKeepsFloats(t *testing.T) {
+	t.Parallel()
+	const rate = "// Rate is a rate.\n//\ntype Rate float64\n\n// The rates.\nconst (\n\tHalf Rate = 0.5\n\tQuarter Rate = 0.25\n)\n"
+	res := run(t, typed(rate, "Rate", ""))
+	onlyRules(t, res)
+	if v := valueSchema(t, res.Manifest); v.Type != "number" || v.Enum != nil {
+		t.Errorf("%s", asText(t, v))
+	}
+}
+
+// query is the test application with a handler Find of GET /find, whose
+// input has the query parameter q of the type given, and the declarations
+// given.
+func query(decls, typ, tags string) testmod.Files {
+	return withRest("", decls+"\n// FindInput is the input of Find.\ntype FindInput struct {\n\t// Q is the parameter.\n\tQ "+typ+" `query:\"q\""+tags+"`\n}\n\n"+
+		"// Find finds notes.\n//\n//dovela:route GET /find\nfunc (h *NoteHandler) Find(ctx context.Context, in FindInput) error { return nil }\n")
+}
+
+// A parameter is read from text by the kind of its Go type, not through the
+// methods that write the type in JSON. So the JSON form that //dovela:schema
+// declares, or that the values of //dovela:enum list for a type that encodes
+// itself, is not the form of a parameter: it is documented as what the
+// server reads, and every value that the document lists is accepted.
+func TestTypeDirectivesOnParameters(t *testing.T) {
+	t.Parallel()
+	const (
+		status = "// Status is a state.\n//\n//dovela:enum pending paid\ntype Status int\n"
+		cents  = "// Cents is an amount.\n//\n//dovela:schema string format=decimal\ntype Cents int64\n"
+	)
+	integer := func(format string) model.Schema { return model.Schema{Type: "integer", Format: format} }
+	for _, c := range []struct {
+		name, decls, typ, tags string
+		want                   model.Schema
+	}{
+		{"values of a type that encodes itself", status + marshalText("Status"), "Status", "", integer("int64")},
+		{"a declared string", cents + marshalText("Cents"), "Cents", "", integer("int64")},
+		{"a declared string with values", "// Level is a level.\n//\n//dovela:schema string\n//dovela:enum low high\ntype Level int32\n" + marshalJSON("Level"), "Level", "", integer("int32")},
+		{"a declared object", "// Flag is a flag.\n//\n//dovela:schema object\ntype Flag bool\n" + marshalJSON("Flag"), "Flag", "", model.Schema{Type: "boolean"}},
+		{"a pointer", cents + marshalText("Cents"), "*Cents", "", model.Schema{Type: "integer", Format: "int64", Nullable: true}},
+		{"a list", cents + marshalText("Cents"), "[]Cents", "", model.Schema{Type: "array", Items: &model.Schema{Type: "integer", Format: "int64", Description: "Is an amount.", GoType: "rest.Cents"}}},
+		// The tags are read as the Go kind too: the rule bounds the number
+		// that is read, and the example is one.
+		{"rules and example", cents + marshalText("Cents"), "Cents", ` validate:"min=1,max=500" example:"250"`, func() model.Schema {
+			s, lo, hi := integer("int64"), 1.0, 500.0
+			s.Minimum, s.Maximum, s.Example = &lo, &hi, float64(250)
+			return s
+		}()},
+		// A type that does not encode itself is read as it is written, so
+		// its values are the ones of the parameter.
+		{"values of a plain string", "// Color is a color.\n//\n//dovela:enum red blue\ntype Color string\n", "Color", "", model.Schema{Type: "string", Enum: []string{"red", "blue"}}},
+		{"values of a plain integer", "// Level is a level.\n//\n//dovela:enum 1 2 3\ntype Level int\n", "Level", "", model.Schema{Type: "integer", Format: "int64", Enum: []string{"1", "2", "3"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, query(c.decls, c.typ, c.tags))
+			onlyRules(t, res)
+			ep := endpoint(res.Manifest, "notes.find")
+			if ep == nil || len(ep.Params) != 1 {
+				t.Fatalf("%+v", ep)
+			}
+			got := ep.Params[0].Schema
+			want := c.want
+			if want.Description == "" {
+				want.Description = got.Description // the doc comment of the type
+			}
+			want.GoType = got.GoType
+			if asText(t, got) != asText(t, want) {
+				t.Errorf("the parameter: %s, want %s", asText(t, got), asText(t, want))
+			}
+			// In a body, the same type keeps what the directives say.
+			body := run(t, typed(c.decls, strings.TrimLeft(c.typ, "*[]"), ""))
+			if v := valueSchema(t, body.Manifest); strings.Contains(c.name, "plain") != (asText(t, model.Schema{Type: v.Type, Format: v.Format, Enum: v.Enum}) == asText(t, model.Schema{Type: got.Type, Format: got.Format, Enum: got.Enum})) {
+				t.Errorf("in a body: %s; as a parameter: %s", asText(t, v), asText(t, got))
+			}
+		})
+	}
+	// Without a directive, the schema of a parameter is the one of v1.2.0.
+	t.Run("no directive", func(t *testing.T) {
+		t.Parallel()
+		res := run(t, query("// Status is a state.\ntype Status int\n"+marshalText("Status"), "Status", ""))
+		onlyRules(t, res)
+		if got := endpoint(res.Manifest, "notes.find").Params[0].Schema; got.Type != "string" || got.Enum != nil {
+			t.Errorf("%s", asText(t, got))
+		}
+	})
+}
+
+// declaredSource has a type for every kind that //dovela:schema declares: on
+// a struct, which stays a component, and on another type, which stays inline.
+// Doc has one field of each, a list and a map of them; other handlers answer
+// with one alone.
+func declaredSource() testmod.Files {
+	var decls strings.Builder
+	for _, d := range []struct{ name, schema, def string }{
+		{"Money", "object", "struct{ units int64 }"},
+		{"MaybeMoney", "object nullable", "struct{ ok bool }"},
+		{"Pair", "array", "struct{ a, b int }"},
+		{"Loose", "any", "struct{ v any }"},
+		{"Amount", "string format=decimal", "struct{ units int64 }"},
+		{"Count", "integer format=int64", "struct{ n int64 }"},
+		{"Ratio", "number", "struct{ f float64 }"},
+		{"Flag", "boolean", "struct{ on bool }"},
+		{"Memo", "string nullable", "struct{ text string }"},
+		{"Attrs", "object", "map[string]int"},
+		{"Mask", "array", "uint8"},
+		{"Level", "string", "int"},
+	} {
+		decls.WriteString("// " + d.name + " is a value.\n//\n//dovela:schema " + d.schema + "\ntype " + d.name + " " + d.def + "\n" + marshalJSON(d.name) + "\n")
+	}
+	decls.WriteString("// Doc has one of each.\ntype Doc struct {\n")
+	for _, f := range [][2]string{
+		{"Money", "money"}, {"MaybeMoney", "maybe"}, {"Pair", "pair"}, {"Loose", "loose"}, {"Amount", "amount"}, {"Count", "count"}, {"Ratio", "ratio"},
+		{"Flag", "flag"}, {"Memo", "memo"}, {"Attrs", "attrs"}, {"Mask", "mask"}, {"Level", "level"}, {"[]Money", "moneys"}, {"map[string]Money", "by_name"},
+	} {
+		field := strings.ToUpper(f[1][:1]) + strings.ReplaceAll(f[1][1:], "_n", "N")
+		decls.WriteString("\t// " + field + " is a field.\n\t" + field + " " + f[0] + " `json:\"" + f[1] + "\"`\n")
+	}
+	decls.WriteString("}\n\n// PutInput is the input of Put.\ntype PutInput struct {\n\t// Doc is the document.\n\tDoc Doc `body:\"\"`\n}\n\n" +
+		"// Put answers with what it got.\n//\n//dovela:route PUT /doc\nfunc (h *NoteHandler) Put(ctx context.Context, in PutInput) (Doc, error) { return in.Doc, nil }\n")
+	for _, h := range [][3]string{{"Total", "/total", "Money"}, {"Maybe", "/maybe", "MaybeMoney"}, {"Both", "/pair", "Pair"}, {"Free", "/loose", "Loose"}, {"Sum", "/sum", "Amount"}, {"Tally", "/count", "Count"}} {
+		decls.WriteString("\n// " + h[0] + " answers with one value.\n//\n//dovela:route GET " + h[1] + "\nfunc (h *NoteHandler) " + h[0] + "(ctx context.Context) (" + h[2] + ", error) { return " + h[2] + "{}, nil }\n")
+	}
+	return withRest("", decls.String())
+}
+
+// declaredGolden is where the schemas of declaredSource are kept: in the
+// module that serves the application over gRPC, whose test over a real
+// connection (TestDeclaredSchemasCrossWhole) reads the same file. This test
+// keeps the file equal to what the analyzer writes, and that one shows that
+// every value of those schemas crosses whole. Together they fail when a
+// declared type gets a schema that gRPC would read as something that holds
+// less: an object without "additional_properties" is a message without
+// fields there, and every member is dropped in both directions.
+func declaredGolden() string {
+	return filepath.Join(testmod.Root(), "contrib", "grpcdovela", "testdata", "declared_schemas.json")
+}
+
+func TestSchemaDirectiveSchemasOfGRPC(t *testing.T) {
+	res := run(t, declaredSource())
+	onlyRules(t, res)
+	names := []string{"Amount", "Count", "Doc", "Flag", "Loose", "MaybeMoney", "Memo", "Money", "Pair", "Ratio"}
+	var schemas []model.Schema
+	for _, s := range res.Manifest.Schemas {
+		if slices.Contains(names, s.Name) {
+			schemas = append(schemas, s)
+		}
+	}
+	if len(schemas) != len(names) {
+		t.Fatalf("components: %s", schemasJSON(t, res.Manifest))
+	}
+	got, err := json.MarshalIndent(schemas, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	want, err := os.ReadFile(declaredGolden())
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, gone := os.Stat(filepath.Dir(filepath.Dir(declaredGolden()))); gone != nil {
+			t.Skip("the module contrib/grpcdovela is not here: this test needs the repository")
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("the analyzer writes:\n%s\nand %s has:\n%s", got, declaredGolden(), want)
+	}
+	for id, output := range map[string]string{"notes.put": "Doc", "notes.total": "Money", "notes.maybe": "MaybeMoney", "notes.both": "Pair", "notes.free": "Loose", "notes.sum": "Amount", "notes.tally": "Count"} {
+		ep := endpoint(res.Manifest, id)
+		if ep == nil || ep.Output == nil || ep.Output.Name != output {
+			t.Errorf("%s: %+v", id, ep)
+		}
+	}
+	if ep := endpoint(res.Manifest, "notes.put"); ep != nil && (ep.Body == nil || ep.Body.Name != "Doc") {
+		t.Errorf("the body of notes.put: %+v", ep.Body)
+	}
+}
+
+var (
+	goBlock      = regexp.MustCompile("(?s)```go\n(.*?)```")
+	typeDecl     = regexp.MustCompile(`(?m)^type (\w+) `)
+	enumWithList = regexp.MustCompile(`(?m)^//dovela:enum (\S.*)\ntype (\w+) `)
+)
+
+// The examples of //dovela:schema, //dovela:enum and //dovela:noenum in the
+// documentation, in both languages, are analysed as they are written: the
+// check of the examples compiles them and does not read their directives.
+// None is refused, and the values that an example lists are the values of its
+// type.
+func TestTypeDirectiveExamplesOfTheDocs(t *testing.T) {
+	for _, doc := range []string{"docs/CONVENTIONS.md", "docs/es/CONVENTIONS.md"} {
+		raw, err := os.ReadFile(filepath.Join(testmod.Root(), filepath.FromSlash(doc)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decls, fields, imports strings.Builder
+		listed := map[string][]string{}
+		n := 0
+		for _, m := range goBlock.FindAllStringSubmatch(strings.ReplaceAll(string(raw), "\r\n", "\n"), -1) {
+			block := m[1]
+			if !typeDirectiveLine.MatchString(block) {
+				continue
+			}
+			n++
+			decls.WriteString(block + "\n")
+			for _, d := range typeDecl.FindAllStringSubmatch(block, -1) {
+				fields.WriteString("\t// " + d[1] + "Value is a value.\n\t" + d[1] + "Value " + d[1] + " `json:\"" + strings.ToLower(d[1]) + "\"`\n")
+			}
+			for _, e := range enumWithList.FindAllStringSubmatch(block, -1) {
+				listed[strings.ToLower(e[2])] = strings.Fields(e[1])
+			}
+		}
+		if n < 2 || len(listed) == 0 {
+			t.Fatalf("%s: %d examples with a directive of types, %d with values", doc, n, len(listed))
+		}
+		for _, pkg := range []string{"fmt", "strconv"} {
+			if strings.Contains(decls.String(), pkg+".") {
+				imports.WriteString("\t\"" + pkg + "\"\n")
+			}
+		}
+		res := run(t, withRest(imports.String(), decls.String()+"// Out is the output.\ntype Out struct {\n"+fields.String()+"}\n\n"+exportHandler("", "Out", "return Out{}, nil")))
+		onlyRules(t, res)
+		out := component(res.Manifest, "Out")
+		if out == nil {
+			t.Fatalf("%s: no Out in %s", doc, schemasJSON(t, res.Manifest))
+		}
+		for name, want := range listed {
+			i := slices.IndexFunc(out.Properties, func(p model.Property) bool { return p.Name == name })
+			if i < 0 || !slices.Equal(out.Properties[i].Schema.Enum, want) {
+				t.Errorf("%s: the values of %s are not %v: %s", doc, name, want, asText(t, out.Properties))
+			}
+		}
 	}
 }

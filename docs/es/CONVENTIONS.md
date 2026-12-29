@@ -382,11 +382,14 @@ func (m Money) MarshalJSON() ([]byte, error) {
 
 La forma es `//dovela:schema TYPE [format=NAME] [nullable]`. El tipo es `string`, `integer`, `number`, `boolean`, `object`, `array` o `any`. `format=` va con `string`, `integer` y `number`, y `nullable` agrega `null` al tipo. Se aplican estas reglas:
 
-- La directiva solo cambia la documentación. La codificación, la decodificación y la validación siguen el tipo de Go.
+- La directiva solo cambia la documentación. La codificación, la decodificación y la validación siguen el tipo de Go. gRPC es la excepción, como se describe más abajo.
+- `object` declara un objeto cuyos miembros no se describen: puede tener cualquier nombre, con valores de cualquier tipo. `array` declara una lista de valores de cualquier tipo, y `any` un valor de cualquier tipo.
+- Declara el método de codificación en el valor, como en el ejemplo. Cuando solo el puntero lo tiene, como en `func (m *Money) MarshalJSON`, `encoding/json` no lo llama para un valor cuya dirección no puede tomar. Algunos ejemplos son un campo de una respuesta que el handler devuelve por valor, y un valor de un mapa. Allí escribe la definición de Go, no lo que declara la directiva. DOV142 advierte sobre un tipo así, y la directiva se aplica igual.
+- La directiva describe JSON. Un parámetro de path, de query, de cabecera o de cookie no es JSON: el servidor lo lee como su tipo subyacente de Go. Por eso, un parámetro de un tipo con la directiva se documenta con ese tipo subyacente, y sus etiquetas `example`, `default` y `validate` se leen del mismo modo. Por ejemplo, un parámetro `query:"min"` de `type Cents int64` es un entero, también cuando `Cents` se declara como cadena.
 - Un struct sigue siendo un componente con el nombre que tenía, y cualquier otro tipo sigue en línea en los esquemas que lo usan.
 - En un campo de un tipo así, las etiquetas `example` y `default` se leen como el tipo declarado. Una regla de `validate` aparece en el esquema solo cuando es una regla del tipo declarado: `min=1` en un campo cuyo tipo se declara como cadena no agrega nada, porque limita el valor de Go. La regla se sigue aplicando.
 - El tipo de otro módulo no puede llevar la directiva. Declara un tipo propio que lo incruste o que se convierta a él, con su propio método de codificación, y pon la directiva en ese tipo.
-- Con [grpcdovela](TRANSPORTS.md), el tipo del campo en el `.proto` generado sigue el tipo declarado. Por eso, agregar la directiva a un tipo cambia el contrato gRPC de las operaciones que lo usan.
+- Con [grpcdovela](TRANSPORTS.md), el tipo del campo en el `.proto` generado sigue el tipo declarado. Por eso, agregar la directiva a un tipo cambia el contrato gRPC de las operaciones que lo usan. Un `object` se convierte en `map<string, google.protobuf.Value>`, y un `array` o `any` se convierte en `google.protobuf.Value`, así que el valor completo viaja en los dos sentidos. Consulta [el contrato](TRANSPORTS.md#el-contrato).
 - Una directiva que no se puede usar se informa como advertencia (DOV142) y se ignora.
 
 #### Enumeraciones
@@ -394,10 +397,15 @@ La forma es `//dovela:schema TYPE [format=NAME] [nullable]`. El tipo es `string`
 Un tipo con nombre cuyo tipo subyacente es una cadena o un entero recibe una lista de valores en la documentación (`enum` en OpenAPI) cuando su paquete declara constantes exportadas de ese tipo. Los valores se ordenan como texto. Una sola constante entera no es una lista: suele ser un límite, como `const MaxPrice Cents = 1000000`. Un tipo que se codifica a sí mismo no recibe lista, porque sus constantes no son lo que lleva el JSON. Dos directivas en el comentario de documentación del tipo cambian esta regla:
 
 ```go
-// Status is the state of an order.
+// Status is the state of an order. JSON carries its name.
 //
 //dovela:enum pending paid shipped
 type Status int
+
+// MarshalText writes the name of the state.
+func (s Status) MarshalText() ([]byte, error) {
+	return []byte([...]string{"pending", "paid", "shipped"}[s]), nil
+}
 
 // Priority is a number from 1 to 5. Its constants name two of the values.
 //
@@ -405,8 +413,9 @@ type Status int
 type Priority int
 ```
 
-- `//dovela:enum` con valores enumera exactamente esos valores, en ese orden. Escríbelos como aparecen en el JSON. Úsala para un tipo que se codifica a sí mismo, como un número que `MarshalText` escribe como una palabra. Necesita un tipo que sea una cadena o un número en JSON.
-- `//dovela:enum` sin valores enumera las constantes exportadas, también cuando hay una sola constante entera.
+- `//dovela:enum` con valores enumera exactamente esos valores, en ese orden. Escríbelos como aparecen en el JSON. Úsala para un tipo que se codifica a sí mismo, como un número que `MarshalText` escribe como una palabra. Necesita un tipo que sea una cadena o un número en JSON. En el ejemplo, `Status` es una cadena en JSON porque tiene `MarshalText`. Sin ese método es un entero, y la directiva se rechaza porque `pending` no es un entero.
+- `//dovela:enum` sin valores enumera las constantes exportadas, también cuando hay una sola constante entera. También enumera las constantes de un tipo cuyo tipo subyacente es un número de coma flotante, que de otro modo no recibe lista.
+- Los valores describen JSON. Un parámetro de path, de query, de cabecera o de cookie de un tipo que se codifica a sí mismo no recibe los valores de `//dovela:enum`, porque el servidor lee el parámetro como su tipo subyacente de Go y no con los métodos del tipo.
 - `//dovela:noenum` quita la lista, para un tipo cuyas constantes son solo algunos de sus valores.
 
 Una regla `validate:"oneof=..."` en un campo sigue reemplazando la lista en ese campo. Las directivas solo cambian la documentación. Una directiva que no se puede usar se informa como advertencia (DOV142) y se ignora.
@@ -433,7 +442,7 @@ Con `schemas.responseNullable`:
 - Una salida que es una lista o un mapa puede ser `null`: el handler puede devolver nil.
 - Un puntero a un tipo que se codifica a sí mismo sigue siendo anulable en los dos casos, porque el tipo puede escribir `null`.
 
-Un campo con `validate:"required"` sigue siendo obligatorio y no anulable. Las dos opciones cambian el manifiesto, la documentación y OpenAPI. Nunca cambian lo que envía el servicio. Para enviar `[]` en lugar de `null`, devuelve una lista vacía que no sea nil.
+En esos tipos, cada opción decide sola su parte, diga lo que diga `validate:"required"`, porque nada valida lo que envía un servicio. Con `schemas.responseRequired`, un campo con `validate:"required"` y `omitempty` no es obligatorio: el servicio lo omite cuando está vacío. Con `schemas.responseNullable`, una lista con `validate:"required"` y sin `omitempty` puede ser `null`. Mientras una opción está desactivada, `validate:"required"` conserva su efecto en esa parte: la propiedad es obligatoria, o no es anulable. Las dos opciones cambian el manifiesto, la documentación y OpenAPI. Nunca cambian lo que envía el servicio. Para enviar `[]` en lugar de `null`, devuelve una lista vacía que no sea nil.
 
 ### Archivos
 
@@ -651,7 +660,7 @@ func (h *OrderHandler) GetOrderV1(ctx context.Context, in GetOrderInput) (OrderV
 - `//dovela:sunset DATE` envía `Sunset: Fri, 01 Jan 2027 00:00:00 GMT` (RFC 8594): la fecha a partir de la cual el endpoint puede dejar de funcionar. Por sí sola no marca el endpoint como obsoleto.
 - Una fecha es un día, como `2027-01-01`, que significa la medianoche UTC, o una hora RFC 3339 con su zona, como `2027-01-01T09:00:00-03:00`. La fecha de retiro no puede ser anterior a la fecha de obsolescencia (DOV142).
 
-Todas las respuestas del endpoint llevan las cabeceras: las respuestas de éxito, los errores como `401`, `400` y `429`, un `304`, el inicio de un stream de eventos, la respuesta al handshake de un WebSocket y las repeticiones idempotentes. Las respuestas que se envían antes de que una solicitud llegue al endpoint no las llevan: los límites de solicitudes del servidor, los preflights de CORS y `404`. Un handler que fija una de las dos cabeceras en `dovela.Response` reemplaza el valor. Con CORS, las dos cabeceras quedan expuestas a los clientes de navegador. OpenAPI muestra las fechas como `x-dovela-deprecation` y `x-dovela-sunset`, y documenta las cabeceras en las respuestas de éxito.
+Todas las respuestas del endpoint llevan las cabeceras: las respuestas de éxito, los errores como `401`, `400` y `429`, un `304`, el inicio de un stream de eventos, la respuesta al handshake de un WebSocket y las repeticiones idempotentes. Las respuestas que se envían antes de que una solicitud llegue al endpoint no las llevan: los límites de solicitudes del servidor, los preflights de CORS, `404` y `405`. Un handler que fija una de las dos cabeceras en `dovela.Response` reemplaza el valor. Con CORS, las dos cabeceras quedan expuestas a los clientes de navegador. OpenAPI muestra las fechas como `x-dovela-deprecation` y `x-dovela-sunset`, y documenta las cabeceras en las respuestas de éxito.
 
 Las fechas solo se anuncian. El endpoint sigue funcionando después de su fecha de retiro hasta que lo quites.
 

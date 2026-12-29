@@ -1,0 +1,181 @@
+[
+  {
+    "name": "Amount",
+    "type": "string",
+    "format": "decimal",
+    "description": "Is a value.",
+    "go_type": "rest.Amount"
+  },
+  {
+    "name": "Count",
+    "type": "integer",
+    "format": "int64",
+    "description": "Is a value.",
+    "go_type": "rest.Count"
+  },
+  {
+    "name": "Doc",
+    "type": "object",
+    "description": "Has one of each.",
+    "properties": [
+      {
+        "name": "money",
+        "schema": {
+          "description": "Money is a field.",
+          "ref": "Money"
+        }
+      },
+      {
+        "name": "maybe",
+        "schema": {
+          "description": "Maybe is a field.",
+          "ref": "MaybeMoney"
+        }
+      },
+      {
+        "name": "pair",
+        "schema": {
+          "description": "Pair is a field.",
+          "ref": "Pair"
+        }
+      },
+      {
+        "name": "loose",
+        "schema": {
+          "description": "Loose is a field.",
+          "ref": "Loose"
+        }
+      },
+      {
+        "name": "amount",
+        "schema": {
+          "description": "Amount is a field.",
+          "ref": "Amount"
+        }
+      },
+      {
+        "name": "count",
+        "schema": {
+          "description": "Count is a field.",
+          "ref": "Count"
+        }
+      },
+      {
+        "name": "ratio",
+        "schema": {
+          "description": "Ratio is a field.",
+          "ref": "Ratio"
+        }
+      },
+      {
+        "name": "flag",
+        "schema": {
+          "description": "Flag is a field.",
+          "ref": "Flag"
+        }
+      },
+      {
+        "name": "memo",
+        "schema": {
+          "description": "Memo is a field.",
+          "ref": "Memo"
+        }
+      },
+      {
+        "name": "attrs",
+        "schema": {
+          "type": "object",
+          "description": "Attrs is a field.",
+          "additional_properties": {},
+          "go_type": "rest.Attrs"
+        }
+      },
+      {
+        "name": "mask",
+        "schema": {
+          "type": "array",
+          "description": "Mask is a field.",
+          "go_type": "rest.Mask"
+        }
+      },
+      {
+        "name": "level",
+        "schema": {
+          "type": "string",
+          "description": "Level is a field.",
+          "go_type": "rest.Level"
+        }
+      },
+      {
+        "name": "moneys",
+        "schema": {
+          "type": "array",
+          "description": "Moneys is a field.",
+          "items": {
+            "ref": "Money",
+            "go_type": "rest.Money"
+          },
+          "go_type": "[]rest.Money"
+        }
+      },
+      {
+        "name": "by_name",
+        "schema": {
+          "type": "object",
+          "description": "ByName is a field.",
+          "additional_properties": {
+            "ref": "Money",
+            "go_type": "rest.Money"
+          },
+          "go_type": "map[string]rest.Money"
+        }
+      }
+    ],
+    "go_type": "rest.Doc"
+  },
+  {
+    "name": "Flag",
+    "type": "boolean",
+    "description": "Is a value.",
+    "go_type": "rest.Flag"
+  },
+  {
+    "name": "Loose",
+    "description": "Is a value.",
+    "go_type": "rest.Loose"
+  },
+  {
+    "name": "MaybeMoney",
+    "type": "object",
+    "description": "Is a value.",
+    "additional_properties": {},
+    "nullable": true,
+    "go_type": "rest.MaybeMoney"
+  },
+  {
+    "name": "Memo",
+    "type": "string",
+    "description": "Is a value.",
+    "nullable": true,
+    "go_type": "rest.Memo"
+  },
+  {
+    "name": "Money",
+    "type": "object",
+    "description": "Is a value.",
+    "additional_properties": {},
+    "go_type": "rest.Money"
+  },
+  {
+    "name": "Pair",
+    "type": "array",
+    "description": "Is a value.",
+    "go_type": "rest.Pair"
+  },
+  {
+    "name": "Ratio",
+    "type": "number",
+    "description": "Is a value.",
+    "go_type": "rest.Ratio"
+  }
+]

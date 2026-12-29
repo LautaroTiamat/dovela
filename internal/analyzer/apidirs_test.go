@@ -380,3 +380,74 @@ func TestContentTypeHintNamesProduces(t *testing.T) {
 		t.Errorf("hint %q", found[0].Hint)
 	}
 }
+
+// A handler directive of release v1.3.0 that no handler reads is reported,
+// with the severity that an unknown directive had in the same place: a
+// warning outside the doc comment of a function, an error on a function that
+// is not a handler. A directive that restricts access is never dropped in
+// silence.
+func TestHandlerDirectivesOutOfPlace(t *testing.T) {
+	t.Parallel()
+	const hintOutside = "write it in the doc comment of the handler method, with //dovela:route and without a blank line: a handler type does not pass it on to its methods"
+	const hintOther = "it describes an endpoint: write it on a handler method of the inbound layer that has //dovela:route"
+	for _, args := range []string{"anyscope orders:read orders:admin", "deprecation 2026-06-01", "sunset 2027-01-01", "produces application/vnd.acme+json"} {
+		name, _, _ := strings.Cut(args, " ")
+		line := "//dovela:" + args + "\n"
+		secured := exportHandler("//dovela:security apikey\n", "Note", "return Note{}, nil")
+
+		onType := withRest("", secured)
+		onType.Replace(t, rest, "type NoteHandler struct", line+"type NoteHandler struct")
+		inApp := withRest("", secured)
+		inApp[app] += "\n// extra is not a handler.\n//\n" + line + "func extra() {}\n\nvar _ = extra\n"
+		routed := withRest("", secured)
+		routed[app] += "\n// Extra is not in the inbound layer.\ntype Extra struct{}\n\n// Get is no endpoint here.\n//\n//dovela:route GET /extra\n" + line + "func (Extra) Get() {}\n"
+
+		for _, c := range []struct {
+			name     string
+			files    testmod.Files
+			severity analyzer.Severity
+			want     string
+		}{
+			{"a blank line before the doc comment", withRest("", line+"\n"+secured), analyzer.Warning, ""},
+			{"the handler type", onType, analyzer.Warning, ""},
+			{"a field", withRest("", "// Opts are options.\ntype Opts struct {\n\t"+line+"\tA int\n}\n\n"+secured), analyzer.Warning, ""},
+			{"a statement", withRest("", exportHandler("//dovela:security apikey\n", "Note", line+"\treturn Note{}, nil")), analyzer.Warning, ""},
+			{"a function", withRest("", "// helper helps.\n//\n"+line+"func helper() {}\n\nvar _ = helper\n\n"+secured), analyzer.Error, "helper"},
+			{"a function with a route", withRest("", "// helper helps.\n//\n//dovela:route GET /helper\n"+line+"func helper() {}\n\nvar _ = helper\n\n"+secured), analyzer.Error, "helper"},
+			{"a method without a route", withRest("", "// Skip is not an endpoint.\n//\n//dovela:ignore\n"+line+"func (h *NoteHandler) Skip(ctx context.Context) error { return nil }\n\n"+secured), analyzer.Error, "Skip"},
+			{"a function of another layer", inApp, analyzer.Error, "extra"},
+			{"a route outside the inbound layer", routed, analyzer.Error, "Get"},
+		} {
+			t.Run(name+" on "+c.name, func(t *testing.T) {
+				t.Parallel()
+				res := run(t, c.files)
+				got := diagnosticsOf(res, "DOV142")
+				want, hint := "//dovela:"+name+" does nothing here, so no endpoint gets what it declares", hintOutside
+				if c.severity == analyzer.Error {
+					want, hint = "//dovela:"+name+" on "+c.want+", which is not a handler", hintOther
+				}
+				if len(got) != 1 || got[0].Severity != c.severity || got[0].Message != want || got[0].Hint != hint {
+					t.Fatalf("%v, want %s: %s", got, c.severity, want)
+				}
+				if len(diagnostics(res, "DOV100")) != 0 {
+					t.Errorf("also an unknown directive: %q", diagnostics(res, "DOV100"))
+				}
+				// And the endpoint has nothing of it.
+				if ep := endpoint(res.Manifest, "notes.export"); res.Manifest != nil && ep != nil &&
+					(len(ep.AnyScopes) != 0 || ep.Deprecation != "" || ep.Sunset != "" || ep.Produces != "" || ep.Deprecated) {
+					t.Errorf("%+v", ep)
+				}
+			})
+		}
+		// In its place it is read, and nothing is reported.
+		t.Run(name+" in place", func(t *testing.T) {
+			t.Parallel()
+			res := run(t, withRest("", exportHandler("//dovela:security apikey\n"+line, "Note", "return Note{}, nil")))
+			onlyRules(t, res)
+			ep := endpoint(res.Manifest, "notes.export")
+			if ep == nil || len(ep.AnyScopes) == 0 && ep.Deprecation == "" && ep.Sunset == "" && ep.Produces == "" {
+				t.Errorf("%+v", ep)
+			}
+		})
+	}
+}

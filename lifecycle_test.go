@@ -354,6 +354,33 @@ func TestLifecycleNotForTheEndpoint(t *testing.T) {
 	dates(t, "invocation mismatch", rw.header, "", "")
 }
 
+// An endpoint that has dates in the manifest and no route stops New: the
+// headers that it announces would never be sent.
+func TestLifecycleNeedsARoute(t *testing.T) {
+	for _, dates := range []string{`"deprecated": true, "deprecation": "2026-06-01T00:00:00Z"`, `"sunset": "2027-01-01T12:30:00Z"`, oldDates} {
+		manifest := strings.Replace(lifecycleManifest, `{"id": "new.get",`,
+			`{"id": "old.orphan", "method": "GET", "path": "/orphan", "summary": "Reads.", "security": "none", "status": 200, `+dates+`},
+    {"id": "new.get",`, 1)
+		a := &lifecycleApp{release: make(chan struct{}), entered: make(chan struct{}, 1)}
+		_, err := New(App{Manifest: []byte(manifest), Routes: lifecycleRoutes(a)}, quiet(), withAPIKeys(testKey),
+			WithBearer(func(context.Context, string) (Principal, error) { return Principal{}, nil }),
+			WithWebSockets(&wires{opened: make(chan *wire, 1)}, WebSocketOptions{}))
+		if want := "dovela: endpoint old.orphan declares dates in the manifest but has no route: the routes and the manifest do not come from the same generation; regenerate the code"; err == nil || err.Error() != want {
+			t.Errorf("%s: New: %v, want %q", dates, err, want)
+		}
+	}
+	// Without dates, an endpoint without a route is accepted, as it was.
+	manifest := strings.Replace(lifecycleManifest, `{"id": "new.get",`,
+		`{"id": "old.orphan", "method": "GET", "path": "/orphan", "summary": "Reads.", "security": "none", "status": 200, "deprecated": true},
+    {"id": "new.get",`, 1)
+	a := &lifecycleApp{release: make(chan struct{}), entered: make(chan struct{}, 1)}
+	if _, err := New(App{Manifest: []byte(manifest), Routes: lifecycleRoutes(a)}, quiet(), withAPIKeys(testKey),
+		WithBearer(func(context.Context, string) (Principal, error) { return Principal{}, nil }),
+		WithWebSockets(&wires{opened: make(chan *wire, 1)}, WebSocketOptions{})); err != nil {
+		t.Errorf("an endpoint without dates and without a route: %v", err)
+	}
+}
+
 // The CORS list of an application without dates is the one it was.
 func TestLifecycleCORS(t *testing.T) {
 	const base = "X-Request-ID, Location, Retry-After, ETag"
