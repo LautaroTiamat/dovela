@@ -20,9 +20,9 @@ func docsFor(t *testing.T, manifest string, routes []Route, lang string) *client
 	return c
 }
 
-// The docs list cookie parameters in a table of their own, and the console,
-// which never sends cookies, has no field for them and says so. "Copy as
-// cURL" reads them from the environment.
+// The docs list cookie parameters in a table of their own, and the console
+// has a masked field for each one and says what it sends. "Copy as cURL"
+// reads them from the environment, never from the fields.
 func TestDocsCookies(t *testing.T) {
 	_, s := newSessions(t)
 	routes := []Route{
@@ -35,12 +35,13 @@ func TestDocsCookies(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{">Cookies<", "The console does not send cookies.", `data-in="header"`, "COOKIE_SID"} {
+	for _, want := range []string{">Cookies<", "The console sends only the cookies typed in these fields", `data-in="header"`, "COOKIE_SID",
+		`<input id="p-cookie-sid" data-in="cookie" data-name="sid" type="password" maxlength="4096"`, `<label for="p-cookie-sid">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
-	for _, bad := range []string{`data-in="cookie"`, "Ignores Idempotency-Key"} {
+	for _, bad := range []string{"The console does not send cookies.", "Ignores Idempotency-Key"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the page has %q", bad)
 		}
@@ -58,28 +59,35 @@ func TestDocsCookies(t *testing.T) {
 	// In Spanish too.
 	routes[1].Method = "POST"
 	c = docsFor(t, cookieManifest, routes, "es")
-	if body := c.do("GET", "/_dovela/endpoints/session.renew", nil, nil).Body.String(); !strings.Contains(body, "La consola no envía cookies") {
+	if body := c.do("GET", "/_dovela/endpoints/session.renew", nil, nil).Body.String(); !strings.Contains(body, "La consola envía solo las cookies escritas en estos campos") {
 		t.Error("the Spanish page lacks the hint")
 	}
 }
 
 // An endpoint that reads the whole Cookie header (header:"Cookie", in any
-// letter case) is shown in the console like one that reads a cookie: no
-// field for the header, whose value Send would drop and "Copy as cURL"
-// would copy, the hint instead, and $COOKIE in the cURL command.
+// letter case) has no field for the header, whose value Send would drop and
+// "Copy as cURL" would copy: it has a hint instead, and $COOKIE in the cURL
+// command. Its cookie parameters, if any, keep their fields.
 func TestDocsCookieHeader(t *testing.T) {
 	c := docsFor(t, cookieHeaderManifest, cookieHeaderRoutes(&sessions{}), "en")
 	for _, id := range []string{"raw.upper", "raw.lower", "raw.mixed", "raw.both"} {
 		body := c.do("GET", "/_dovela/endpoints/"+id, nil, nil).Body.String()
-		for _, want := range []string{"The console does not send cookies.", `"cookieHeader":true`} {
+		hint, fields := "The console has no field for it and sends no cookie.", 0
+		if id == "raw.both" {
+			hint, fields = "The whole Cookie header, which this endpoint also reads, holds only these cookies.", 1
+		}
+		for _, want := range []string{hint, `"cookieHeader":true`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s lacks %q", id, want)
 			}
 		}
-		for _, bad := range []string{`data-name="Cookie"`, `data-name="cookie"`, `data-name=" cOOKIE "`, `data-in="cookie"`} {
+		for _, bad := range []string{`data-name="Cookie"`, `data-name="cookie"`, `data-name=" cOOKIE "`, "The console does not send cookies."} {
 			if strings.Contains(body, bad) {
 				t.Errorf("%s has %q", id, bad)
 			}
+		}
+		if got := strings.Count(body, `data-in="cookie"`); got != fields {
+			t.Errorf("%s has %d cookie fields, want %d", id, got, fields)
 		}
 	}
 	// curl ignores -b next to a Cookie header, so on raw.both the command
@@ -97,7 +105,7 @@ func TestDocsCookieHeader(t *testing.T) {
 			t.Errorf("raw.plain lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "The console does not send cookies.") {
-		t.Error("raw.plain shows the cookie hint")
+	if strings.Contains(body, `id="cookies-hint"`) || strings.Contains(body, `data-in="cookie"`) {
+		t.Error("raw.plain shows the cookie hint or a cookie field")
 	}
 }

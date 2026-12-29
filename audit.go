@@ -69,6 +69,12 @@ type AuditEvent struct {
 	// filled only when AUDIT_USER_AGENT is on (LogSettings.AuditUserAgent),
 	// and empty otherwise: it is the one header that records may hold.
 	UserAgent string
+	// SimulatedAs is the subject that a reader of the docs chose as the
+	// caller of a simulation (DOCS_SIMULATE_AS_ROLES), in a "docs.simulate"
+	// action; empty otherwise. Actor is still the reader. With Status 403
+	// the docs refused the choice and nothing ran. The scopes and claims that
+	// the reader chose are never recorded.
+	SimulatedAs string
 }
 
 // withAudit turns on the audit log: one record per security-relevant request
@@ -172,6 +178,9 @@ func (s *Server) logAudit(ctx context.Context, e AuditEvent) {
 	}
 	if e.UserAgent != "" {
 		attrs = append(attrs, slog.String("user_agent", e.UserAgent))
+	}
+	if e.SimulatedAs != "" {
+		attrs = append(attrs, slog.String("simulated_as", e.SimulatedAs))
 	}
 	r := slog.NewRecord(e.Time, slog.LevelInfo, "audit", 0)
 	r.AddAttrs(slog.Group("audit", attrs...))

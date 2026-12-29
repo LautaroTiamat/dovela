@@ -1,0 +1,50 @@
+<section id="try" class="section">
+    <h2 class="h-section"><a class="anchor" href="#try">Probar</a></h2>
+    <p class="muted">Enviar hace una solicitud real a este servidor y muestra qué pasó por dentro. Simular ejecuta la misma solicitud dentro de una transacción que siempre se revierte.</p>
+    <div class="console-card">
+      <form class="console" id="console" novalidate>
+        <div class="console-url" aria-live="off">
+          <span class="method m-post">POST</span>
+          <output id="console-url" class="console-url-text">/renew</output>
+        </div>
+        
+        <div class="field">
+          <label for="p-header-X-Requested-With"><code>X-Requested-With</code><span class="tag">cabecera</span></label>
+          <input id="p-header-X-Requested-With" data-in="header" data-name="X-Requested-With" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        
+        <div class="field">
+          <label for="p-cookie-sid"><code>sid</code><span class="tag">cookie</span><span class="tag tag-req">obligatorio</span></label>
+          <div class="pw">
+            <input id="p-cookie-sid" data-in="cookie" data-name="sid" type="password" maxlength="4096" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint" aria-required="true">
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js data-show="Mostrar la cookie sid" data-hide="Ocultar la cookie sid" aria-label="Mostrar la cookie sid" title="Mostrar la cookie sid" aria-pressed="false"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#eye"/></svg></button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="p-cookie-theme"><code>theme</code><span class="tag">cookie</span></label>
+          <div class="pw">
+            <input id="p-cookie-theme" data-in="cookie" data-name="theme" type="password" maxlength="4096" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint">
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js data-show="Mostrar la cookie theme" data-hide="Ocultar la cookie theme" aria-label="Mostrar la cookie theme" title="Mostrar la cookie theme" aria-pressed="false"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#eye"/></svg></button>
+          </div>
+        </div>
+        
+        <p class="hint console-note" id="cookies-hint"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#lock"/></svg><span>Este endpoint lee cookies. La consola envía solo las cookies escritas en estos campos, únicamente con esta solicitud, y nunca las cookies de tu navegador. Los valores quedan en la memoria de esta página.</span></p>
+        
+        
+        
+        
+        <div class="console-actions">
+          <button type="submit" class="btn btn-primary" data-action="send"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg>Enviar</button>
+          <button type="button" class="btn" data-action="simulate"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#flask"/></svg>Simular</button>
+          <button type="button" class="btn btn-ghost" data-action="curl" data-js><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#terminal"/></svg>Copiar como cURL</button>
+          <span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>
+        </div>
+        
+        
+      </form>
+      <div class="result" id="result" aria-live="polite" aria-busy="false">
+        <div class="result-empty"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg><p>La respuesta aparecerá aquí.</p></div>
+      </div>
+    </div>
+    <script type="application/json" id="console-data">{"cookieHeader":false,"cookies":["'sid='\"$COOKIE_SID\"","'theme='\"$COOKIE_THEME\""],"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"session.renew","method":"POST","params":[{"name":"sid","in":"cookie","field":"Session","schema":{"type":"string"},"required":true},{"name":"theme","in":"cookie","field":"Theme","schema":{"type":"string"}},{"name":"X-Requested-With","in":"header","field":"With","schema":{"type":"string"}}],"path":"/renew","prefix":"/_dovela","scopes":null,"security":"none","simulable":true,"stream":false,"upload":null}</script>
+  </section>

@@ -85,6 +85,7 @@ func (s *Server) docsAccess() error {
 	if d.SignIn == nil && (len(d.SendRoles) > 0 || len(d.SimulateRoles) > 0 || len(d.ReadRoles) > 0 || len(d.DeadLetterRoles) > 0 || len(d.TaskRoles) > 0) {
 		s.settings.logger.Warn("dovela: docs roles are set without single sign-on: only readers signed in with it hold roles, so readers with the access key may not send, simulate, manage dead letters or manage scheduled tasks when DOCS_SEND_ROLES, DOCS_SIMULATE_ROLES, DOCS_DEAD_LETTER_ROLES or DOCS_TASK_ROLES is set, and DOCS_READ_ROLES does nothing")
 	}
+	s.simulateAsWarnings(d)
 	if s.settings.tasks != nil && len(d.TaskRoles) == 0 && (d.SignIn != nil || s.settings.production) {
 		s.settings.logger.Warn("dovela: every reader of the docs can run and pause the scheduled tasks, and read their errors: list the roles allowed to in DOCS_TASK_ROLES (only readers of single sign-on hold roles)")
 	}

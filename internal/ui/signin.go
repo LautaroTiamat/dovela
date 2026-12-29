@@ -78,6 +78,10 @@ type Action struct {
 	// Task is the name of a scheduled task run, paused or resumed. The status
 	// of a run refused because the task was running is 409.
 	Task string
+	// SimulatedAs is the subject that the reader chose for a simulation
+	// (Config.SimulateAsRoles), also when the docs refused it with 403; empty
+	// otherwise. Subject is still the reader.
+	SimulatedAs string
 }
 
 // Reasons of a failed sign-in, in Action.Reason.
@@ -134,6 +138,27 @@ func allowed(s *session, roles []string) bool {
 // AnyReader in Config.ReadRoles lets every reader the provider signs in
 // read the docs.
 const AnyReader = "*"
+
+// maySimulateAs reports whether the reader of s may choose the caller of a
+// simulation: a reader signed in with single sign-on who holds one of roles,
+// or any such reader when roles lists AnyReader. Unlike allowed, an empty
+// list allows nobody, and a session opened with the shared access key never
+// may, whatever roles holds: the audit record could not say who chose the
+// caller. The reader must also be allowed to simulate at all.
+func maySimulateAs(s *session, roles []string) bool {
+	if len(roles) == 0 || s == nil || s.reader == nil {
+		return false
+	}
+	if slices.Contains(roles, AnyReader) {
+		return true
+	}
+	for _, r := range s.reader.Roles {
+		if r != "" && slices.Contains(roles, r) {
+			return true
+		}
+	}
+	return false
+}
 
 // mayRead reports whether a reader holding roles may read the docs:
 // readRoles lists AnyReader, or one of the roles.

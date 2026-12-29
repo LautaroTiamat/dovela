@@ -282,6 +282,13 @@ type DocsSettings struct {
 	// sessions opened with DOCS_ACCESS_KEY hold none.
 	SendRoles     []string `env:"DOCS_SEND_ROLES"`
 	SimulateRoles []string `env:"DOCS_SIMULATE_ROLES"`
+	// SimulateAsRoles list the roles allowed to choose the caller that a
+	// simulation runs as (its subject, scopes and claims), comma separated.
+	// Unset, nobody may, unlike SimulateRoles. * lets every single sign-on
+	// reader who may simulate. A session opened with DOCS_ACCESS_KEY never
+	// may. A reader who may can read the data of any subject through
+	// simulations: see docs/SECURITY.md.
+	SimulateAsRoles []string `env:"DOCS_SIMULATE_AS_ROLES"`
 	// DeadLetterRoles list the roles allowed to see and manage the dead
 	// letters (dovela.WithDeadLetters), comma separated. Unset, every
 	// signed-in reader may.
@@ -479,7 +486,7 @@ func (s Settings) Options() []Option {
 		opts = append(opts, withDocs(docsConfig{
 			AccessKey: s.Docs.AccessKey, Prefix: s.Docs.Prefix, Title: s.Name, InsecureCookie: s.Docs.InsecureCookie, Language: language,
 			SendRoles: s.Docs.SendRoles, SimulateRoles: s.Docs.SimulateRoles, ReadRoles: s.Docs.ReadRoles,
-			DeadLetterRoles: s.Docs.DeadLetterRoles, TaskRoles: s.Docs.TaskRoles,
+			DeadLetterRoles: s.Docs.DeadLetterRoles, TaskRoles: s.Docs.TaskRoles, SimulateAsRoles: s.Docs.SimulateAsRoles,
 		}))
 	}
 	return opts

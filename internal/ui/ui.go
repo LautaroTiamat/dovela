@@ -17,6 +17,8 @@
 //     share; they expire after an idle period and an absolute lifetime.
 //   - With SendRoles or SimulateRoles, only readers holding one of the roles
 //     may send live requests or run simulations; the server enforces it.
+//     Choosing the caller of a simulation needs one of SimulateAsRoles and
+//     single sign-on; by default nobody may.
 //     DeadLetterRoles guard the dead-letter page the same way, reading
 //     included: it shows message payloads. So do TaskRoles the scheduled
 //     tasks, whose errors it shows.
@@ -102,6 +104,11 @@ type Config struct {
 	// may, and sessions opened with the access key may not.
 	SendRoles     []string
 	SimulateRoles []string
+	// SimulateAsRoles list the roles allowed to choose the caller that a
+	// simulation runs as (its subject, scopes and claims). Empty allows
+	// nobody, "*" every reader signed in with SignIn who may simulate; a
+	// session opened with the access key never may. See maySimulateAs.
+	SimulateAsRoles []string
 	// DeadLetters, when set, adds the dead-letter page: the messages
 	// consumers gave up on, to requeue or discard. DeadLetterRoles list the
 	// roles allowed to see and manage them, as SendRoles do for sending.
@@ -896,37 +903,116 @@ func (d *docs) manifestJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 
 func (d *docs) simulate(w http.ResponseWriter, r *http.Request, s *session) {
 	id := r.PathValue("id")
-	status := d.runSimulation(w, r, s, id)
-	d.record(r, Action{Kind: ActionSimulate, Method: s.method(), Subject: s.subject(), Operation: id, Status: status})
+	status, as := d.runSimulation(w, r, s, id)
+	d.record(r, Action{Kind: ActionSimulate, Method: s.method(), Subject: s.subject(), Operation: id, Status: status, SimulatedAs: as})
 }
 
 // runSimulation answers a simulation request and returns the status of the
 // simulated response, or the status the docs answered with when it did not
-// run.
-func (d *docs) runSimulation(w http.ResponseWriter, r *http.Request, s *session, id string) int {
+// run. as is the subject that the reader chose to simulate as, when the
+// simulation ran with it or the docs refused it for the roles of the reader.
+func (d *docs) runSimulation(w http.ResponseWriter, r *http.Request, s *session, id string) (status int, as string) {
 	if !allowed(s, d.cfg.SimulateRoles) {
 		d.jsonError(w, r, http.StatusForbidden, "forbidden", "api.simForbidden")
-		return http.StatusForbidden
+		return http.StatusForbidden, ""
 	}
 	if d.cfg.Simulate == nil {
 		d.jsonError(w, r, http.StatusNotImplemented, "simulation_unavailable", "api.simUnavailable")
-		return http.StatusNotImplemented
+		return http.StatusNotImplemented, ""
 	}
 	ep, ok := d.m.Endpoint(id)
 	if !ok {
 		d.jsonError(w, r, http.StatusNotFound, "unknown_endpoint", "api.unknownEndpoint")
-		return http.StatusNotFound
+		return http.StatusNotFound, ""
 	}
 	if !ep.Simulable {
 		d.jsonError(w, r, http.StatusConflict, "not_simulable", "api.notSimulable")
-		return http.StatusConflict
+		return http.StatusConflict, ""
 	}
 	req, ok := d.runRequest(w, r)
 	if !ok {
-		return http.StatusBadRequest
+		return http.StatusBadRequest, ""
+	}
+	if req.As != nil {
+		// The roles first: a reader who may not choose a caller learns
+		// nothing about what a valid one looks like. Only a subject that
+		// passed the checks reaches a record.
+		invalid := req.As.Validate()
+		if invalid == nil {
+			as = req.As.Subject
+		}
+		if !maySimulateAs(s, d.cfg.SimulateAsRoles) {
+			d.jsonError(w, r, http.StatusForbidden, "forbidden", "api.asForbidden")
+			return http.StatusForbidden, as
+		}
+		if invalid != nil {
+			return d.inputError(w, r, invalid), ""
+		}
+		if !sim.HasCaller(ep) {
+			as = "" // ignored: the endpoint has no caller (sim.WarnAsIgnored)
+		}
+	}
+	if !d.cookiesAllowed(req) {
+		return d.inputError(w, r, &sim.InputError{Reason: sim.ReasonCookieName}), ""
 	}
 	res, err := d.cfg.Simulate(r.Context(), id, req)
-	return d.runResult(w, r, "simulation", id, res, err)
+	return d.runResult(w, r, "simulation", id, res, err), as
+}
+
+// reservedCookie reports whether name is a session cookie of the docs
+// themselves. The console has no field for a cookie parameter with such a
+// name and refuses a value for it: the session of the reader is never
+// something to type, copy or send to an endpoint.
+func reservedCookie(name string) bool { return name == cookieName || name == hostCookieName }
+
+// consoleCookies returns the cookie parameters of ep that the console has a
+// field for: each declared name once, without the reserved ones.
+func consoleCookies(ep *model.Endpoint) []model.Param {
+	var out []model.Param
+	seen := map[string]bool{}
+	for _, p := range ep.Params {
+		if p.In != "cookie" || reservedCookie(p.Name) || seen[p.Name] {
+			continue
+		}
+		seen[p.Name] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// cookiesAllowed reports whether req names no reserved cookie. That each
+// name is declared by the endpoint, and each value one a cookie can hold, is
+// checked where the Cookie header is built (sim).
+func (d *docs) cookiesAllowed(req sim.Request) bool {
+	for name := range req.Cookies {
+		if reservedCookie(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// inputKeys are the texts of the reasons of a sim.InputError.
+var inputKeys = map[string]string{
+	sim.ReasonSubject:     "api.as.subject",
+	sim.ReasonScopes:      "api.as.scopes",
+	sim.ReasonClaims:      "api.as.claims",
+	sim.ReasonAsOnSend:    "api.as.send",
+	sim.ReasonCookieName:  "api.cookie.name",
+	sim.ReasonCookieValue: "api.cookie.value",
+	sim.ReasonCookieSize:  "api.cookie.size",
+}
+
+// inputError answers 400 with the reason of err, a *sim.InputError, and
+// returns the status. The answer never repeats what was refused.
+func (d *docs) inputError(w http.ResponseWriter, r *http.Request, err error) int {
+	key := "api.invalidRequest"
+	var ie *sim.InputError
+	if errors.As(err, &ie) && inputKeys[ie.Reason] != "" {
+		key = inputKeys[ie.Reason]
+	}
+	d.jsonError(w, r, http.StatusBadRequest, "invalid_request", key)
+	return http.StatusBadRequest
 }
 
 // send runs a real request through the application's complete middleware
@@ -958,6 +1044,13 @@ func (d *docs) runSend(w http.ResponseWriter, r *http.Request, s *session, id st
 	if !ok {
 		return http.StatusBadRequest
 	}
+	if req.As != nil {
+		// A send is a real request, with the caller of its own credentials.
+		return d.inputError(w, r, &sim.InputError{Reason: sim.ReasonAsOnSend})
+	}
+	if !d.cookiesAllowed(req) {
+		return d.inputError(w, r, &sim.InputError{Reason: sim.ReasonCookieName})
+	}
 	res, err := d.cfg.Send(r, id, req)
 	return d.runResult(w, r, "traced request", id, res, err)
 }
@@ -984,7 +1077,10 @@ func (d *docs) runResult(w http.ResponseWriter, r *http.Request, what, id string
 	}
 	if err != nil {
 		var pe *sim.ParamError
+		var ie *sim.InputError
 		switch {
+		case errors.As(err, &ie):
+			return d.inputError(w, r, err)
 		case errors.Is(err, sim.ErrNotSimulable):
 			d.jsonError(w, r, http.StatusConflict, "not_simulable", "api.notSimulable")
 			return http.StatusConflict

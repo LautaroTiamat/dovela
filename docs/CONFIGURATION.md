@@ -134,6 +134,7 @@ All of these variables are optional. The framework sets the default values.
 | `DOCS_LANGUAGE` | the service language | `en` or `es`. The language in which the docs open. |
 | `DOCS_READ_ROLES` | | **Required with single sign-on** (`DOCS_OIDC_CLIENT_ID`) in every environment. It lists the roles that may read the docs, separated by commas. Use `*` to let every account of the provider read them. A reader without any of these roles does not get a session. Sessions opened with the access key are not affected. See [Authentication](AUTHENTICATION.md#signing-in-to-the-docs). |
 | `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES` | | The roles that may send live requests and run simulations from the docs, separated by commas. When unset, every signed-in reader may do so. When set, only single sign-on readers with one of the roles may do so. Sessions opened with the access key have no roles. See [Authentication](AUTHENTICATION.md#signing-in-to-the-docs). |
+| `DOCS_SIMULATE_AS_ROLES` | | The roles that may choose the caller that a simulation runs as (its subject, scopes and claims), separated by commas. When unset, nobody may. `*` allows every single sign-on reader who may simulate. Sessions opened with the access key never may. See [Security](SECURITY.md#simulations). |
 | `DOCS_DEAD_LETTER_ROLES` | | The roles that may view, requeue and discard dead letters in the docs (with `WithDeadLetters`), separated by commas. When unset, every docs reader may do so. When set, only single sign-on readers with one of the roles may do so. See [Transports](TRANSPORTS.md#the-dead-letters-page). |
 | `DOCS_TASK_ROLES` | | The same for scheduled tasks (with `WithTasks`). It lists the roles that may view, run and pause them. See [Scheduled tasks](SCHEDULING.md#the-page-of-the-docs). |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
@@ -191,6 +192,7 @@ Some settings work but need attention. The service logs them as warnings at star
 - `API_KEYS_RELOAD` without key files.
 - API key revocations without named keys.
 - Docs roles (`DOCS_READ_ROLES`, `DOCS_SEND_ROLES`, `DOCS_SIMULATE_ROLES`, `DOCS_DEAD_LETTER_ROLES`, `DOCS_TASK_ROLES`) without single sign-on.
+- `DOCS_SIMULATE_AS_ROLES` without single sign-on, where it has no effect, or set to `*`, which lets every reader who may simulate choose the caller.
 - The dead-letters page (`WithDeadLetters`) without `DOCS_DEAD_LETTER_ROLES`, or the scheduled tasks page (`WithTasks`) without `DOCS_TASK_ROLES`, in production or with single sign-on.
 - Event-stream endpoints while `HTTP_MAX_CONNECTIONS` is set and `HTTP_MAX_STREAMS` is `0` or is not below it. In this case, streams could take every connection. When the memory guard sets the cap, the stream limit is lowered on its own, so no warning is needed.
 - `AUDIT_USER_AGENT` while the audit log is off (`AUDIT_LOG` or `WithAuditSink`).

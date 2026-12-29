@@ -12,7 +12,8 @@ import (
 // discarded, or a scheduled task run, paused or resumed. It holds no
 // credential: only who (the subject of a single sign-on reader), how they
 // signed in, what operation, topic and dead letters, or task, the resulting
-// status and the client address.
+// status and the client address, and the subject that a simulation ran as
+// when the reader chose one ("simulated_as").
 //
 // With the audit log on (AUDIT_LOG, WithAuditSink) the action becomes an
 // AuditEvent whose Action is "docs." followed by the kind ("docs.signin",
@@ -45,6 +46,8 @@ func (s *Server) docsAudit(ctx context.Context, a ui.Action) {
 			IDs:       a.IDs,
 			Count:     a.Count,
 			Task:      a.Task,
+
+			SimulatedAs: a.SimulatedAs,
 		})
 		return
 	}
@@ -64,6 +67,9 @@ func (s *Server) docsAudit(ctx context.Context, a ui.Action) {
 	}
 	if a.Task != "" {
 		attrs = append(attrs, slog.String("task", a.Task))
+	}
+	if a.SimulatedAs != "" {
+		attrs = append(attrs, slog.String("simulated_as", a.SimulatedAs))
 	}
 	s.settings.logger.LogAttrs(ctx, slog.LevelInfo, "docs action", attrs...)
 }

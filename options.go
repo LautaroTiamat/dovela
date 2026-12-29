@@ -68,6 +68,10 @@ type docsConfig struct {
 	// enforces it with 403.
 	SendRoles     []string
 	SimulateRoles []string
+	// SimulateAsRoles lists the roles allowed to choose the caller that a
+	// simulation runs as (DOCS_SIMULATE_AS_ROLES): empty allows nobody, "*"
+	// every single sign-on reader who may simulate. See simulate_as.go.
+	SimulateAsRoles []string
 	// DeadLetterRoles lists the roles allowed to see and manage the dead
 	// letters of WithDeadLetters, as SendRoles do for sending.
 	DeadLetterRoles []string
