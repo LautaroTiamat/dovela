@@ -30,7 +30,7 @@ The promise applies within one major version. A v1 release never breaks an appli
 ## What may change in a minor release
 
 - **New rules.** A new rule that would make existing, previously valid code fail is first released as a **warning**. It becomes an error only in the next major version.
-- **Documentation output.** This includes the documentation UI, the layout of the diagrams and the wording of OpenAPI descriptions. The generated OpenAPI document keeps its operation IDs, paths, parameters and schemas. The schemas that Dovela owns, such as `DovelaProblem`, may gain optional properties.
+- **Documentation output.** This includes the documentation UI, the layout of the diagrams and the wording of OpenAPI descriptions. The generated OpenAPI document keeps its operation IDs, paths, parameters and schemas. The AsyncAPI document keeps its channel IDs (the endpoint IDs), its operation IDs (`<endpoint ID>.send` and `<endpoint ID>.receive`), its channel addresses, its message keys and its schema names. Its wording may change, and it may gain optional members. The schemas that Dovela owns, such as `DovelaProblem`, may gain optional properties.
 - **The minimum Go version.** Dovela supports the two newest Go releases, in line with Go's own support policy. When Go stops supporting a release, a minor version may require the next Go release. The changelog states this change.
 - **Bug fixes** that make the framework reject something that it should never have accepted, in cases where accepting it was unsafe. An example is a query that bypasses the unit of work. These fixes are rare, and the changelog always points them out.
 

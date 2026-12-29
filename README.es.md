@@ -149,12 +149,13 @@ Los diagramas, incluidas las descargas en SVG y Mermaid, usan el idioma del lect
 | `dovela check` | Comprueba las reglas y verifica que el código generado esté al día, sin escribir archivos. Úsalo en la CI. |
 | `dovela build [go build flags]` | Genera el código y luego ejecuta `go build` con los argumentos indicados, o con `./...` si no hay ninguno. |
 | `dovela openapi [-o file]` | Imprime el documento OpenAPI 3.1. |
+| `dovela asyncapi [-o file]` | Imprime el documento AsyncAPI 3.0 de los streams de eventos y los WebSockets. |
 | `dovela diagram [-format svg\|mermaid] [-o file] flow\|sequence <endpoint-id>` | Imprime un diagrama de un endpoint. |
 | `dovela diagram [-format svg\|mermaid] [-o file] er\|architecture` | Imprime el modelo de datos o el mapa de la arquitectura. |
 | `dovela rules` | Lista cada regla con su ID. |
 | `dovela version` | Imprime la versión de Dovela. |
 
-Los comandos `init`, `generate`, `check`, `openapi` y `diagram` aceptan `-C <dir>` para ejecutarse en otro directorio del módulo. El comando `build` lo acepta como primer argumento. Los diagramas se generan en SVG, salvo que se indique `-format mermaid`.
+Los comandos `init`, `generate`, `check`, `openapi`, `asyncapi` y `diagram` aceptan `-C <dir>` para ejecutarse en otro directorio del módulo. El comando `build` lo acepta como primer argumento. Los diagramas se generan en SVG, salvo que se indique `-format mermaid`.
 
 Cada versión también publica el comando como imagen de contenedor, `ghcr.io/lautarotiamat/dovela`, para los proyectos que no instalan herramientas de Go. Ejecútala en el directorio del módulo, por ejemplo `docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.2.0 check`.
 
@@ -165,7 +166,7 @@ Todos los módulos se publican juntos, con el mismo número de versión. El mód
 | Módulo o paquete | Qué es |
 |---|---|
 | `github.com/LautaroTiamat/dovela` | El framework. Incluye `Settings`, `Run`, el servidor, la autenticación, los límites, la interfaz de documentación y las simulaciones. |
-| `…/dovela/cmd/dovela` | La herramienta de línea de comandos, con los comandos `new`, `init`, `generate`, `check`, `build`, `openapi`, `diagram`, `rules` y `version`. |
+| `…/dovela/cmd/dovela` | La herramienta de línea de comandos, con los comandos `new`, `init`, `generate`, `check`, `build`, `openapi`, `asyncapi`, `diagram`, `rules` y `version`. |
 | `…/dovela/fault` | Errores de aplicación con un tipo y un código estable. El framework los convierte en respuestas de problema. |
 | `…/dovela/page` | Paginación por número de página o por cursor. El dominio y los casos de uso pueden usarla. |
 | `…/dovela/etag` | Etiquetas de entidad para la concurrencia optimista (`ETag`, `If-Match`). |

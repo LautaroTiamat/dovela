@@ -11,7 +11,8 @@
     </div>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#endpoints">{{.Icon "book"}}{{.T "ov.explore"}}</a>
-      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>
+      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>{{if .AsyncAPI}}
+      <a class="btn" href="{{.Prefix}}/asyncapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.asyncapi"}}</a>{{end}}
     </div>
   </div>
   <div class="hero-art" aria-hidden="true">

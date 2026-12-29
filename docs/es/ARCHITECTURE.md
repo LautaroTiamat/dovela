@@ -47,7 +47,7 @@ El comando `go tool dovela generate` (`cmd/dovela`) ejecuta estos pasos:
 
    La generación solo se ejecuta cuando no hay errores. Cada ejecución produce la misma salida. El generador solo reescribe los archivos que cambiaron y elimina los archivos generados que ya no se necesitan. Nunca modifica los archivos del directorio de salida que no le pertenecen. El comando `dovela check` ejecuta los mismos pasos en memoria y compara los bytes, sin tener en cuenta los finales de línea. [CONVENTIONS.md](CONVENTIONS.md#paquete-generado) describe el paquete generado desde el punto de vista de la aplicación.
 
-Los comandos `dovela openapi` y `dovela diagram` ejecutan el mismo análisis. En lugar de escribir el paquete, muestran el documento OpenAPI o un diagrama. El comando `dovela new` crea un proyecto a partir de la plantilla de `internal/scaffold`.
+Los comandos `dovela openapi`, `dovela asyncapi` y `dovela diagram` ejecutan el mismo análisis. En lugar de escribir el paquete, muestran el documento OpenAPI, el documento AsyncAPI o un diagrama. El comando `dovela new` crea un proyecto a partir de la plantilla de `internal/scaffold`.
 
 ## En ejecución
 
@@ -87,6 +87,7 @@ La interfaz de documentación (`internal/ui`) muestra el manifiesto con `html/te
 | `/architecture` | El mapa de arquitectura: capas, puertos y adaptadores. |
 | `/errors` | El catálogo de errores. |
 | `/openapi.json`, `/manifest.json` | El documento OpenAPI y el manifiesto. |
+| `/asyncapi.json` | El documento AsyncAPI de los streams de eventos y los WebSockets, cuando la aplicación tiene alguno (consulta [REALTIME.md](REALTIME.md#logs-métricas-y-herramientas)). |
 | `/diagrams/{name}` | Un diagrama en formato SVG o Mermaid, para descargar. |
 | `/dead-letters`, `/tasks` | Los mensajes muertos y las tareas programadas, cuando el servidor los tiene (`WithDeadLetters`, `WithTasks`). |
 

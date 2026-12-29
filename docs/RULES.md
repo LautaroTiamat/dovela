@@ -2,7 +2,7 @@
 
 **English** · [Español](es/RULES.md)
 
-The commands `dovela generate` and `dovela check` enforce these rules. The commands `dovela openapi`, `dovela diagram` and `dovela build` also run them. An **error** makes the command fail. A **warning** is printed, but the command does not fail. Rule IDs are stable and are never reused. To print this list, run `go tool dovela rules`.
+The commands `dovela generate` and `dovela check` enforce these rules. The commands `dovela openapi`, `dovela asyncapi`, `dovela diagram` and `dovela build` also run them. An **error** makes the command fail. A **warning** is printed, but the command does not fail. Rule IDs are stable and are never reused. To print this list, run `go tool dovela rules`.
 
 Diagnostics use the same format as compiler errors, so editors and CI tools can mark the correct line. Each diagnostic states its severity, its rule and the problem. Most diagnostics also include a hint:
 

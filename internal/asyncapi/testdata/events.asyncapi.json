@@ -1,0 +1,429 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Depot",
+    "version": "2.1.0",
+    "description": "The stock of a depot, as it changes."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "stock.watch": {
+      "address": "/stock/{shelf}/events",
+      "summary": "Sends the stock of a shelf as it changes.",
+      "description": "Each event is called \"stock\". An event \"dovela.reset\" means that some were missed.",
+      "parameters": {
+        "shelf": {
+          "description": "Shelf is the number of the shelf."
+        }
+      },
+      "messages": {
+        "event": {
+          "summary": "An event. It is sent as a server-sent event: the payload is the JSON of its data line.",
+          "payload": {
+            "$ref": "#/components/schemas/StockChange"
+          }
+        },
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again. It is sent as a server-sent event named dovela.reset, with null as its data.",
+          "payload": {
+            "type": "null"
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "The stream ends with an error. It is sent as a server-sent event named dovela.problem: the payload is the problem document.",
+          "payload": {
+            "$ref": "#/components/schemas/DovelaProblem"
+          }
+        }
+      }
+    },
+    "files.follow": {
+      "address": "/files/{path}",
+      "summary": "Follows the files below a folder.",
+      "parameters": {
+        "path": {
+          "description": "Path is the folder."
+        }
+      },
+      "messages": {
+        "event": {
+          "summary": "An event. It is sent as a server-sent event: the payload is the JSON of its data line.",
+          "payload": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            },
+            "maxItems": 100
+          }
+        },
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again. It is sent as a server-sent event named dovela.reset, with null as its data.",
+          "payload": {
+            "type": "null"
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "The stream ends with an error. It is sent as a server-sent event named dovela.problem: the payload is the problem document.",
+          "payload": {
+            "$ref": "#/components/schemas/DovelaProblem"
+          }
+        }
+      }
+    },
+    "clock.ticks": {
+      "address": "/clock/",
+      "summary": "Ticks once a second.",
+      "description": "Use the time of the events of the stock instead.\n\nThis endpoint is deprecated.",
+      "messages": {
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again. It is sent as a server-sent event named dovela.reset, with null as its data.",
+          "payload": {
+            "type": "null"
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "The stream ends with an error. It is sent as a server-sent event named dovela.problem: the payload is the problem document.",
+          "payload": {
+            "$ref": "#/components/schemas/DovelaProblem"
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "stock.watch.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/stock.watch"
+      },
+      "summary": "Sends the stock of a shelf as it changes.",
+      "tags": [
+        {
+          "name": "Stock"
+        }
+      ],
+      "bindings": {
+        "http": {
+          "method": "GET",
+          "query": {
+            "type": "object",
+            "properties": {
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Since leaves out older changes."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/Kind"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "bindingVersion": "0.3.0"
+        }
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stock.watch/messages/event"
+        },
+        {
+          "$ref": "#/channels/stock.watch/messages/reset"
+        },
+        {
+          "$ref": "#/channels/stock.watch/messages/problem"
+        }
+      ]
+    },
+    "files.follow.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/files.follow"
+      },
+      "summary": "Follows the files below a folder.",
+      "tags": [
+        {
+          "name": "Files"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/apiKey"
+        },
+        {
+          "$ref": "#/components/securitySchemes/bearer"
+        }
+      ],
+      "x-dovela-scopes": [
+        "files:read",
+        "files:follow"
+      ],
+      "bindings": {
+        "http": {
+          "method": "POST",
+          "query": {
+            "type": "object",
+            "properties": {
+              "depth": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0,
+                "maximum": 8,
+                "default": 1
+              }
+            }
+          },
+          "x-dovela-cookies": {
+            "type": "object",
+            "properties": {
+              "visitor": {
+                "type": "string",
+                "description": "Visitor is the session of the browser.",
+                "minLength": 16
+              }
+            },
+            "required": [
+              "visitor"
+            ]
+          },
+          "bindingVersion": "0.3.0"
+        }
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/files.follow/messages/event"
+        },
+        {
+          "$ref": "#/channels/files.follow/messages/reset"
+        },
+        {
+          "$ref": "#/channels/files.follow/messages/problem"
+        }
+      ]
+    },
+    "clock.ticks.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/clock.ticks"
+      },
+      "summary": "Ticks once a second.",
+      "tags": [
+        {
+          "name": "Clock"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/bearer"
+        }
+      ],
+      "x-dovela-deprecated": true,
+      "bindings": {
+        "http": {
+          "method": "GET",
+          "bindingVersion": "0.3.0"
+        }
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/clock.ticks/messages/reset"
+        },
+        {
+          "$ref": "#/channels/clock.ticks/messages/problem"
+        }
+      ]
+    }
+  },
+  "components": {
+    "schemas": {
+      "Kind": {
+        "type": "string",
+        "description": "Kind tells what changed.",
+        "enum": [
+          "sale",
+          "delivery"
+        ]
+      },
+      "StockChange": {
+        "type": "object",
+        "description": "StockChange is the stock of a book after a change.",
+        "properties": {
+          "book_id": {
+            "type": "integer",
+            "format": "int64",
+            "examples": [
+              42
+            ]
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind",
+            "description": "Why it changed."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StockChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "book_id",
+          "stock",
+          "kind"
+        ]
+      },
+      "Entry": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^/]+$"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            }
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Label"
+            }
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "Label": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "red",
+              "green",
+              null
+            ]
+          }
+        }
+      },
+      "DovelaProblem": {
+        "type": "object",
+        "description": "An RFC 9457 problem detail.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Problem type URI."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary of the problem type."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable error code."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Request identifier, also sent in the X-Request-ID header."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Path of the offending field."
+                },
+                "rule": {
+                  "type": "string",
+                  "description": "Rule that failed."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Human-readable explanation."
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ]
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "Extension members of this error, which the application sets: snake_case names with string values.",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxProperties": 16
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "type": "httpApiKey",
+        "name": "X-Depot-Key",
+        "in": "header"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  }
+}
