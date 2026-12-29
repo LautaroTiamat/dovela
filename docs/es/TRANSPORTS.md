@@ -303,7 +303,7 @@ Un consumidor de `messaging` v1.0.x reintenta un `501` como cualquier otro `5xx`
 
 `NewConsumer` necesita un grupo y al menos una ruta. Cada ruta necesita un tópico y exactamente uno de `Operation` y `Handle`. Un tópico solo puede tener una ruta. `Header` y `Credentials` solo se aplican a operaciones, y `NewConsumer` rechaza una ruta con `Handle` que los define. Al arrancar, `Serve` comprueba que cada ruta nombre una operación existente que no sea un stream, no responda con un archivo y no reciba una subida de archivo. Un mensaje cuyos encabezados no permiten armar una llamada va a los mensajes muertos, por ejemplo cuando falta un parámetro de ruta o su valor es `.` o `..`. Lo mismo ocurre con un mensaje cuyo tópico no tiene ruta.
 
-El consumidor es el transporte llamado `messaging`. Sus llamadas llevan ese nombre en los logs, las métricas y el log de auditoría. `messaging.WithConsumerLogger` define su logger. Sin esta opción, el consumidor usa `slog.Default`.
+El consumidor es el transporte llamado `messaging`. Sus llamadas llevan ese nombre en los logs, las métricas y el log de auditoría. `messaging.WithConsumerLogger` define su logger. Sin esta opción, el consumidor usa `slog.Default`. Con `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, las rutas que envían la misma credencial cuentan como un solo cliente ([Límites de solicitudes](RESILIENCE.md#límites-de-solicitudes)). Las rutas sin credencial no se cuentan.
 
 **Una función en lugar de una operación.** Usa `Route.Handle` para el trabajo que no es una operación de la API:
 

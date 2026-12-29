@@ -141,35 +141,77 @@ func (s *Server) applyTimeouts(w http.ResponseWriter, req *http.Request, opts *r
 	}
 }
 
-// limitWarnings tells, in production, that an endpoint lets a client hold a
-// connection and room of the body budget for longer than the settings of the
-// server allow while nothing caps the requests of one client.
+// limitWarnings tells, in production, what the endpoints with extended
+// limits let a client hold that nothing caps:
+//
+//   - a connection and room of the body budget for longer than the settings
+//     of the server allow, while nothing caps the requests of one client;
+//   - the room of the body of an event stream for as long as the stream is
+//     open, when the streams that one client may open can fill the share;
+//   - more than the share, for a file larger than it.
 func (s *Server) limitWarnings() {
 	st := &s.settings
-	if !st.production || st.maxInFlightPerClient > 0 {
+	if !st.production {
 		return
 	}
-	var first string
+	var requests, streams, files extendedEndpoints
 	var hold time.Duration
-	extended := 0
+	var streamBody int64
 	for i := range s.manifest.Endpoints {
 		ep := &s.manifest.Endpoints[i]
 		l, err := s.resolveLimits(ep)
 		if err != nil || !l.extended {
 			continue
 		}
-		if extended++; extended == 1 {
-			first = ep.ID
-		}
 		o := &routeOptions{limits: l}
+		if ep.Stream {
+			// A stream is extended by its body limit alone. It is not a
+			// request in flight, and its body keeps its room until it ends.
+			streams.add(ep.ID)
+			streamBody = max(streamBody, l.body)
+			continue
+		}
+		requests.add(ep.ID)
 		hold = max(hold, s.handlerTimeout(o), s.writeBound(o), l.read)
+		if len(ep.FileTypes) > 0 {
+			files.add(ep.ID)
+		}
 	}
-	if extended == 0 {
+	if requests.n > 0 && st.maxInFlightPerClient == 0 {
+		st.logger.Warn(fmt.Sprintf("dovela: endpoint %s lets a client hold a connection and body memory for up to %s, and HTTP_MAX_IN_FLIGHT_PER_CLIENT is off: one client can fill the share of the body budget that such endpoints use", requests, hold))
+	}
+	share := s.extendedBodies
+	if share == nil {
 		return
 	}
-	more := ""
-	if extended > 1 {
-		more = fmt.Sprintf(" (and %d more)", extended-1)
+	if most := int64(st.streams.perClient); streams.n > 0 && streamBody > 0 && (most == 0 || most > share.max/streamBody) {
+		open := "with no bound (HTTP_STREAM_MAX_DURATION is 0)"
+		if d := st.streams.maxDuration; d > 0 {
+			open = fmt.Sprintf("for up to %s (HTTP_STREAM_MAX_DURATION)", d)
+		}
+		st.logger.Warn(fmt.Sprintf("dovela: endpoint %s is an event stream that takes bodies of up to %d bytes (//dovela:maxbody), and a stream holds the room of its body while it is open, %s; HTTP_MAX_IN_FLIGHT_PER_CLIENT does not count streams, and HTTP_MAX_STREAMS_PER_CLIENT (%d) lets one client fill the share of the body budget that such endpoints use (%d bytes)", streams, streamBody, open, st.streams.perClient, share.max))
 	}
-	st.logger.Warn(fmt.Sprintf("dovela: endpoint %s%s lets a client hold a connection and body memory for up to %s, and HTTP_MAX_IN_FLIGHT_PER_CLIENT is off: one client can fill the share of the body budget that such endpoints use", first, more, hold))
+	if files.n > 0 && st.maxFileBytes > share.max {
+		st.logger.Warn(fmt.Sprintf("dovela: endpoint %s answers with files of up to %d bytes (HTTP_MAX_FILE_BYTES), more than the share of the body budget that the endpoints with longer deadlines or larger bodies use (%d bytes): a larger file takes the whole share, and its own size of the budget, while it is written; lower HTTP_MAX_FILE_BYTES, or raise HTTP_BODY_MEMORY or MEMORY_LIMIT", files, st.maxFileBytes, share.max))
+	}
+}
+
+// extendedEndpoints names the endpoints that a warning of limitWarnings is
+// about: the first one, and how many more.
+type extendedEndpoints struct {
+	first string
+	n     int
+}
+
+func (e *extendedEndpoints) add(id string) {
+	if e.n++; e.n == 1 {
+		e.first = id
+	}
+}
+
+func (e extendedEndpoints) String() string {
+	if e.n > 1 {
+		return fmt.Sprintf("%s (and %d more)", e.first, e.n-1)
+	}
+	return e.first
 }

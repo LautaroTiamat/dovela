@@ -589,7 +589,10 @@ func (g *bodyGuard) release() {
 // reserveFile takes room in the body budget for a file of n bytes that a
 // handler answers with (ServeFile), while it is written: its bytes stay in
 // memory until the client has them. It waits up to HTTP_QUEUE_TIMEOUT for
-// room; a file larger than the whole budget waits for all of it. The room
+// room; a file larger than the whole budget waits for all of it. On a route
+// with extended limits the file takes room in their share as well, and there
+// a file larger than the share takes all of it: the budget still counts the
+// file whole, as on any other route, so that it is never exceeded. The room
 // that the body of the same request still holds counts toward the file: the
 // handler has read its body, and that room is given back only when the
 // response ends, so a request that waited for both could wait forever for
@@ -604,14 +607,19 @@ func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), err 
 		return func() {}, nil
 	}
 	share := s.shareOf(ctx)
-	n = min(n, mostOf(share, b))
+	n = min(n, b.max)
+	fromShare := int64(0)
+	if share != nil {
+		fromShare = min(n, share.max)
+	}
 	if ri := info(ctx); ri != nil && ri.body != nil {
 		n -= ri.body.held
+		fromShare = max(fromShare-ri.body.held, 0)
 	}
 	if n <= 0 {
 		return func() {}, nil
 	}
-	if err := takeBoth(ctx, share, b, n, s.settings.queueTimeout); err != nil {
+	if err := takeEach(ctx, share, b, fromShare, n, s.settings.queueTimeout); err != nil {
 		if errors.Is(err, errNoRoom) {
 			memWatch.refused.Add(1)
 			return nil, ErrOverloaded
@@ -620,7 +628,10 @@ func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), err 
 	}
 	memWatch.bodies.Add(n)
 	return func() {
-		giveBoth(share, b, n)
+		b.give(n)
+		if fromShare > 0 {
+			share.give(fromShare)
+		}
 		memWatch.bodies.Add(-n)
 	}, nil
 }
