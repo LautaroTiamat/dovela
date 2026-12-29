@@ -30,6 +30,7 @@ var knownDirectives = map[string]string{
 	"noidempotency": "handler method: //dovela:noidempotency [reason] (the Idempotency-Key header is ignored: every request runs)",
 	"timeout":       "handler method: //dovela:timeout 2m [read=1m] [write=3m] (the time of the handler, of the request body and of the response, in place of the server's)",
 	"maxbody":       "handler method: //dovela:maxbody 10MiB (the largest request body of the endpoint, in place of HTTP_MAX_BODY_BYTES)",
+	"ratelimit":     "handler method: //dovela:ratelimit 5/m [burst=10] [by=ip|caller] (a rate limit of the endpoint, on top of the server's; windows s, m and h)",
 	"file":          "handler method: //dovela:file text/csv application/pdf (the media types of the file the handler answers with)",
 	"accepts":       "handler method: //dovela:accepts text/csv application/pdf (the media types of the file that a dovela.Upload body takes)",
 	"ignore":        "handler method: //dovela:ignore (not an endpoint)",

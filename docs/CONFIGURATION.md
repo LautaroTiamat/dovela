@@ -100,7 +100,9 @@ All of these variables are optional. The framework sets the default values.
 | `HTTP_TRUSTED_PROXIES` | | Addresses or CIDR ranges of trusted proxies, separated by commas. The `X-Forwarded-For` and `X-Forwarded-Proto` headers are used only when they come from these proxies. The value `unix` trusts the peers of a unix socket. See [Behind a reverse proxy](#behind-a-reverse-proxy). |
 | `HTTP_CORS_ORIGINS` | | Browser origins separated by commas (`https://app.example.com`). The value `*` is allowed only outside production. |
 | `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | The limit for each client IP. An RPS of `0` turns the limit off. When the limit is on, the burst must be at least 1. |
-| `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | The limit for each authenticated caller (API key or token subject), regardless of its IP. `0` turns the limit off. When the limit is on, the burst must be at least 1. |
+| `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | The limit for each authenticated caller (API key or token subject), regardless of its IP. `0` turns the limit off. When the limit is on, the burst must be at least 1. `dovela.WithCallerRateLimits` chooses the limit of each caller in code. See [Rate limits](RESILIENCE.md#rate-limits). |
+| `HTTP_RATE_LIMIT_IPV6_PREFIX` | `64` | The size in bits of the IPv6 block that the limits by address count as one client, from `48` to `64`. Use `56` or `48` when providers give each subscriber a block of that size. IPv4 addresses are always counted one by one. See [Rate limits](RESILIENCE.md#rate-limits). |
+| `HTTP_ENDPOINT_RATE_LIMITS` | on | `false` turns off the limits that endpoints declare with `//dovela:ratelimit`. It is meant for test environments. In production, the server logs a warning at startup when it is off. See [Limits of one endpoint](RESILIENCE.md#rate-limit). |
 | `HTTP_MAX_IN_FLIGHT` | `0` | The number of API requests handled at the same time. A request above this number waits up to `HTTP_QUEUE_TIMEOUT` for a free slot, and then gets `503 overloaded`. `0` turns the limit off. |
 | `HTTP_QUEUE_TIMEOUT` | `100ms` | How long a request waits for a free slot when `HTTP_MAX_IN_FLIGHT` is reached. It is also how long a request waits for room for its body when `HTTP_BODY_MEMORY` is reached. When `HTTP_MAX_IN_FLIGHT` is set, this value must be shorter than `HTTP_REQUEST_TIMEOUT`. |
 | `HTTP_MAX_IN_FLIGHT_PER_CLIENT` | `0` | The number of API requests of one client handled at the same time, on each replica. A client is the authenticated caller, or the client address when the request is not authenticated. A request above this number gets `429 rate_limited` immediately. `0` turns the limit off. See [Rate limits](RESILIENCE.md#rate-limits). |
@@ -163,6 +165,7 @@ Some settings work but need attention. The service logs them as warnings at star
 - A named API key that has expired, or that expires within 14 days. An expired key is refused. The keys are checked again after each reload.
 - Named API keys with scopes while no endpoint declares `//dovela:scope`. In this case, the scopes restrict nothing.
 - A unix socket listener without `unix` in `HTTP_TRUSTED_PROXIES`.
+- `HTTP_ENDPOINT_RATE_LIMITS=false` in production, when an endpoint declares `//dovela:ratelimit`.
 - A TLS certificate that expires within 14 days. An expired certificate is logged as an error.
 - `API_KEYS_RELOAD` without key files.
 - API key revocations without named keys.

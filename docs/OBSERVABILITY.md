@@ -50,7 +50,7 @@ One record is written for each request when its response ends. The record has th
 | `request_id` | The `X-Request-ID` of the request, if it has up to 64 characters and they are letters, digits, `-`, `_` or `.`. Otherwise, a new ID of 24 hexadecimal digits. The response returns it in `X-Request-ID`, and problem documents include it in `request_id`. |
 | `auth`, `subject` | How the caller authenticated (`apikey`, `bearer`) and who the caller is. They are absent for anonymous requests. |
 | `auth_error` | The reason the credentials were rejected (`expired API key apikey:billing`, `missing scope orders:write`…). It never contains the credential itself. |
-| `limit` | The limit that refused the request with `429`, when the log can name it: `in_flight` for `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
+| `limit` | The limit that refused the request with `429`, when the server uses `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, `//dovela:ratelimit` or `dovela.WithCallerRateLimits`: `ip` and `caller` for the limits of the server, `endpoint_ip` and `endpoint_caller` for those of the endpoint, and `in_flight` for `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
 | `transport` | `grpc`, `messaging` or `websocket` for calls that did not arrive as an HTTP request ([Transports](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). It is absent for HTTP. |
 | `events`, `stream_end`, `messages` | For [event streams and WebSockets](REALTIME.md#logs-metrics-and-tools): the events sent, the reason the stream ended and the messages received. |
 

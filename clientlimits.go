@@ -15,8 +15,37 @@ import (
 // address when the request is not authenticated.
 
 // clientKey is the key under which the limits by address count the client
-// at ip: the address for IPv4, and its /64 for IPv6.
-func (s *Server) clientKey(ip string) string { return clientkey.Of(ip) }
+// at ip: the address for IPv4, and its block of HTTP_RATE_LIMIT_IPV6_PREFIX
+// bits (/64 by default) for IPv6. The scope of the idempotency keys of
+// anonymous callers does not use it: it is part of what is stored, and stays
+// the /64.
+func (s *Server) clientKey(ip string) string {
+	if bits := s.settings.clientPrefix; bits != 0 {
+		return clientkey.OfPrefix(ip, bits)
+	}
+	return clientkey.Of(ip)
+}
+
+// The IPv6 blocks that may count as one client. A narrower one than /64
+// would let one subscriber escape the limits, and a wider one than /48 holds
+// many of them.
+const (
+	minClientPrefix = 48
+	maxClientPrefix = 64
+)
+
+// withClientPrefix counts the IPv6 clients by their block of that many bits
+// (HTTP_RATE_LIMIT_IPV6_PREFIX), for providers that give a /56 or a /48 to
+// each subscriber. 0 is the default, 64.
+func withClientPrefix(bits int) Option {
+	return func(s *settings) {
+		if bits != 0 && (bits < minClientPrefix || bits > maxClientPrefix) {
+			s.errs = append(s.errs, fmt.Errorf("dovela: HTTP_RATE_LIMIT_IPV6_PREFIX must be from %d to %d, got %d", minClientPrefix, maxClientPrefix, bits))
+			return
+		}
+		s.clientPrefix = bits
+	}
+}
 
 // withMaxInFlightPerClient caps the requests of one client that the server
 // handles at the same time (HTTP_MAX_IN_FLIGHT_PER_CLIENT). A request over
@@ -115,12 +144,7 @@ func (s *Server) enterClient(ctx context.Context, w http.ResponseWriter, req *ht
 		key = "ip:" + s.clientKey(ClientIP(ctx))
 	}
 	if !g.enter(key, s.settings.maxInFlightPerClient) {
-		if ri := info(ctx); ri != nil {
-			ri.limit = "in_flight"
-		}
-		w.Header().Set("Retry-After", "1")
-		s.writeError(w, req, errRateLimited)
-		return nil, false
+		return nil, s.refuseRate(w, req, "in_flight", 1)
 	}
 	return func() { g.leave(key) }, true
 }

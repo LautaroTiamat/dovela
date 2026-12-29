@@ -1068,7 +1068,28 @@ func limitChips(l string, ep *model.Endpoint) []limitChip {
 	if lim.MaxBodyBytes > 0 {
 		out = append(out, limitChip{Size: true, Text: tr(l, "ep.limit.body", limitSize(lim.MaxBodyBytes))})
 	}
+	for _, r := range lim.RateLimits {
+		key := "ep.limit.perIP"
+		if r.By == model.RateByCaller {
+			key = "ep.limit.perCaller"
+		}
+		out = append(out, limitChip{Text: tr(l, key, limitRate(r))})
+	}
 	return out
+}
+
+// limitRate writes r as in the directive: 5/m, or 10/h burst 2 when the burst
+// is not the number of requests.
+func limitRate(r model.RateLimit) string {
+	window := map[int]string{1: "s", 60: "m", 3600: "h"}[r.WindowSeconds]
+	if window == "" {
+		window = strconv.Itoa(r.WindowSeconds) + "s"
+	}
+	s := strconv.Itoa(r.Requests) + "/" + window
+	if r.Burst != r.Requests {
+		s += " burst " + strconv.Itoa(r.Burst)
+	}
+	return s
 }
 
 // limitDuration writes d as a Go duration without its zero units: 5m, 1m30s,

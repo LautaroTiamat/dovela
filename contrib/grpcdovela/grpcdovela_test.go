@@ -491,6 +491,43 @@ func TestInterceptorsAndRateLimit(t *testing.T) {
 	}
 }
 
+// The limits that an endpoint declares apply to its calls over gRPC: by the
+// address of the client, and by the caller that the call authenticates.
+func TestEndpointRateLimit(t *testing.T) {
+	manifest := shopManifest
+	for id, by := range map[string]string{"items.count": "ip", "items.get": "caller"} {
+		from := `{"id": "` + id + `", `
+		if strings.Count(manifest, from) != 1 {
+			t.Fatalf("%s is not in the manifest once", id)
+		}
+		manifest = strings.Replace(manifest, from, from+`"limits": {"rate_limits": [{"requests": 1, "window_seconds": 3600, "burst": 1, "by": "`+by+`"}]}, `, 1)
+	}
+	s := testSettings(apiKey, strings.Repeat("k", 40))
+	s.HTTP.TrustedProxies = []string{"127.0.0.1"} // bufconn: the local host
+	srv, err := dovela.New(dovela.App{Manifest: []byte(manifest), Routes: shopRoutes()}, append(s.Options(), dovela.WithLogger(quiet()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, srv, Settings{})
+	for _, c := range []struct {
+		call, req, header, value string
+		want                     codes.Code
+	}{
+		{"ItemsCount", "{}", "x-forwarded-for", "203.0.113.1", codes.OK},
+		{"ItemsCount", "{}", "x-forwarded-for", "203.0.113.1", codes.ResourceExhausted},
+		{"ItemsCount", "{}", "x-forwarded-for", "203.0.113.2", codes.OK},
+		{"ItemsGet", `{"id": 7}`, "x-api-key", apiKey, codes.OK},
+		{"ItemsGet", `{"id": 7}`, "x-api-key", apiKey, codes.ResourceExhausted},
+		{"ItemsGet", `{"id": 7}`, "x-api-key", strings.Repeat("k", 40), codes.OK},
+		{"ItemsList", "{}", "x-forwarded-for", "203.0.113.1", codes.OK}, // has no limit
+	} {
+		_, err := h.call(metadata.AppendToOutgoingContext(t.Context(), c.header, c.value), c.call, c.req)
+		if got := status.Code(err); got != c.want {
+			t.Errorf("%s with %s: %s (%v), want %s", c.call, c.header, got, err, c.want)
+		}
+	}
+}
+
 func TestHealth(t *testing.T) {
 	oldCache := healthCache
 	healthCache = 0

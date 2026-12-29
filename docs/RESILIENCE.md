@@ -11,6 +11,7 @@ A service should remain useful when the systems around it fail. Typical cases ar
 | One client that sends too many requests | Rate limits per IP and per caller, shared among replicas with `contrib/redisdovela` | `429 rate_limited` |
 | A request that takes too long | Timeouts: `HTTP_REQUEST_TIMEOUT` and the connection timeouts | `503 timeout` |
 | One endpoint that needs more time or a larger body than the others | Limits of one endpoint: `//dovela:timeout`, `//dovela:maxbody` | `503 timeout`, `413 body_too_large` |
+| One endpoint that takes fewer requests than the others, such as a sign-in | Limits of one endpoint: `//dovela:ratelimit` | `429 rate_limited` |
 | A database or service that keeps failing | Circuit breakers around outbound ports: `resilience.breakers` in `dovela.json` | `503 dependency_unavailable` |
 | A stop or a new deployment | Graceful shutdown: `HTTP_SHUTDOWN_TIMEOUT` | Requests in progress finish |
 
@@ -79,7 +80,7 @@ When memory use drops below 85 %, the service accepts requests again. Both event
 
 ## Rate limits
 
-The limit per client IP is enabled by default (`HTTP_RATE_LIMIT_RPS=20`, `HTTP_RATE_LIMIT_BURST=40`). A value of `0` turns it off. It covers the API and the docs, but not the health checks. An IPv6 client is counted by its `/64` block, which is the block that a single subscriber usually receives. Rotating addresses inside that block therefore does not bypass the limit. A second limit applies per authenticated caller, regardless of the IP address the requests come from:
+The limit per client IP is enabled by default (`HTTP_RATE_LIMIT_RPS=20`, `HTTP_RATE_LIMIT_BURST=40`). A value of `0` turns it off. It covers the API and the docs, but not the health checks. An IPv6 client is counted by its `/64` block, which is the block that a single subscriber usually receives. Rotating addresses inside that block therefore does not bypass the limit. Some providers give each subscriber a `/56` or a `/48`, which holds 256 or 65,536 of those blocks. `HTTP_RATE_LIMIT_IPV6_PREFIX` sets the size of the block, from `48` to `64`. A lower value also counts together the neighbors that share the block. The setting applies to every limit that counts clients by address, including the limits of one endpoint, `HTTP_MAX_IN_FLIGHT_PER_CLIENT` and `HTTP_MAX_STREAMS_PER_CLIENT`. Changing it restarts the counts of IPv6 clients once. Use the same value on every replica. A second limit applies per authenticated caller, regardless of the IP address the requests come from:
 
 ```sh
 HTTP_CALLER_RATE_LIMIT_RPS=50     # 0 (the default) turns it off
@@ -87,6 +88,21 @@ HTTP_CALLER_RATE_LIMIT_BURST=100  # 1 or more when the rate is set
 ```
 
 The caller is identified by the API key or by the subject of the token. For API keys, the caller is `apikey:1` for the first key of `API_KEYS` and `apikey:<name>` for a named key. Only requests that passed authentication count toward this limit. Endpoints without security are limited by IP only. Docs simulations are not limited per caller. CORS preflight requests count like any other request. When a client goes over a limit, it gets `429 rate_limited` with `Retry-After`. Calls made with `Server.Invoke` without a network address, such as messages and jobs, are not limited per IP. The limit per caller still applies to them. gRPC calls carry the client's address, so both limits apply to them.
+
+`Retry-After` is the only header about limits that Dovela sends. The `RateLimit` headers of the IETF draft are not sent, because the draft is not final.
+
+To give each caller its own limit, for example by plan, pass `dovela.WithCallerRateLimits` to the server. The function chooses the limit of each authenticated caller, in place of `HTTP_CALLER_RATE_LIMIT_RPS` and `HTTP_CALLER_RATE_LIMIT_BURST`:
+
+```go
+plans := dovela.WithCallerRateLimits(func(_ context.Context, p dovela.Principal) (dovela.RateLimit, bool) {
+	if slices.Contains(p.Scopes, "plan:pro") {
+		return dovela.RateLimit{PerSecond: 50, Burst: 100}, true
+	}
+	return dovela.RateLimit{}, false // the limit of the settings
+})
+```
+
+The function runs on every authenticated request, so it must answer from memory. When it returns `false`, the limit of the settings applies. `PerSecond` must be between `1.0/86400` (one request a day) and `1e6`, `Burst` between 1 and 1,000,000, and the burst must refill within 24 hours. A limit outside these bounds is not used. The limit of the settings applies in its place, and a warning is logged at most once a minute. Set `HTTP_CALLER_RATE_LIMIT_RPS` as well. Without it, a caller for which the function returns `false` or an invalid limit has no limit per caller. No value means "unlimited". To exempt a caller, return a high limit. When the limit of a caller changes, the next request uses the new one. The function changes neither the limit per IP nor the limits of one endpoint.
 
 The in-memory limit per IP tracks at most 100,000 clients. A client that is idle for 10 minutes is removed, or later if its bucket takes longer to refill. When the table is full, a new client replaces the least recently used client among a few clients sampled at random. As a result, a flood of new addresses, such as an attacker with many IPv6 `/64` blocks, never makes new clients wait. A client that keeps sending requests keeps its count.
 
@@ -98,7 +114,7 @@ HTTP_MAX_IN_FLIGHT_PER_CLIENT=20  # 0 (the default) turns it off
 
 A client is the authenticated caller, or the client address when the request is not authenticated. An IPv6 address is counted by its `/64` block. A request over the cap gets `429 rate_limited` with `Retry-After: 1` immediately. It does not wait in a queue, because a queue for each client would let one client hold more of the server, not less. A request counts from the moment it is authenticated until its response is written. Event streams and WebSockets are not counted, because `HTTP_MAX_STREAMS_PER_CLIENT` limits them. Docs simulations, the docs and the health checks are not counted either. A call made with `Server.Invoke` counts for its caller, or for its network address. A call with neither is not counted. The routes of a [messaging consumer](TRANSPORTS.md#consuming) that send the same credential are one client. When the consumer handles more messages at the same time than the cap allows, the rest get `429 rate_limited`. The consumer retries them, and each retry counts as an attempt. Set the cap above the number of messages that the consumer handles at the same time.
 
-Each replica keeps this count in its own memory. It is not shared through Redis. Clients that are not authenticated and share an address, such as the users of one office, share the cap. A browser opens up to 6 connections for each host with HTTP/1.1 and up to 100 streams with HTTP/2. Use a value of 20 or more. This cap is what stops one client from filling the share of memory that endpoints with [longer deadlines or larger bodies](#what-a-longer-time-or-a-larger-body-costs) use. For event streams, `HTTP_MAX_STREAMS_PER_CLIENT` has that role. The access log of a request that this cap refuses has `limit=in_flight`.
+Each replica keeps this count in its own memory. It is not shared through Redis. Clients that are not authenticated and share an address, such as the users of one office, share the cap. A browser opens up to 6 connections for each host with HTTP/1.1 and up to 100 streams with HTTP/2. Use a value of 20 or more. This cap is what stops one client from filling the share of memory that endpoints with [longer deadlines or larger bodies](#what-a-longer-time-or-a-larger-body-costs) use. For event streams, `HTTP_MAX_STREAMS_PER_CLIENT` has that role. The access log of a request that this cap refuses has `limit=in_flight`. When the server uses this cap, `WithCallerRateLimits` or [`//dovela:ratelimit`](#rate-limit), the access log of every `429` of a rate limit names the limit that refused the request: `ip`, `caller`, `endpoint_ip`, `endpoint_caller` or `in_flight`.
 
 Behind a proxy on a Unix socket (`srv.Serve` on a Unix listener), connections carry no client address. Add `unix` to `HTTP_TRUSTED_PROXIES` so that the proxy's `X-Forwarded-For` header identifies each client. Without it, all clients share one limit and are logged as `@`. The server logs a warning about this at startup.
 
@@ -132,13 +148,19 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `REDIS_APIKEY_PREFIX` | `dovela:apikeys:` | Prefix of the key of the set of revoked API keys. |
 | `REDIS_APIKEY_REFRESH` | `10s` | How often each replica reads the revoked keys. This is how long a revocation takes to apply on all replicas. The minimum is `1s`. |
 
-With Redis configured, every limit of the service is counted in Redis. Each limit costs one round trip per request. The round trip runs a small script that implements the generic cell rate algorithm. The script uses the Redis server's clock, so differences between the replicas' clocks do not matter. Keys expire as soon as their bucket is full again, so an idle client leaves no data behind. Keys longer than 128 bytes are replaced by their hash.
+With Redis configured, every limit of the service is counted in Redis. Each limit costs one round trip per request. The round trip runs a small script that implements the generic cell rate algorithm. The limits of one endpoint and the limits that `WithCallerRateLimits` chooses are counted there too. They need no other setting. The script uses the Redis server's clock, so differences between the replicas' clocks do not matter. Keys expire as soon as their bucket is full again, so an idle client leaves no data behind. Keys longer than 128 bytes are replaced by their hash.
 
 For rate limits, Redis is never a point of failure. When a check fails or takes longer than `REDIS_TIMEOUT`, the replica applies its own in-memory limit to that request. It then skips Redis for one second, so that an outage does not add the timeout to every request. The failure is logged as a warning at most once a minute. If Redis is down at startup, the service starts anyway.
 
+**Limits with long windows.** A key lives until its bucket is full again. That time is between the interval of one request and the burst multiplied by that interval. With the default limit per IP, it is at most two seconds. With `//dovela:ratelimit 3/h`, it is between 20 minutes and one hour, and it never exceeds 24 hours. A limit by address is checked before authentication, so each new address adds a key. Dovela therefore bounds these keys. Each replica lets at most 75,000 keys by address and 75,000 keys by caller of the endpoint limits into Redis at the same time. When that table is full, a replica limits the new clients in its own memory and logs a warning at most once a minute. Until there is room, such a client can make its requests on each replica. Clients that were already counted in Redis keep their count.
+
+Give Redis memory for those 150,000 keys multiplied by the number of replicas. If the same Redis holds other data, `maxmemory-policy volatile-ttl` removes first the keys that expire soonest, which are usually those of the limits. To keep a flood of addresses apart from sessions and other data, give the limits a Redis server of their own, with `redisdovela.NewClient` and `redisdovela.NewLimiter`. A second database number on the same server does not help, because all databases share the memory limit. Lowering `HTTP_RATE_LIMIT_IPV6_PREFIX` also reduces the number of keys that one IPv6 client can create.
+
+When a limit is raised, a caller that had spent the old limit can wait until the old bucket refills, because Redis stores that time. Delete the key of the caller to lift the wait at once.
+
 If you do not use `redisdovela.Setup`, build the pieces yourself. `redisdovela.NewClient(settings)` opens a client that is configured to fail fast. `NewLimiter`, `NewIdempotencyStore`, `NewDocsStore` and `NewAPIKeyRevocations` take that client, a key prefix and a timeout. Pass the results to `dovela.WithRateLimiter(limiter.Allow)`, `dovela.WithIdempotency`, `dovela.WithDocsStore` and `dovela.WithAPIKeyRevocations`.
 
-Any other store works in the same way. Implement `dovela.RateLimiter` and pass it to `dovela.WithRateLimiter`. Keys have the form `ip:<address>` and `caller:<scheme>:<subject>`. Return an error to fall back to the in-memory limit.
+Any other store works in the same way. Implement `dovela.RateLimiter` and pass it to `dovela.WithRateLimiter`. Keys have the form `ip:<address>` and `caller:<scheme>:<subject>`. The keys of the limits of one endpoint have the same form after `route:<endpoint id>:`, such as `route:sessions.login:ip:203.0.113.7`. The limit that goes with a key can change from one request to the next. Return an error to fall back to the in-memory limit.
 
 ### Docs state shared by replicas
 
@@ -193,8 +215,9 @@ The timeouts and the body size of the settings apply to every endpoint. Some end
 |---|---|
 | [`//dovela:timeout`](#timeout) | `HTTP_REQUEST_TIMEOUT`. With `read=` and `write=`, also `HTTP_READ_TIMEOUT` for the body and `HTTP_WRITE_TIMEOUT` for the response. |
 | [`//dovela:maxbody`](#body-size) | `HTTP_MAX_BODY_BYTES`. |
+| [`//dovela:ratelimit`](#rate-limit) | Nothing. It adds a limit to `HTTP_RATE_LIMIT_*` and `HTTP_CALLER_RATE_LIMIT_*`. |
 
-`go tool dovela check` validates both directives (rule [DOV118](RULES.md#endpoints)). The limits travel in the manifest. OpenAPI lists them in the `x-dovela-limits` extension of the operation, with the keys `timeout_ms`, `read_timeout_ms`, `write_timeout_ms` and `max_body_bytes`. The page of the endpoint in the docs shows them too. A server does not start with a manifest whose limits are not valid, so a limit is never dropped without notice.
+`go tool dovela check` validates the directives (rules [DOV118 and DOV119](RULES.md#endpoints)). The limits travel in the manifest. OpenAPI lists them in the `x-dovela-limits` extension of the operation, with the keys `timeout_ms`, `read_timeout_ms`, `write_timeout_ms`, `max_body_bytes` and `rate_limits`. The page of the endpoint in the docs shows them too. A server does not start with a manifest whose limits are not valid, so a limit is never dropped without notice.
 
 ### Timeout
 
@@ -292,6 +315,68 @@ s.HTTP.BodyMemory = 512 << 20 // at least twice the largest //dovela:maxbody
 
 A limit below `HTTP_MAX_BODY_BYTES` needs no budget. `GRPC_MAX_MESSAGE_BYTES` bounds a gRPC message before the limit of the endpoint applies, and the directive does not raise it ([Transports](TRANSPORTS.md#grpc-grpcdovela)).
 
+### Rate limit
+
+```
+//dovela:ratelimit <n>/<window> [burst=<b>] [by=ip|caller]
+```
+
+```go
+// Login exchanges credentials for a session. Five attempts a minute per address.
+//
+//dovela:route POST /sessions
+//dovela:security none
+//dovela:ratelimit 5/m
+func (h *SessionHandler) Login(ctx context.Context, in LoginInput) (Session, error) {
+	return h.sessions.Open(ctx, in.Body.Email, in.Body.Password)
+}
+
+// Export is expensive: each caller may ask for 10 an hour, 2 at once.
+//
+//dovela:route POST /exports
+//dovela:ratelimit 10/h burst=2
+func (h *SessionHandler) Export(ctx context.Context, in ExportSessionsInput) (Export, error) {
+	return h.sessions.Export(ctx, in.Body.From)
+}
+
+// Reset is protected, but attempts with wrong credentials must count as well.
+//
+//dovela:route POST /password-resets
+//dovela:ratelimit 3/h by=ip
+//dovela:ratelimit 20/h by=caller
+func (h *SessionHandler) Reset(ctx context.Context, in ResetInput) error {
+	return h.sessions.Reset(ctx, in.Body.Email)
+}
+```
+
+`<n>` is the number of requests, from 1 to 1,000,000. `<window>` is `s`, `m` or `h`: one second, one minute or one hour. `burst=` is how many requests can arrive at once, from 1 to 1,000,000. Without it, the burst is `<n>`. A full burst must refill within 24 hours.
+
+The limit is a token bucket, like the limits of the server. It is not a fixed window. `5/m` accepts 5 requests at once and then one every 12 seconds. `10/h burst=2` accepts 2 requests at once and then one every 6 minutes. A client that spends its burst and then uses every new token can therefore make up to `burst` plus `<n>` requests in the first window.
+
+`by=` says who is counted:
+
+- **`by=ip`** counts the client address, in the same way as the limit per IP of the server. It is the default on a public endpoint. The limit is checked before authentication, so requests with wrong credentials count.
+- **`by=caller`** counts the authenticated caller. It is the default on an endpoint that requires authentication. It is an error on a public endpoint, which has no caller. All the clients that send the same API key are one caller. If your clients share a key, use `by=ip`.
+
+An endpoint takes at most one limit of each kind. Behind a proxy, `by=ip` needs the proxy in `HTTP_TRUSTED_PROXIES`. Otherwise all clients share the address of the proxy, and one of them can spend the limit of the others ([Behind a reverse proxy](CONFIGURATION.md#behind-a-reverse-proxy)).
+
+A request must pass the limits of the server and the limits of its endpoint. They are checked in this order: the limit per IP of the server, the limit of the endpoint by address, authentication, the limit per caller of the server, and the limit of the endpoint by caller. A request that one limit refuses counts in the limits that were checked before it, and not in the ones after it. The answer is `429 rate_limited` with `Retry-After` in seconds.
+
+The limit applies as follows in the other parts of the server:
+
+- **Event streams and WebSockets.** The limit counts the attempts to open the connection. The messages of a WebSocket are not counted.
+- **Other transports.** gRPC calls count like HTTP requests. A message, a job or a call of `Server.Invoke` without a network address counts only in `by=caller`.
+- **Idempotency.** A retry with the same `Idempotency-Key` counts as a request. A `429` is never stored as the answer of the key.
+- **CORS.** A preflight request does not count in the limit of an endpoint. It counts in the limit per IP of the server.
+- **Docs console.** Simulations do not count.
+- **Replicas.** Without a shared limiter, each replica counts alone, so N replicas allow N times the limit. Use [`redisdovela`](#shared-limits-redisdovela) for a limit that must hold across replicas.
+
+In memory, the endpoint limits by address share one table of at most 100,000 clients, and the limits by caller share another one of the same size. A flood of addresses therefore never makes the server forget a caller. When a table is full, a new client takes the place of a client whose bucket has refilled, or of the one that will refill first among a few chosen at random. An attacker with more addresses than the table holds can then make the server forget a client that had spent its limit, and that client gets a new burst. The server logs a warning at most once a minute when this happens. Shared limits do not have this problem.
+
+A limit by address slows down one client that guesses passwords. It does not stop an attacker who tries one account from many addresses. The application must also limit the failed attempts of each account.
+
+`HTTP_ENDPOINT_RATE_LIMITS=false` turns off every `//dovela:ratelimit`. Use it in test environments, where a suite may sign in many times in a minute. In production, the server then logs a warning at startup.
+
 ### What a longer time or a larger body costs
 
 A request holds its room in the body budget until it is answered. A client that stops sending or reading holds that room, together with a connection and a slot of `HTTP_MAX_IN_FLIGHT`. With the settings of the server, it holds them for 15 or 35 seconds at most. With a directive, it can hold them for up to one hour. An event stream that is opened with a body holds the room of that body for as long as it is open, up to `HTTP_STREAM_MAX_DURATION`, because its handler still has the input. This does not depend on the directive, but `//dovela:maxbody` raises what one stream holds. Authentication does not remove this risk, because any holder of a valid credential can do it.
@@ -301,7 +386,7 @@ An endpoint is called extended here when its body limit is above `HTTP_MAX_BODY_
 - **Half of the body budget.** The requests of all extended endpoints together take at most half of the budget, for their bodies and for the files that they answer with. A request on any other endpoint always finds the other half free of them. There is one exception, which is a file larger than that half. It takes the whole half, and the budget counts its full size, as on any other endpoint, so the budget is never exceeded. While that file is written, the other endpoints have less than half. `HTTP_MAX_FILE_BYTES` bounds the size of a file. In production, the server logs a warning at startup when an extended endpoint answers with files and `HTTP_MAX_FILE_BYTES` is above half of the budget. For example, a container of 512 MiB has a budget of 64 MiB, so extended endpoints share 32 MiB. With `//dovela:maxbody 10MiB` and `read=10m`, three uploads that stop fill that half for ten minutes each. With `//dovela:timeout 5m` on an endpoint that answers with files of 16 MiB, two clients that do not read fill it for five minutes. During that time the other extended endpoints answer `503 overloaded`, and every other endpoint keeps 32 MiB. The server needs a body budget for this. Without a budget, nothing bounds the bodies of any endpoint, as described in [Memory](#memory). With a budget, the server starts only when the budget is at least twice the largest body that an extended endpoint reads. That body is the `//dovela:maxbody` of the endpoint, or `HTTP_MAX_BODY_BYTES` without one. When [idempotency](IDEMPOTENCY.md) is on, this includes a `POST` or `PATCH` endpoint that binds no body, because the body of a request with an `Idempotency-Key` is read. The startup error says so. A larger budget solves it, and so does `//dovela:noidempotency` on that endpoint.
 - **Requests per client.** `HTTP_MAX_IN_FLIGHT_PER_CLIENT` caps how many requests one client holds at the same time (see [Rate limits](#rate-limits)). In production, the server logs a warning at startup when an endpoint is extended and this cap is off. Event streams are not counted by this cap. `HTTP_MAX_STREAMS_PER_CLIENT` limits them, and its default is 100. In production, the server also logs a warning when an event stream has a raised body limit and the streams that one client may open can fill the half.
 
-The deadlines of the endpoint start after authentication. A client without credentials never gets the longer times on a protected endpoint. On a public endpoint, every client gets them. `dovela check` therefore warns (DOV118) about a public endpoint that gives more than one minute or takes bodies over 1 MiB. Require authentication on such an endpoint when you can.
+The deadlines of the endpoint start after authentication. A client without credentials never gets the longer times on a protected endpoint. On a public endpoint, every client gets them. `dovela check` therefore warns (DOV118) about a public endpoint that gives more than one minute or takes bodies over 1 MiB. Require authentication on such an endpoint when you can. If you cannot, add a [`//dovela:ratelimit`](#rate-limit), which bounds how often each address can do it. `dovela check` then no longer warns.
 
 ## Timeouts
 

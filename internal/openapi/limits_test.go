@@ -3,6 +3,7 @@ package openapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -69,5 +70,43 @@ func TestOpenAPILimits(t *testing.T) {
 		if !bytes.Equal(a, b) {
 			t.Errorf("%s: the limits change more than x-dovela-limits:\n%s\n%s", c.name, a, b)
 		}
+	}
+}
+
+// A rate limit is in x-dovela-limits, and the 429 of its endpoint documents
+// Retry-After, unless the handler declares the header itself. The other
+// responses and endpoints do not change.
+func TestOpenAPIRateLimits(t *testing.T) {
+	document := func(l *model.Limits, declared []model.Header) string {
+		t.Helper()
+		replies := func(h []model.Header) []model.Reply {
+			return []model.Reply{{Status: 200, Description: "Done."}, {Status: 429, Description: "Too many.", Problem: true, Codes: []string{"rate_limited"}, Headers: h},
+				{Status: 503, Description: "Busy.", Problem: true, Codes: []string{"timeout"}}}
+		}
+		raw, err := openapi.Generate(&model.Manifest{App: model.AppInfo{Name: "Sessions", Version: "1"}, Endpoints: []model.Endpoint{
+			{ID: "sessions.create", Method: "POST", Path: "/sessions", Security: "none", Status: 200, Limits: l, Responses: replies(declared)},
+			{ID: "sessions.list", Method: "GET", Path: "/sessions", Security: "none", Status: 200, Responses: replies(nil)},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc bytes.Buffer
+		if err := json.Compact(&doc, raw); err != nil {
+			t.Fatal(err)
+		}
+		return doc.String()
+	}
+	const header = `"Retry-After":{"description":"The seconds to wait before another request.","schema":{"type":"integer"}}`
+	limit := &model.Limits{RateLimits: []model.RateLimit{{Requests: 5, WindowSeconds: 60, Burst: 5, By: "ip"}}}
+	got := document(limit, nil)
+	if !strings.Contains(got, `"x-dovela-limits":{"rate_limits":[{"requests":5,"window_seconds":60,"burst":5,"by":"ip"}]}`) || strings.Count(got, header) != 1 ||
+		!strings.Contains(got, `"x-dovela-codes":["rate_limited"],"headers":{`+header+`}`) {
+		t.Errorf("with a rate limit: %s", got)
+	}
+	if got := document(&model.Limits{TimeoutMS: 5}, nil); strings.Contains(got, "Retry-After") {
+		t.Errorf("without a rate limit: %s", got)
+	}
+	if got := document(limit, []model.Header{{Name: "retry-after", Description: "Mine."}}); strings.Contains(got, "The seconds to wait") || strings.Count(got, "Mine.") != 1 {
+		t.Errorf("a header that the handler declares: %s", got)
 	}
 }

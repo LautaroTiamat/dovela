@@ -154,6 +154,10 @@ var ruleCases = []struct {
 		f.Replace(t, rest, "//dovela:route GET", "//dovela:timeout 2h\n//dovela:route GET")
 		return nil
 	}},
+	{"DOV119", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, rest, "//dovela:route GET", "//dovela:ratelimit 5/day\n//dovela:route GET")
+		return nil
+	}},
 	{"DOV116", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, rest, "\tID int64 `path:", "\tRaw string `header:\"Cookie\"`\n\tID int64 `path:")
 		return nil

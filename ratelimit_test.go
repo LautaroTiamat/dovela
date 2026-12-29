@@ -116,41 +116,259 @@ func TestNonFiniteRates(t *testing.T) {
 	}
 }
 
+// keysPerShard returns names that l puts n to a shard, by shard.
+func keysPerShard(l *rateLimiter, name string, n int) (keys [limiterShards][]string) {
+	for i, full := 0, 0; full < limiterShards; i++ {
+		k := fmt.Sprintf("%s-%d", name, i)
+		sh := l.shardOf(k)
+		if len(keys[sh]) == n {
+			continue
+		}
+		if keys[sh] = append(keys[sh], k); len(keys[sh]) == n {
+			full++
+		}
+	}
+	return keys
+}
+
 // A full table makes room for a new client by forgetting a bucket used long
 // ago, never one in use: a flood of new keys (many IPv6 /64s) neither denies
 // new clients nor resets the limit of a client being limited.
+//
+// A full shard compares evictSample buckets taken at random and forgets the
+// one used least recently, so a client is safe for certain in two cases,
+// which are the ones tested: while it sends (it is never the oldest of the
+// sample), and while fewer than evictSample buckets are as recent as its own.
+// One that stopped sending while hundreds of new clients arrived may be
+// forgotten. This test used to expect that it never was, and failed about
+// once in a thousand runs.
 func TestRateLimiterFullTable(t *testing.T) {
 	l := newRateLimiter(1e-9, 2) // no refill during the test
-	t0 := time.Unix(1_000_000, 0)
+	now := time.Unix(1_000_000, 0)
+	tick := func() time.Time { now = now.Add(time.Nanosecond); return now }
 	for i := range maxBuckets {
-		l.allow(fmt.Sprintf("old-%d", i), t0)
+		l.allow(fmt.Sprintf("old-%d", i), now)
 	}
-	hot := t0.Add(time.Millisecond)
-	l.allow("hot", hot)
-	l.allow("hot", hot)
-	if ok, _ := l.allow("hot", hot); ok {
-		t.Fatal("the burst was not spent")
-	}
-	flood := t0.Add(2 * time.Millisecond)
-	for i := range maxBuckets / 4 {
-		if ok, _ := l.allow(fmt.Sprintf("new-%d", i), flood); !ok {
-			t.Fatalf("new client %d was denied by a full table", i)
+	const perShard = 4
+	hot := keysPerShard(l, "hot", perShard)
+	at := tick()
+	for _, keys := range hot {
+		for _, k := range keys {
+			l.allow(k, at)
+			l.allow(k, at)
+			if ok, _ := l.allow(k, at); ok {
+				t.Fatal("the burst was not spent")
+			}
 		}
-		l.allow(fmt.Sprintf("new-%d", i), flood) // spend its burst
 	}
-	if ok, _ := l.allow("hot", flood); ok {
-		t.Error("the flood reset the bucket of a client in use")
+	arrive := func(k string) {
+		t.Helper()
+		at := tick()
+		if ok, _ := l.allow(k, at); !ok {
+			t.Fatalf("new client %s was denied by a full table", k)
+		}
+		l.allow(k, at) // spend its burst
+	}
+	denied := func(keys []string) {
+		t.Helper()
+		at := tick()
+		for _, k := range keys {
+			if ok, _ := l.allow(k, at); ok {
+				t.Fatalf("the flood reset the bucket of %s, a client in use", k)
+			}
+		}
+	}
+	// The clients are silent while new ones arrive in every shard.
+	for _, keys := range keysPerShard(l, "first", evictSample-perShard) {
+		for _, k := range keys {
+			arrive(k)
+		}
+	}
+	for _, keys := range hot {
+		denied(keys)
+	}
+	// The clients keep sending during a flood.
+	for i := range maxBuckets / 4 {
+		k := fmt.Sprintf("new-%d", i)
+		denied(hot[l.shardOf(k)])
+		arrive(k)
+	}
+	for _, keys := range hot {
+		denied(keys)
 	}
 	for i := range 100 {
-		if ok, _ := l.allow(fmt.Sprintf("late-%d", i), flood); !ok {
+		if ok, _ := l.allow(fmt.Sprintf("late-%d", i), tick()); !ok {
 			t.Fatalf("late client %d was denied", i)
 		}
 	}
 	for i := range l.shards {
-		if n := len(l.shards[i].buckets); n > maxBuckets/limiterShards {
+		if n := len(l.shards[i].buckets); n != maxBuckets/limiterShards {
 			t.Fatalf("shard %d holds %d buckets", i, n)
 		}
 	}
+}
+
+// A shard of evictSample buckets or fewer is compared whole, so which bucket
+// it forgets is known: the one used least recently or, with byRefill, the one
+// that is full first.
+func TestRateLimiterEvictsOldestOfSmallShard(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+	for n := 1; n <= evictSample; n++ {
+		for range 20 { // map iteration starts anywhere
+			// The bucket used last refills first, and the other way round.
+			sh := &limiterShard{buckets: map[string]*bucket{}}
+			for i := range n {
+				sh.buckets[fmt.Sprint(i)] = &bucket{last: t0.Add(time.Duration(i) * time.Second), left: time.Duration(n-i) * time.Hour}
+			}
+			if sh.evict(false, t0) || len(sh.buckets) != n-1 || sh.buckets["0"] != nil {
+				t.Fatalf("%d buckets: the least recently used one was kept", n)
+			}
+			sh.buckets["0"] = &bucket{last: t0, left: time.Duration(n) * time.Hour}
+			if !sh.evict(true, t0) || len(sh.buckets) != n-1 || sh.buckets[fmt.Sprint(n-1)] != nil {
+				t.Fatalf("%d buckets: the one that is full first was kept, or was taken for full", n)
+			}
+		}
+	}
+	sh := &limiterShard{buckets: map[string]*bucket{"full": {last: t0}, "spent": {last: t0.Add(-time.Hour), left: 2 * time.Hour}}}
+	if sh.evict(true, t0.Add(time.Second)) || sh.buckets["spent"] == nil {
+		t.Error("a bucket that had refilled was not the first to go")
+	}
+}
+
+// Keys with different limits in one table refill and expire apart, a client
+// that waits its Retry-After is let in, and one that waits less is not.
+func TestRateLimiterAllowAt(t *testing.T) {
+	l := newRefillLimiter(maxBuckets)
+	t0 := time.Unix(1_000_000, 0)
+	for _, c := range []struct {
+		rate  float64
+		burst float64
+		wait  int
+	}{
+		{5.0 / 60, 5, 12}, {3.0 / 3600, 3, 1200}, {10.0 / 3600, 2, 360}, {1.0 / 3600, 24, 3600}, {7.0 / 60, 7, 9}, {1, 1, 1},
+		{1e6, 1, 1}, {1e6, 1000, 1}, {1.0 / 86400, 1, 86400}, {0.3, 3, 4}, {1e6 / 86400, 1e6, 1}, {999_999.0 / 3600, 1, 1},
+	} {
+		key := fmt.Sprintf("%g burst %g", c.rate, c.burst)
+		now := t0
+		for i := range int(c.burst) {
+			if ok, wait, _ := l.allowAt(key, now, c.rate, c.burst); !ok || wait != 0 {
+				t.Fatalf("%s: request %d of the burst: %v, %d", key, i+1, ok, wait)
+			}
+		}
+		for round := range 5 {
+			ok, wait, _ := l.allowAt(key, now, c.rate, c.burst)
+			if ok || wait != c.wait {
+				t.Errorf("%s, round %d: %v, wait %d, want denied for %d", key, round, ok, wait, c.wait)
+				break
+			}
+			if exact := 1 / c.rate; exact > 1 {
+				early := now.Add(time.Duration((exact - 0.01) * float64(time.Second)))
+				if ok, wait, _ := l.allowAt(key, early, c.rate, c.burst); ok || wait != 1 {
+					t.Errorf("%s: a hundredth of a second early: %v, %d", key, ok, wait)
+				}
+			}
+			// Exactly the Retry-After later; what came in on top is spent.
+			now = now.Add(time.Duration(wait) * time.Second)
+			n := 0
+			for {
+				if ok, _, _ := l.allowAt(key, now, c.rate, c.burst); !ok {
+					break
+				}
+				n++
+			}
+			if most := min(c.burst, float64(wait)*c.rate+1); n < 1 || float64(n) > most+1e-3 {
+				t.Errorf("%s: %d requests after %d s, want 1 to %g", key, n, wait, most)
+			}
+			if frac := float64(wait) * c.rate; frac != math.Trunc(frac) && math.Abs(frac-1) > 1e-9 {
+				break // a part of a token is left: the next wait is shorter
+			}
+		}
+	}
+
+	// Expiry: a bucket is forgotten once it is full, not before.
+	l = newRefillLimiter(maxBuckets)
+	l.allowAt("slow", t0, 1.0/3600, 24) // 24 h to refill
+	l.allowAt("fast", t0, 1, 1)
+	at := t0.Add(23 * time.Hour)
+	if l.holds("fast", at) || !l.holds("slow", at) {
+		t.Error("after 23 h the slow bucket alone is kept")
+	}
+	if l.holds("slow", t0.Add(24*time.Hour+sweepEvery+time.Second)) {
+		t.Error("a full bucket is kept")
+	}
+
+	// A limit that changes: what is left is judged by the new one, and the
+	// bucket is kept for as long as the new one needs.
+	l.allowAt("plan", t0, 100, 100)
+	for i := range 3 {
+		if ok, _, _ := l.allowAt("plan", t0, 1.0/3600, 2); ok != (i < 2) {
+			t.Errorf("request %d under the lower limit: %v", i+1, ok)
+		}
+	}
+	if ok, _, _ := l.allowAt("plan", t0.Add(50*time.Minute), 1.0/3600, 2); ok {
+		t.Error("the bucket was forgotten before it refilled")
+	}
+}
+
+// The spent bucket of a slow limit survives a flood of keys that send one
+// request each, whatever the sample: each of them is full again sooner. The
+// table never grows past its bound.
+func TestEvictionPrefersRefilled(t *testing.T) {
+	const rate, burst = 3.0 / 3600, 3
+	l := newRefillLimiter(maxBuckets)
+	now := time.Unix(1_000_000, 0)
+	spent := keysPerShard(l, "spent", 4)
+	for _, keys := range spent {
+		for _, k := range keys {
+			for range burst {
+				l.allowAt(k, now, rate, burst)
+			}
+		}
+	}
+	now = now.Add(10 * time.Minute)
+	forgot := 0
+	for i := range 2 * maxBuckets {
+		ok, _, early := l.allowAt(fmt.Sprintf("flood-%d", i), now, rate, burst)
+		if !ok {
+			t.Fatalf("new client %d was denied", i)
+		}
+		if early {
+			forgot++
+		}
+	}
+	for _, keys := range spent {
+		for _, k := range keys {
+			if ok, _, _ := l.allowAt(k, now, rate, burst); ok {
+				t.Fatalf("the flood reset the limit of %s", k)
+			}
+		}
+	}
+	if forgot < maxBuckets {
+		t.Errorf("%d buckets are said to be forgotten before they refilled, of at least %d", forgot, maxBuckets)
+	}
+	if n := l.size(); n > maxBuckets {
+		t.Errorf("%d buckets, more than %d", n, maxBuckets)
+	}
+}
+
+func (l *rateLimiter) shardOf(key string) int {
+	for i := range l.shards {
+		if &l.shards[i] == l.shard(key) {
+			return i
+		}
+	}
+	return -1
+}
+
+// size is the number of buckets that l holds.
+func (l *rateLimiter) size() (n int) {
+	for i := range l.shards {
+		s := &l.shards[i]
+		s.mu.Lock()
+		n += len(s.buckets)
+		s.mu.Unlock()
+	}
+	return n
 }
 
 // Through the server: a client with more IPv6 /64s than the table holds

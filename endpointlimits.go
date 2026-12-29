@@ -9,8 +9,9 @@ import (
 )
 
 // Limits of one endpoint. //dovela:timeout and //dovela:maxbody replace, for
-// their endpoint, the timeouts and the body size of the server. They travel
-// in the manifest (model.Limits); New resolves them once per route
+// their endpoint, the timeouts and the body size of the server, and
+// //dovela:ratelimit adds a rate limit (endpointrates.go). They travel in the
+// manifest (model.Limits); New resolves them once per route
 // (routeLimits) and refuses a manifest whose limits are not valid, so that
 // a limit is never dropped without notice.
 //
@@ -30,6 +31,7 @@ func (s *Server) limitOptions(o *routeOptions) error {
 		return err
 	}
 	o.limits = l
+	s.addRateTables(&l.rates)
 	return nil
 }
 
@@ -47,11 +49,6 @@ func (s *Server) resolveLimits(ep *model.Endpoint) (routeLimits, error) {
 	if err := l.Valid(model.ShapeOf(ep)); err != nil {
 		return invalid(err)
 	}
-	if len(l.RateLimits) > 0 {
-		// No generator of this version writes them, and a limit that is not
-		// applied must not look as if it were.
-		return invalid("rate limits, which this runtime does not apply")
-	}
 	t := s.settings.timeouts
 	out := routeLimits{
 		handler: time.Duration(l.TimeoutMS) * time.Millisecond,
@@ -63,6 +60,9 @@ func (s *Server) resolveLimits(ep *model.Endpoint) (routeLimits, error) {
 		// The response, or the 503 of a timeout, is written after the
 		// handler: the margin that the settings keep is kept.
 		out.write = out.handler + (t.Write - t.Handler)
+	}
+	if !s.settings.endpointRatesOff {
+		out.rates = routeRatesOf(ep)
 	}
 	out.extended = out.body > s.settings.maxBodyBytes || out.read > t.Read || out.write > t.Write
 	return out, nil

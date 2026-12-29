@@ -281,8 +281,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			// with no RemoteAddr) have no address to limit.
 			if limiter != nil && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && (inv == nil || !inv.internal) {
 				if ok, retry := s.allow(r.Context(), limiter, s.clientKey(ri.ip)); !ok {
-					hdr.Set("Retry-After", strconv.Itoa(retry))
-					s.writeError(sw, r, errRateLimited)
+					s.refuseRate(sw, r, "ip", retry)
 					return
 				}
 			}

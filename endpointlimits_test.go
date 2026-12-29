@@ -245,10 +245,21 @@ func TestResolveLimits(t *testing.T) {
 			t.Errorf("%s: the handler gets %s and the response %s", c.name, srv.handlerTimeout(o), srv.writeBound(o))
 		}
 	}
-	// A rate limit is not applied by this runtime: it is refused, never
-	// dropped.
-	_, err := srv.resolveLimits(&model.Endpoint{ID: "sessions.create", Security: model.SecurityNone,
-		Limits: &model.Limits{RateLimits: []model.RateLimit{{Requests: 5, WindowSeconds: 60, Burst: 5, By: model.RateByIP}}}})
+	// Rate limits, one of each kind; with the setting off there are none.
+	limited := &model.Endpoint{ID: "sessions.create", Security: model.SecurityAPIKey, Limits: &model.Limits{RateLimits: []model.RateLimit{
+		{Requests: 5, WindowSeconds: 60, Burst: 7, By: model.RateByIP}, {Requests: 1000, WindowSeconds: 3600, Burst: 2, By: model.RateByCaller}}}}
+	want := routeLimits{rates: routeRates{
+		ip:     routeRate{RateLimit{5.0 / 60, 7}, "route:sessions.create:"},
+		caller: routeRate{RateLimit{1000.0 / 3600, 2}, "route:sessions.create:"}}}
+	if got, err := srv.resolveLimits(limited); err != nil || got != want {
+		t.Errorf("rate limits: %+v, %v, want %+v", got, err, want)
+	}
+	if got, err := limitsServer(t, nil, withEndpointRateLimits(false)).resolveLimits(limited); err != nil || got != (routeLimits{}) {
+		t.Errorf("with the setting off: %+v, %v", got, err)
+	}
+	// One that this runtime does not know is refused, never dropped.
+	limited.Limits.RateLimits[0].By = "tenant"
+	_, err := srv.resolveLimits(limited)
 	if err == nil || !strings.Contains(err.Error(), "endpoint sessions.create: invalid limits in the manifest") || !strings.HasSuffix(err.Error(), "; regenerate the code") {
 		t.Errorf("a rate limit: %v", err)
 	}

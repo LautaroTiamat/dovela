@@ -297,7 +297,9 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		// a key in progress tells when to retry.
 		replayed := idem && r.Replayable()
 		retry := idem && r.Problem && slices.Contains(r.Codes, "idempotency_in_progress")
-		if len(r.Headers) > 0 || file || replayed || retry {
+		// The rate limit of the endpoint tells when to come back.
+		limited := ep.Limits != nil && len(ep.Limits.RateLimits) > 0 && r.Problem && r.Status == http.StatusTooManyRequests
+		if len(r.Headers) > 0 || file || replayed || retry || limited {
 			hs := newObj()
 			if file {
 				hs.set("Content-Disposition", newObj().set("description", fileDisposition).set("schema", newObj().set("type", "string")))
@@ -315,6 +317,10 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			}
 			if retry && !declaresHeader(&r, "Retry-After") {
 				hs.set("Retry-After", newObj().set("description", "Sent with idempotency_in_progress: the seconds to wait before a retry.").
+					set("schema", newObj().set("type", "integer")))
+			}
+			if limited && !declaresHeader(&r, "Retry-After") {
+				hs.set("Retry-After", newObj().set("description", "The seconds to wait before another request.").
 					set("schema", newObj().set("type", "integer")))
 			}
 			ro.set("headers", hs)

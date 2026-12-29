@@ -288,6 +288,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:noidempotency [reason]` | Se usa en un handler `POST` o `PATCH`. El encabezado `Idempotency-Key` se ignora, y cada solicitud se ejecuta. Úsala cuando una repetición sería incorrecta, como una respuesta que establece una cookie. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-sin-claves-de-idempotencia). |
 | `//dovela:timeout 2m [read=1m] [write=3m]` | Fija el tiempo máximo de este endpoint, en lugar de `HTTP_REQUEST_TIMEOUT`. `read=` y `write=` fijan el tiempo para leer el cuerpo y para escribir la respuesta. Consulta [Límites de un endpoint](RESILIENCE.md#tiempo-máximo). |
 | `//dovela:maxbody 10MiB` | Fija el cuerpo de solicitud más grande de este endpoint, en lugar de `HTTP_MAX_BODY_BYTES`. El tamaño va en bytes, o en `KiB`, `MiB` o `GiB`. Consulta [Límites de un endpoint](RESILIENCE.md#tamaño-del-cuerpo). |
+| `//dovela:ratelimit 5/m` | Limita las solicitudes a este endpoint, por dirección del cliente o por llamador, además de los límites del servidor. Opciones: `burst=` y `by=ip` o `by=caller`. Puede aparecer una vez por cada `by`. Consulta [Límites de un endpoint](RESILIENCE.md#límite-de-solicitudes). |
 | `//dovela:ignore` | Indica que el método no es un endpoint. |
 | `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
 | `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
@@ -298,7 +299,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:timeout` y `//dovela:maxbody`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:timeout`, `//dovela:maxbody` y `//dovela:ratelimit`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 

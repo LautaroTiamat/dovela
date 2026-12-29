@@ -23,7 +23,7 @@ type routeOptions struct {
 }
 
 // routeLimits are the limits of one route (//dovela:timeout,
-// //dovela:maxbody). The zero value is the settings of the server.
+// //dovela:maxbody, //dovela:ratelimit). The zero value is the settings of the server.
 type routeLimits struct {
 	handler time.Duration // 0: HTTP_REQUEST_TIMEOUT
 	read    time.Duration // 0: the read deadline of the server is kept
@@ -34,6 +34,7 @@ type routeLimits struct {
 	// allow: body over HTTP_MAX_BODY_BYTES, read over HTTP_READ_TIMEOUT, or
 	// write over HTTP_WRITE_TIMEOUT.
 	extended bool
+	rates    routeRates // //dovela:ratelimit
 }
 
 // noRouteOptions are the options of a request that no route took.

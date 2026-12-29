@@ -288,6 +288,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:noidempotency [reason]` | Used on a `POST` or `PATCH` handler. The `Idempotency-Key` header is ignored, and every request runs. Use it when a replay would be wrong, such as a response that sets a cookie. See [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-without-idempotency-keys). |
 | `//dovela:timeout 2m [read=1m] [write=3m]` | Sets the time limit of this endpoint, in place of `HTTP_REQUEST_TIMEOUT`. `read=` and `write=` set the time to read the body and to write the response. See [Limits of one endpoint](RESILIENCE.md#timeout). |
 | `//dovela:maxbody 10MiB` | Sets the largest request body of this endpoint, in place of `HTTP_MAX_BODY_BYTES`. The size is in bytes, or in `KiB`, `MiB` or `GiB`. See [Limits of one endpoint](RESILIENCE.md#body-size). |
+| `//dovela:ratelimit 5/m` | Limits the requests to this endpoint, by client address or by caller, in addition to the limits of the server. Options: `burst=` and `by=ip` or `by=caller`. Can appear once for each `by`. See [Limits of one endpoint](RESILIENCE.md#rate-limit). |
 | `//dovela:ignore` | Indicates that the method is not an endpoint. |
 | `//dovela:primary` | Used on a constructor. Selects this constructor when several constructors fit. |
 | `//dovela:step Text` | Used on a statement in a use case. Adds a labeled step to the flow diagram. Without this directive, the label is the first sentence of a plain comment directly above the statement. |
@@ -298,7 +299,7 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
 | `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 
-Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` and `//dovela:unreached`. Release v1.2.0 added `//dovela:accepts`. Release v1.3.0 added `//dovela:timeout` and `//dovela:maxbody`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
+Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` and `//dovela:unreached`. Release v1.2.0 added `//dovela:accepts`. Release v1.3.0 added `//dovela:timeout`, `//dovela:maxbody` and `//dovela:ratelimit`. An older release reports them as unknown directives, which is an error in the doc comment of a function.
 
 ### Input
 

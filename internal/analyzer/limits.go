@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -9,8 +10,9 @@ import (
 )
 
 // Limits of one endpoint: //dovela:timeout and //dovela:maxbody replace, for
-// the endpoint, the timeouts and the body size of the server (DOV118). They
-// travel in the manifest (model.Limits), and the runtime applies them.
+// the endpoint, the timeouts and the body size of the server (DOV118), and
+// //dovela:ratelimit adds a rate limit to the server's (DOV119). They travel
+// in the manifest (model.Limits), and the runtime applies them.
 
 // Above these, a limit on a public endpoint is reported: any client can make
 // the server hold a connection that long, or that much memory.
@@ -20,18 +22,22 @@ const (
 )
 
 const (
+	rateHint    = "write requests per window, then burst= and by= if needed: //dovela:ratelimit 5/m burst=10 by=ip (windows: s, m, h)"
 	timeoutHint = "write a duration, then read= and write= if needed: //dovela:timeout 2m read=1m write=3m"
 	maxBodyHint = "write whole bytes, or KiB, MiB or GiB: //dovela:maxbody 10MiB"
 )
 
-// limitDirectives reads //dovela:timeout and //dovela:maxbody into the
-// endpoint's Limits. It gets every directive of the handler and takes its
-// own. A directive with an error sets nothing.
+// limitDirectives reads //dovela:timeout, //dovela:maxbody and
+// //dovela:ratelimit into the endpoint's Limits. It gets every directive of
+// the handler and takes its own. A directive with an error sets nothing.
 func (a *analysis) limitDirectives(r *Route, ds []directive) {
 	ep := r.Endpoint
 	shape := model.ShapeOf(ep)
 	var l model.Limits
-	set := false
+	// First: a rate limit bounds what any client can hold, and the warnings
+	// about public endpoints ask for one.
+	l.RateLimits = a.rateDirectives(ep, shape, ds)
+	set := len(l.RateLimits) > 0
 	if d, ok := a.oneLimit(ep, ds, "timeout"); ok && a.timeoutDirective(r, shape, d, &l) {
 		set = true
 	}
@@ -96,7 +102,7 @@ func (a *analysis) timeoutDirective(r *Route, shape model.EndpointShape, d direc
 		return false
 	}
 	l.TimeoutMS, l.ReadTimeoutMS, l.WriteTimeoutMS = t.handler.Milliseconds(), t.read.Milliseconds(), t.write.Milliseconds()
-	if longest := max(t.handler, t.read, t.write); !shape.Secured && longest > publicDeadlineWarn {
+	if longest := max(t.handler, t.read, t.write); !shape.Secured && len(l.RateLimits) == 0 && longest > publicDeadlineWarn {
 		a.d.warnf(d.pos, "DOV118", "require authentication or add //dovela:ratelimit: any client can hold a connection that long", "%s is public and gives the client up to %s to send or receive", ep.Handler, formatLimitDuration(longest))
 	}
 	return true
@@ -122,10 +128,110 @@ func (a *analysis) maxBodyDirective(r *Route, shape model.EndpointShape, d direc
 		return false
 	}
 	l.MaxBodyBytes = n
-	if !shape.Secured && n > publicBodyWarn {
+	if !shape.Secured && len(l.RateLimits) == 0 && n > publicBodyWarn {
 		a.d.warnf(d.pos, "DOV118", "require authentication or add //dovela:ratelimit: any client can make the server hold that much memory per request", "%s is public and takes bodies of up to %s", ep.Handler, formatSize(n))
 	}
 	return true
+}
+
+// rateDirectives reads the //dovela:ratelimit of the handler, at most one by
+// address and one by caller. One with an error is left out, and so are two
+// that count the same.
+func (a *analysis) rateDirectives(ep *model.Endpoint, shape model.EndpointShape, ds []directive) []model.RateLimit {
+	var out []model.RateLimit
+	seen := map[string]int{}
+	for _, d := range ds {
+		if d.name != "ratelimit" {
+			continue
+		}
+		rl, ok := a.rateDirective(ep, shape, d)
+		if !ok {
+			continue
+		}
+		if seen[rl.By]++; seen[rl.By] == 2 {
+			a.d.errorf(d.pos, "DOV119", "keep one limit by address and one by caller at most", "%s declares two rate limits by %s", ep.Handler, rl.By)
+		}
+		out = append(out, rl)
+	}
+	out = slices.DeleteFunc(out, func(rl model.RateLimit) bool { return seen[rl.By] > 1 })
+	// The order in the source means nothing.
+	slices.SortFunc(out, func(x, y model.RateLimit) int { return -strings.Compare(x.By, y.By) })
+	return out
+}
+
+// rateDirective reads one //dovela:ratelimit, with its defaults written out:
+// the burst is the number of requests, and an endpoint that requires
+// authentication counts its callers.
+func (a *analysis) rateDirective(ep *model.Endpoint, shape model.EndpointShape, d directive) (model.RateLimit, bool) {
+	none := model.RateLimit{}
+	rl, ok := parseRate(d.args)
+	if !ok {
+		a.d.errorf(d.pos, "DOV119", rateHint, "invalid //dovela:ratelimit %q", d.args)
+		return none, false
+	}
+	for _, n := range []int{rl.Requests, rl.Burst} {
+		if n < 1 || n > model.MaxRateRequests {
+			a.d.errorf(d.pos, "DOV119", "use a value from 1 to 1000000", "//dovela:ratelimit: %d is out of range", n)
+			return none, false
+		}
+	}
+	if int64(rl.Burst)*int64(rl.WindowSeconds) > int64(model.MaxRateRefill/time.Second)*int64(rl.Requests) {
+		rate, _, _ := strings.Cut(strings.TrimSpace(d.args), " ")
+		a.d.errorf(d.pos, "DOV119", "lower the burst or raise the rate", "//dovela:ratelimit %s with burst %d takes more than 24h to refill", rate, rl.Burst)
+		return none, false
+	}
+	switch {
+	case rl.By == "" && shape.Secured:
+		rl.By = model.RateByCaller
+	case rl.By == "":
+		rl.By = model.RateByIP
+	case rl.By == model.RateByCaller && !shape.Secured:
+		a.d.errorf(d.pos, "DOV119", "a public endpoint has no caller: use by=ip, or require authentication", "%s: by=caller on a public endpoint", ep.Handler)
+		return none, false
+	}
+	return rl, true
+}
+
+// rateWindows are the windows of a rate, in seconds.
+var rateWindows = map[string]int{"s": 1, "m": 60, "h": 3600}
+
+// parseRate reads the arguments of //dovela:ratelimit: requests per window,
+// then burst= and by= in any order, each at most once. It only reads the
+// text: the numbers may be out of range, and By is empty when the directive
+// does not say who is counted.
+func parseRate(args string) (rl model.RateLimit, ok bool) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return model.RateLimit{}, false
+	}
+	n, window, _ := strings.Cut(fields[0], "/")
+	if rl.Requests, ok = parseCount(n); !ok || rateWindows[window] == 0 {
+		return model.RateLimit{}, false
+	}
+	rl.WindowSeconds, rl.Burst = rateWindows[window], rl.Requests
+	burst := false
+	for _, f := range fields[1:] {
+		switch name, value, _ := strings.Cut(f, "="); {
+		case name == "burst" && !burst:
+			if rl.Burst, burst = parseCount(value); !burst {
+				return model.RateLimit{}, false
+			}
+		case name == "by" && rl.By == "" && (value == model.RateByIP || value == model.RateByCaller):
+			rl.By = value
+		default:
+			return model.RateLimit{}, false
+		}
+	}
+	return rl, true
+}
+
+// parseCount reads a whole number of up to nine digits, without a sign.
+func parseCount(s string) (int, bool) {
+	if s == "" || len(s) > 9 || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 // timeouts are the durations of one //dovela:timeout; read and write are 0

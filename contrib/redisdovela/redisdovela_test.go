@@ -68,6 +68,31 @@ func TestGCRA(t *testing.T) {
 	}
 }
 
+// The limits of one endpoint (//dovela:ratelimit) are slower than those of a
+// server, and their keys live longer: until the bucket is full again.
+func TestSlowEndpointLimit(t *testing.T) {
+	l, m := newLimiter(t)
+	const key = "route:reports.create:ip:203.0.113.7"
+	lim := dovela.RateLimit{PerSecond: 1.0 / 3600, Burst: 1} // 1/h
+	if !allow(t, l, key, lim).Allowed {
+		t.Fatal("the first request was denied")
+	}
+	if d := allow(t, l, key, lim); d.Allowed || d.RetryAfter != time.Hour {
+		t.Errorf("second request: %+v, want a wait of an hour", d)
+	}
+	if ttl := m.TTL("test:" + key); ttl < time.Hour-time.Second || ttl > time.Hour+time.Second {
+		t.Errorf("TTL = %s, want an hour", ttl)
+	}
+	// The limit by address of the server has another key.
+	if !allow(t, l, "ip:203.0.113.7", lim).Allowed {
+		t.Error("the endpoint limit counted for the server's")
+	}
+	m.SetTime(time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC))
+	if !allow(t, l, key, lim).Allowed {
+		t.Error("denied after the wait")
+	}
+}
+
 func TestOffLimitsAndLongKeys(t *testing.T) {
 	l, m := newLimiter(t)
 	if !allow(t, l, "ip:1", dovela.RateLimit{}).Allowed {

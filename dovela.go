@@ -127,6 +127,12 @@ type Server struct {
 	callerGate    *limitGate
 	limiterWarned atomic.Int64
 
+	// The buckets of the rate limits of endpoints, by address and by caller,
+	// and of WithCallerRateLimits (endpointrates.go), each nil when nothing
+	// uses it; and when an invalid limit of a caller was last logged.
+	endpointIP, endpointCallers, callerTable *limitTable
+	callerLimitWarned                        atomic.Int64
+
 	// Idempotency: when a failure of the store was last logged, the failures
 	// not logged since then, and whether the store is failing (idempotency.go).
 	idemWarned   atomic.Int64
@@ -212,6 +218,10 @@ func New(app App, opts ...Option) (*Server, error) {
 	}
 	srv.breakers = srv.newBreakers()
 	srv.callerGate = srv.newLimitGate(s.callerRate, s.callerBurst, "caller:")
+	if s.callerLimits != nil {
+		// Every caller has a valid credential: all may reach the shared limiter.
+		srv.callerTable = newLimitTable("caller rate limits", false)
+	}
 	srv.mem = s.planMemory()
 	if srv.mem.body > 0 {
 		srv.bodies = newBodyBudget(srv.mem.body)
@@ -594,6 +604,11 @@ func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handle
 			s.writeError(w, req, errNotFound)
 			return
 		}
+		// Order: the headers that every answer of the route carries are set
+		// above this line, so that the 429 of the limit has them too.
+		if !s.limitEndpointIP(w, req, opts) {
+			return
+		}
 		if socket {
 			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {
@@ -614,7 +629,7 @@ func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handle
 			if ri != nil {
 				ri.scheme, ri.subject = p.Scheme, p.Subject
 			}
-			if !s.limitCaller(w, req, p) {
+			if !s.limitCaller(w, req, p) || !s.limitEndpointCaller(w, req, opts, p) {
 				return
 			}
 			ctx = ContextWithPrincipal(ctx, p)

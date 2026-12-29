@@ -53,6 +53,19 @@ func TestLimitDirectives(t *testing.T) {
 		{"upload", accepts + "//dovela:maxbody 200MiB\n", uploadBody, model.Limits{MaxBodyBytes: 200 << 20}},
 		{"largest upload", accepts + "//dovela:maxbody 1GiB\n", uploadBody, model.Limits{MaxBodyBytes: 1 << 30}},
 		{"both", accepts + "//dovela:maxbody 200MiB\n//dovela:timeout 10m read=10m\n", uploadBody, model.Limits{TimeoutMS: 600_000, ReadTimeoutMS: 600_000, MaxBodyBytes: 200 << 20}},
+
+		// //dovela:ratelimit: the defaults are written out, and an endpoint
+		// that requires authentication counts its callers.
+		{"rate", "//dovela:ratelimit 5/m\n", noBody, rates(model.RateLimit{Requests: 5, WindowSeconds: 60, Burst: 5, By: "caller"})},
+		{"public rate", public + "//dovela:ratelimit 5/m\n", noBody, rates(model.RateLimit{Requests: 5, WindowSeconds: 60, Burst: 5, By: "ip"})},
+		{"rate by address", "//dovela:ratelimit 100/s by=ip\n", noBody, rates(model.RateLimit{Requests: 100, WindowSeconds: 1, Burst: 100, By: "ip"})},
+		{"rate with a burst", "//dovela:ratelimit 10/h burst=2 by=caller\n", noBody, rates(model.RateLimit{Requests: 10, WindowSeconds: 3600, Burst: 2, By: "caller"})},
+		{"a day to refill", public + "//dovela:ratelimit 1/h burst=24\n", noBody, rates(model.RateLimit{Requests: 1, WindowSeconds: 3600, Burst: 24, By: "ip"})},
+		{"the largest rate", public + "//dovela:ratelimit 1000000/s burst=1000000\n", noBody, rates(model.RateLimit{Requests: 1_000_000, WindowSeconds: 1, Burst: 1_000_000, By: "ip"})},
+		{"both rates, any order", "//dovela:ratelimit 20/h\n//dovela:ratelimit 3/h by=ip\n", noBody, rates(
+			model.RateLimit{Requests: 3, WindowSeconds: 3600, Burst: 3, By: "ip"}, model.RateLimit{Requests: 20, WindowSeconds: 3600, Burst: 20, By: "caller"})},
+		{"with the others", public + "//dovela:maxbody 5MiB\n//dovela:timeout 5m\n//dovela:ratelimit 5/m\n", jsonBody, model.Limits{TimeoutMS: 300_000, MaxBodyBytes: 5 << 20,
+			RateLimits: []model.RateLimit{{Requests: 5, WindowSeconds: 60, Burst: 5, By: "ip"}}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,9 +87,11 @@ func TestLimitDirectives(t *testing.T) {
 	}
 }
 
+func rates(r ...model.RateLimit) model.Limits { return model.Limits{RateLimits: r} }
+
 func sameLimits(a, b model.Limits) bool {
 	return a.TimeoutMS == b.TimeoutMS && a.ReadTimeoutMS == b.ReadTimeoutMS && a.WriteTimeoutMS == b.WriteTimeoutMS &&
-		a.MaxBodyBytes == b.MaxBodyBytes && len(a.RateLimits) == 0 && len(b.RateLimits) == 0
+		a.MaxBodyBytes == b.MaxBodyBytes && slices.Equal(a.RateLimits, b.RateLimits)
 }
 
 // The body limit is also accepted on a POST event stream that reads a body,
@@ -165,6 +180,72 @@ func TestLimitRules(t *testing.T) {
 	}
 }
 
+// DOV119 reports every //dovela:ratelimit that cannot work, once, where it is
+// written, and such a directive sets nothing.
+func TestRateLimitRules(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		directives string
+		want       string
+	}{
+		{"empty", "//dovela:ratelimit\n", `invalid //dovela:ratelimit ""`},
+		{"no window", "//dovela:ratelimit 5\n", `invalid //dovela:ratelimit "5"`},
+		{"unknown window", "//dovela:ratelimit 5/d\n", `invalid //dovela:ratelimit "5/d"`},
+		{"window with a number", "//dovela:ratelimit 5/10m\n", `invalid //dovela:ratelimit "5/10m"`},
+		{"decimals", "//dovela:ratelimit 0.5/s\n", `invalid //dovela:ratelimit "0.5/s"`},
+		{"negative", "//dovela:ratelimit -5/m\n", `invalid //dovela:ratelimit "-5/m"`},
+		{"more digits than a number has", "//dovela:ratelimit 99999999999999999999/s\n", `invalid //dovela:ratelimit "99999999999999999999/s"`},
+		{"unknown option", "//dovela:ratelimit 5/m per=ip\n", `invalid //dovela:ratelimit "5/m per=ip"`},
+		{"unknown by", "//dovela:ratelimit 5/m by=user\n", `invalid //dovela:ratelimit "5/m by=user"`},
+		{"empty burst", "//dovela:ratelimit 5/m burst=\n", `invalid //dovela:ratelimit "5/m burst="`},
+		{"burst twice", "//dovela:ratelimit 5/m burst=5 burst=5\n", `invalid //dovela:ratelimit "5/m burst=5 burst=5"`},
+		{"by twice", "//dovela:ratelimit 5/m by=ip by=ip\n", `invalid //dovela:ratelimit "5/m by=ip by=ip"`},
+		{"option first", "//dovela:ratelimit by=ip 5/m\n", `invalid //dovela:ratelimit "by=ip 5/m"`},
+		{"zero", "//dovela:ratelimit 0/m\n", "//dovela:ratelimit: 0 is out of range"},
+		{"zero burst", "//dovela:ratelimit 5/m burst=0\n", "//dovela:ratelimit: 0 is out of range"},
+		{"too many", "//dovela:ratelimit 1000001/s\n", "//dovela:ratelimit: 1000001 is out of range"},
+		{"too large a burst", "//dovela:ratelimit 5/s burst=1000001\n", "//dovela:ratelimit: 1000001 is out of range"},
+		{"over a day to refill", "//dovela:ratelimit 1/h burst=25\n", "//dovela:ratelimit 1/h with burst 25 takes more than 24h to refill"},
+		{"by caller, public", public + "//dovela:ratelimit 5/m by=caller\n", "NoteHandler.Import: by=caller on a public endpoint"},
+		{"twice by address", public + "//dovela:ratelimit 5/m\n//dovela:ratelimit 10/h by=ip\n", "NoteHandler.Import declares two rate limits by ip"},
+		{"three times by caller", "//dovela:ratelimit 5/m\n//dovela:ratelimit 10/h by=caller\n//dovela:ratelimit 20/h\n", "NoteHandler.Import declares two rate limits by caller"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, withRest("", importHandler(c.directives, noBody)))
+			if got := diagnostics(res, "DOV119"); !slices.Equal(got, []string{"error: " + c.want}) {
+				t.Errorf("DOV119: %q, want the error %q", got, c.want)
+			}
+			if ep := endpoint(res.Manifest, "notes.import"); ep == nil || ep.Limits != nil {
+				t.Errorf("limits after an error: %+v", ep)
+			}
+		})
+	}
+	// A wrong one does not take the right one with it.
+	res := run(t, withRest("", importHandler("//dovela:ratelimit 5/x\n//dovela:ratelimit 3/h by=ip\n", noBody)))
+	if ep := endpoint(res.Manifest, "notes.import"); ep == nil || ep.Limits == nil || !sameLimits(*ep.Limits, rates(model.RateLimit{Requests: 3, WindowSeconds: 3600, Burst: 3, By: "ip"})) {
+		t.Errorf("the limits: %+v", ep)
+	}
+}
+
+// Event streams and WebSockets take a rate limit: it counts the attempts to
+// open them.
+func TestRateLimitOnStreams(t *testing.T) {
+	t.Parallel()
+	for id, files := range map[string]testmod.Files{
+		"notes.watch": watching(t, "//dovela:route GET /watch\n//dovela:ratelimit 5/m by=ip\n", "live.Events[Note]"),
+		"notes.desk": conversing(t, "//dovela:route GET /desk\n//dovela:ratelimit 5/m by=ip\n", "live.Socket[Order, Note]",
+			"live.Socket[Order, Note]{Receive: func(ctx context.Context, o Order) error { _, err := h.notes.Note(ctx, o.ID); return err }}", ""),
+	} {
+		res := run(t, files)
+		onlyRules(t, res)
+		if ep := endpoint(res.Manifest, id); ep == nil || ep.Limits == nil || len(ep.Limits.RateLimits) != 1 {
+			t.Errorf("%s: %+v", id, ep)
+		}
+	}
+}
+
 // One wrong directive does not take the other with it.
 func TestLimitRuleKeepsTheOtherDirective(t *testing.T) {
 	t.Parallel()
@@ -208,6 +289,8 @@ func TestLimitWarnings(t *testing.T) {
 		{"public body", public + "//dovela:maxbody 2MiB\n", jsonBody, []string{"warning: NoteHandler.Import is public and takes bodies of up to 2MiB"}},
 		{"public body by a byte", public + "//dovela:maxbody 1048577\n", jsonBody, []string{"warning: NoteHandler.Import is public and takes bodies of up to 1048577"}},
 		{"public body at 1 MiB", public + "//dovela:maxbody 1MiB\n", jsonBody, nil},
+		{"public timeout with a rate", public + "//dovela:timeout 2m\n//dovela:ratelimit 5/m\n", noBody, nil},
+		{"public body with a rate", public + "//dovela:ratelimit 5/m\n//dovela:maxbody 2MiB\n", jsonBody, nil},
 		{"secured body", accepts + "//dovela:maxbody 1GiB\n", uploadBody, nil},
 		{"public both", public + accepts + "//dovela:maxbody 5MiB\n//dovela:timeout 10m read=10m\n", uploadBody, []string{
 			"warning: NoteHandler.Import is public and gives the client up to 10m to send or receive",

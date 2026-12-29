@@ -117,6 +117,14 @@ type HTTPSettings struct {
 	// authenticated caller, whatever their IP (0 turns it off).
 	CallerRateLimitRPS   float64 `env:"HTTP_CALLER_RATE_LIMIT_RPS" default:"0" min:"0"`
 	CallerRateLimitBurst int     `env:"HTTP_CALLER_RATE_LIMIT_BURST" default:"0" min:"0"`
+	// RateLimitIPv6Prefix is the size, in bits, of the IPv6 block that the
+	// limits by address count as one client. Lower it to 56 or 48 where
+	// providers give such blocks to each subscriber. 0, in Settings built by
+	// hand, is the default.
+	RateLimitIPv6Prefix int `env:"HTTP_RATE_LIMIT_IPV6_PREFIX" default:"64" min:"48" max:"64"`
+	// EndpointRateLimits turns the limits that endpoints declare with
+	// //dovela:ratelimit on (nil or true) or off, for test environments.
+	EndpointRateLimits *bool `env:"HTTP_ENDPOINT_RATE_LIMITS"`
 	// MaxInFlight caps the API requests handled at once (0 turns it off); a
 	// request over the cap waits up to QueueTimeout, then gets 503 overloaded.
 	MaxInFlight  int           `env:"HTTP_MAX_IN_FLIGHT" default:"0" min:"0"`
@@ -367,6 +375,12 @@ func (s Settings) Options() []Option {
 	}
 	if h.CallerRateLimitRPS > 0 {
 		opts = append(opts, withCallerRateLimit(h.CallerRateLimitRPS, h.CallerRateLimitBurst))
+	}
+	if h.RateLimitIPv6Prefix != 0 { // 0: settings built by hand
+		opts = append(opts, withClientPrefix(h.RateLimitIPv6Prefix))
+	}
+	if h.EndpointRateLimits != nil {
+		opts = append(opts, withEndpointRateLimits(*h.EndpointRateLimits))
 	}
 	if h.MaxInFlight > 0 {
 		opts = append(opts, withMaxInFlight(h.MaxInFlight, h.QueueTimeout))

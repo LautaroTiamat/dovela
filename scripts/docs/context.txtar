@@ -458,6 +458,20 @@ type Profiles interface {
 type AvatarInput struct{ File dovela.Upload }
 type CreateNoteInput struct{ Body struct{ Text string } }
 type Note struct{ Text string }
+-- docs/RESILIENCE.md: h.sessions.Open(ctx --
+type SessionHandler struct{ sessions Sessions }
+
+type Sessions interface {
+	Open(ctx context.Context, email, password string) (Session, error)
+	Export(ctx context.Context, from string) (Export, error)
+	Reset(ctx context.Context, email string) error
+}
+
+type LoginInput struct{ Body struct{ Email, Password string } }
+type ExportSessionsInput struct{ Body struct{ From string } }
+type ResetInput struct{ Body struct{ Email string } }
+type Session struct{ Token string }
+type Export struct{ ID int64 }
 -- docs/RULES.md: ORDER BY "+column --
 var q *sql.DB
 var column string

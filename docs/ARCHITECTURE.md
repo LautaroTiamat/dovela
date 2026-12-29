@@ -71,7 +71,7 @@ Every request goes through the middleware chain in this order:
 7. Memory guard and load shedding (`HTTP_MAX_IN_FLIGHT`, `503 overloaded`).
 8. Checks of `Content-Encoding` and of the body size.
 
-After that, the route runs. Authentication, the rate limit per caller, the handler timeout, conditional `GET` requests and idempotency keys run around the generated adapter. Panic recovery, the access log and the audit log wrap the whole request. Health checks have no rate limit and are not logged. Observers do not see health checks or the docs, and load shedding does not count them.
+After that, the route runs. The rate limit of the endpoint by address, authentication, the rate limits per caller, the handler timeout, conditional `GET` requests and idempotency keys run around the generated adapter. Panic recovery, the access log and the audit log wrap the whole request. Health checks have no rate limit and are not logged. Observers do not see health checks or the docs, and load shedding does not count them.
 
 Errors become RFC 9457 problem documents (`application/problem+json`). A problem document contains `type`, `title`, `status`, `detail`, `instance`, a stable `code` and the `request_id`. For invalid input, it also contains `errors`, with one entry per field. An error with [extensions](CONVENTIONS.md#error-extensions) also contains `extensions`, an object of string values that the application sets. The framework writes its own titles and messages in the language set by `APP_LANGUAGE`. A handler that runs out of time answers `503 timeout`. Errors that are not `fault` errors become `500 internal_error` and are logged. No internal details reach the client.
 
@@ -120,7 +120,7 @@ A send is a real request. It goes through the complete middleware chain, as if i
 | Path | Contents |
 |---|---|
 | `dovela.go`, `options.go`, `middleware.go`, `hardening.go` | Runtime: the server, the options, the middleware and the protocol checks |
-| `ratelimit.go`, `resilience.go`, `memory.go` | Rate limits, load shedding and circuit breakers, and the memory guard |
+| `ratelimit.go`, `endpointrates.go`, `resilience.go`, `memory.go` | Rate limits, load shedding and circuit breakers, and the memory guard |
 | `hosts.go`, `listener.go`, `tls.go` | Allowed hosts, the connection limit, and HTTPS with certificates reloaded from files |
 | `auth.go`, `apikeys.go`, `apikeys_rotation.go` | Authentication: API keys (named, loaded from files, revoked), bearer tokens, the caller and its scopes |
 | `idempotency.go` | Idempotency keys |

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
@@ -85,7 +83,9 @@ type RateDecision struct {
 
 // RateLimiter decides whether the request identified by key may go on under
 // limit. Keys are "ip:<address>" for the limit per client IP and
-// "caller:<scheme>:<subject>" for the limit per authenticated caller.
+// "caller:<scheme>:<subject>" for the limit per authenticated caller. The
+// limits of one endpoint (//dovela:ratelimit) have the same keys after
+// "route:<endpoint id>:".
 //
 // A RateLimiter shares the limits among the replicas of a service (see
 // contrib/redisdovela). It must answer quickly: it runs on every request. When
@@ -93,8 +93,9 @@ type RateDecision struct {
 // that request, so an outage of the shared store does not take the API down.
 type RateLimiter func(ctx context.Context, key string, limit RateLimit) (RateDecision, error)
 
-// WithRateLimiter makes the rate limits (HTTP_RATE_LIMIT_*, HTTP_CALLER_RATE_LIMIT_*)
-// use l instead of the in-memory limiter of each replica.
+// WithRateLimiter makes the rate limits (HTTP_RATE_LIMIT_*,
+// HTTP_CALLER_RATE_LIMIT_*, WithCallerRateLimits and //dovela:ratelimit) use l
+// instead of the in-memory limiter of each replica.
 func WithRateLimiter(l RateLimiter) Option {
 	return func(s *settings) { s.rateLimiter = l }
 }
@@ -120,7 +121,6 @@ type limitGate struct {
 	prefix string
 	local  *rateLimiter
 	shared RateLimiter
-	warned *atomic.Int64 // when the last failure of shared was logged
 }
 
 func (s *Server) newLimitGate(perSecond float64, burst int, prefix string) *limitGate {
@@ -130,7 +130,7 @@ func (s *Server) newLimitGate(perSecond float64, burst int, prefix string) *limi
 	}
 	return &limitGate{
 		limit: RateLimit{PerSecond: perSecond, Burst: burst}, prefix: prefix, local: local,
-		shared: s.settings.rateLimiter, warned: &s.limiterWarned,
+		shared: s.settings.rateLimiter,
 	}
 }
 
@@ -139,35 +139,46 @@ func (s *Server) newLimitGate(perSecond float64, burst int, prefix string) *limi
 func (s *Server) allow(ctx context.Context, g *limitGate, id string) (bool, int) {
 	key := g.prefix + id
 	if g.shared != nil {
-		d, err := g.shared(ctx, key, g.limit)
-		if err == nil {
-			if d.Allowed {
-				return true, 0
-			}
-			return false, max(1, int(math.Ceil(d.RetryAfter.Seconds())))
-		}
-		// Logged at most once a minute: when the store is down every request
-		// fails the same way.
-		if now, last := time.Now().UnixNano(), g.warned.Load(); ctx.Err() == nil && now-last > int64(time.Minute) && g.warned.CompareAndSwap(last, now) {
-			s.settings.logger.WarnContext(ctx, "dovela: the shared rate limiter failed; using the in-memory limits of this replica", "error", err.Error())
+		if ok, wait, answered := s.askShared(ctx, g.shared, key, g.limit); answered {
+			return ok, wait
 		}
 	}
 	return g.local.allow(key, time.Now())
 }
 
+// askShared asks the shared limiter. answered is false when it failed, and
+// the limits of this replica decide.
+func (s *Server) askShared(ctx context.Context, shared RateLimiter, key string, limit RateLimit) (ok bool, wait int, answered bool) {
+	d, err := shared(ctx, key, limit)
+	switch {
+	case err != nil:
+		// Logged at most once a minute: when the store is down every request
+		// fails the same way.
+		if ctx.Err() == nil && everyMinute(&s.limiterWarned) {
+			s.settings.logger.WarnContext(ctx, "dovela: the shared rate limiter failed; using the in-memory limits of this replica", "error", err.Error())
+		}
+		return false, 0, false
+	case d.Allowed:
+		return true, 0, true
+	}
+	return false, max(1, int(math.Ceil(d.RetryAfter.Seconds()))), true
+}
+
 // limitCaller applies the limit per caller to an authenticated request,
-// answering 429 when it is exceeded.
+// answering 429 when it is exceeded: the limit that WithCallerRateLimits
+// chose for the caller, or the one of the settings. Both count the caller
+// under the same key.
 func (s *Server) limitCaller(w http.ResponseWriter, r *http.Request, p Principal) bool {
-	g := s.callerGate
-	if g == nil || p.Scheme == "simulation" {
+	if p.Scheme == "simulation" {
 		return true
 	}
-	ok, retry := s.allow(r.Context(), g, p.Scheme+":"+p.Subject)
-	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		s.writeError(w, r, errRateLimited)
+	ok, retry := true, 0
+	if limit, chosen := s.callerLimit(r.Context(), p); chosen {
+		ok, retry = s.allowLimit(r.Context(), s.callerTable, "caller:"+p.Scheme+":"+p.Subject, limit)
+	} else if g := s.callerGate; g != nil {
+		ok, retry = s.allow(r.Context(), g, p.Scheme+":"+p.Subject)
 	}
-	return ok
+	return ok || s.refuseRate(w, r, "caller", retry)
 }
 
 // ───────────────────────────── circuit breakers ─────────────────────────────

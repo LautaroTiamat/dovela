@@ -154,6 +154,12 @@ type settings struct {
 	errs   []error
 	// HTTP_MAX_IN_FLIGHT_PER_CLIENT (clientlimits.go).
 	maxInFlightPerClient int
+	// Rate limits (clientlimits.go, endpointrates.go):
+	// HTTP_RATE_LIMIT_IPV6_PREFIX (0: 64), HTTP_ENDPOINT_RATE_LIMITS=false
+	// and WithCallerRateLimits.
+	clientPrefix     int
+	endpointRatesOff bool
+	callerLimits     func(context.Context, Principal) (RateLimit, bool)
 }
 
 func defaultSettings() settings {
