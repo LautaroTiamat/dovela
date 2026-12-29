@@ -116,9 +116,34 @@ func Field(prefix, name string) string {
 func Index(prefix string, i int) string { return prefix + "[" + strconv.Itoa(i) + "]" }
 
 // Key returns the path of the value of key k in a map field ("prices[eur]").
-// A long key is shortened, as the client chose it.
+// A long key is shortened, as the client chose it: a key that is a string is
+// cut to 64 bytes before anything of it is copied or formatted, so the cost
+// of a path does not grow with the key. Generated code builds the path of
+// the same key once for each element under it.
 func Key[K comparable](prefix string, k K) string {
-	return prefix + "[" + clipField(fmt.Sprint(k)) + "]"
+	return prefix + "[" + keyText(k) + "]"
+}
+
+// keyText returns the text of a map key in a path: what fmt.Sprint writes
+// for it, cut to 64 bytes.
+func keyText[K comparable](k K) string {
+	if s, ok := any(k).(string); ok {
+		return clipField(s)
+	}
+	v := reflect.ValueOf(k)
+	if v.Kind() != reflect.String || v.Len() <= maxFieldEcho {
+		return clipField(fmt.Sprint(k))
+	}
+	// A long key of a named string type. fmt.Sprint would copy all of it,
+	// or give all of it to a method of the type (String, Error, Format), so
+	// it gets a key with the first 64 bytes only.
+	short := reflect.New(v.Type()).Elem()
+	short.SetString(strings.TrimSuffix(clipField(v.String()), "…"))
+	text := fmt.Sprint(short.Interface())
+	if len(text) > maxFieldEcho {
+		return clipField(text)
+	}
+	return text + "…" // the key was cut, whatever the method made of it
 }
 
 // ───────────────────────────── Parameters ─────────────────────────────
