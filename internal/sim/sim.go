@@ -289,7 +289,11 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		res.Headers[k] = strings.Join(w.header[k], ", ")
+		values := w.header[k]
+		if http.CanonicalHeaderKey(k) == "Set-Cookie" {
+			values = maskSetCookies(values, req.Cookies)
+		}
+		res.Headers[k] = strings.Join(values, ", ")
 	}
 	maskCookies(res.Headers, req.Cookies)
 	asIgnored := begin != nil && req.As != nil && !HasCaller(ep)

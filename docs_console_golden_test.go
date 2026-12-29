@@ -67,6 +67,8 @@ type consoleApp struct {
 	seen []consoleSeen
 	// setCookie, when set, is a Set-Cookie header that every response carries.
 	setCookie string
+	// then, when set, answers in place of the handler, after the run is kept.
+	then func(w http.ResponseWriter, r *http.Request) error
 }
 
 func (a *consoleApp) handle(w http.ResponseWriter, r *http.Request) error {
@@ -75,8 +77,11 @@ func (a *consoleApp) handle(w http.ResponseWriter, r *http.Request) error {
 		Cookie: r.Header.Values("Cookie"), Simulating: Simulating(r.Context())}
 	a.mu.Lock()
 	a.seen = append(a.seen, s)
-	set := a.setCookie
+	set, then := a.setCookie, a.then
 	a.mu.Unlock()
+	if then != nil {
+		return then(w, r)
+	}
 	if set != "" {
 		w.Header().Add("Set-Cookie", set)
 	}

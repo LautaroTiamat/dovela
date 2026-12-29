@@ -36,7 +36,7 @@ func TestDocsCookies(t *testing.T) {
 	}
 	body := w.Body.String()
 	for _, want := range []string{">Cookies<", "The console sends only the cookies typed in these fields", `data-in="header"`, "COOKIE_SID",
-		`<input id="p-cookie-sid" data-in="cookie" data-name="sid" type="password" maxlength="4096"`, `<label for="p-cookie-sid">`} {
+		`<input id="p-cookie-sid" data-in="cookie" data-name="sid" type="password"`, `<label for="p-cookie-sid">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}

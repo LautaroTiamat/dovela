@@ -40,8 +40,8 @@
         
         <div class="field">
           <label for="as-subject">Simulate as<span class="tag">subject</span></label>
-          <input id="as-subject" type="text" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
-          <p class="hint" id="as-subject-hint">Optional. Simulate runs as the caller with this subject. The scheme of the caller stays &#34;simulation&#34;, and your account and this subject are recorded. Send ignores these fields.</p>
+          <input id="as-subject" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
+          <p class="hint" id="as-subject-hint">Optional. Simulate runs as the caller with this subject. The scheme of the caller stays &#34;simulation&#34;, and your account and this subject are recorded. In these fields Enter runs Simulate, and Send does not run while one of them has a value.</p>
         </div>
         <div class="field">
           <label for="as-scopes">Simulate as<span class="tag">scopes</span></label>
@@ -66,5 +66,5 @@
         <div class="result-empty"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg><p>The response will appear here.</p></div>
       </div>
     </div>
-    <script type="application/json" id="console-data">{"as":{"claims":"claims","scopes":"scopes","subject":"subject","title":"Simulate as"},"cookieHeader":false,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"notes.get","method":"GET","params":[{"name":"id","in":"path","field":"ID","schema":{"type":"string"},"required":true},{"name":"lang","in":"query","field":"Lang","schema":{"type":"string"}},{"name":"X-Trace","in":"header","field":"Trace","schema":{"type":"string"}}],"path":"/notes/{id}","prefix":"/_dovela","scopes":["notes:read"],"security":"apikey","simulable":true,"stream":false,"upload":null}</script>
+    <script type="application/json" id="console-data">{"as":{"claims":"claims","scopes":"scopes","send":"Nothing was sent. A real request cannot run as a chosen caller: use Simulate, or empty the \"Simulate as\" fields to send.","subject":"subject","title":"Simulate as"},"cookieHeader":false,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"notes.get","method":"GET","params":[{"name":"id","in":"path","field":"ID","schema":{"type":"string"},"required":true},{"name":"lang","in":"query","field":"Lang","schema":{"type":"string"}},{"name":"X-Trace","in":"header","field":"Trace","schema":{"type":"string"}}],"path":"/notes/{id}","prefix":"/_dovela","scopes":["notes:read"],"security":"apikey","simulable":true,"stream":false,"upload":null}</script>
   </section>

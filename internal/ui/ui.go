@@ -902,61 +902,75 @@ func (d *docs) manifestJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 }
 
 func (d *docs) simulate(w http.ResponseWriter, r *http.Request, s *session) {
-	id := r.PathValue("id")
-	status, as := d.runSimulation(w, r, s, id)
-	d.record(r, Action{Kind: ActionSimulate, Method: s.method(), Subject: s.subject(), Operation: id, Status: status, SimulatedAs: as})
+	// The record is written on every way out, once: also when the endpoint
+	// panics or aborts the request (http.ErrAbortHandler), which goes on
+	// after it. By then the handler ran, as the caller that the reader chose
+	// if there is one. Until there is an answer the status is 500.
+	a := Action{Kind: ActionSimulate, Method: s.method(), Subject: s.subject(), Operation: r.PathValue("id"), Status: http.StatusInternalServerError}
+	defer func() { d.record(r, a) }()
+	a.Status = d.runSimulation(w, r, s, &a)
 }
 
 // runSimulation answers a simulation request and returns the status of the
 // simulated response, or the status the docs answered with when it did not
-// run. as is the subject that the reader chose to simulate as, when the
-// simulation ran with it or the docs refused it for the roles of the reader.
-func (d *docs) runSimulation(w http.ResponseWriter, r *http.Request, s *session, id string) (status int, as string) {
+// run. It writes in a what the record says about the caller that the reader
+// chose, before the simulation runs: SimulatedAs when the simulation runs as
+// that caller, and SimulatedAs with the reason ReasonNoSimulateAsRole when
+// the docs refuse the choice for the roles of the reader.
+func (d *docs) runSimulation(w http.ResponseWriter, r *http.Request, s *session, a *Action) int {
+	id := a.Operation
 	if !allowed(s, d.cfg.SimulateRoles) {
 		d.jsonError(w, r, http.StatusForbidden, "forbidden", "api.simForbidden")
-		return http.StatusForbidden, ""
+		return http.StatusForbidden
 	}
 	if d.cfg.Simulate == nil {
 		d.jsonError(w, r, http.StatusNotImplemented, "simulation_unavailable", "api.simUnavailable")
-		return http.StatusNotImplemented, ""
+		return http.StatusNotImplemented
 	}
 	ep, ok := d.m.Endpoint(id)
 	if !ok {
 		d.jsonError(w, r, http.StatusNotFound, "unknown_endpoint", "api.unknownEndpoint")
-		return http.StatusNotFound, ""
+		return http.StatusNotFound
 	}
 	if !ep.Simulable {
 		d.jsonError(w, r, http.StatusConflict, "not_simulable", "api.notSimulable")
-		return http.StatusConflict, ""
+		return http.StatusConflict
 	}
 	req, ok := d.runRequest(w, r)
 	if !ok {
-		return http.StatusBadRequest, ""
+		return http.StatusBadRequest
 	}
 	if req.As != nil {
 		// The roles first: a reader who may not choose a caller learns
 		// nothing about what a valid one looks like. Only a subject that
 		// passed the checks reaches a record.
 		invalid := req.As.Validate()
-		if invalid == nil {
-			as = req.As.Subject
-		}
 		if !maySimulateAs(s, d.cfg.SimulateAsRoles) {
+			if invalid == nil {
+				a.SimulatedAs = req.As.Subject
+			}
+			a.Reason = ReasonNoSimulateAsRole
 			d.jsonError(w, r, http.StatusForbidden, "forbidden", "api.asForbidden")
-			return http.StatusForbidden, as
+			return http.StatusForbidden
 		}
 		if invalid != nil {
-			return d.inputError(w, r, invalid), ""
-		}
-		if !sim.HasCaller(ep) {
-			as = "" // ignored: the endpoint has no caller (sim.WarnAsIgnored)
+			return d.inputError(w, r, invalid)
 		}
 	}
 	if !d.cookiesAllowed(req) {
-		return d.inputError(w, r, &sim.InputError{Reason: sim.ReasonCookieName}), ""
+		return d.inputError(w, r, &sim.InputError{Reason: sim.ReasonCookieName})
+	}
+	if req.As != nil && sim.HasCaller(ep) {
+		// From here on the handler may run as this caller. On an endpoint
+		// without a caller the choice is ignored (sim.WarnAsIgnored).
+		a.SimulatedAs = req.As.Subject
 	}
 	res, err := d.cfg.Simulate(r.Context(), id, req)
-	return d.runResult(w, r, "simulation", id, res, err), as
+	if err != nil {
+		// Refused or failed before the handler: nothing ran as the caller.
+		a.SimulatedAs = ""
+	}
+	return d.runResult(w, r, "simulation", id, res, err)
 }
 
 // reservedCookie reports whether name is a session cookie of the docs
@@ -1020,9 +1034,10 @@ func (d *docs) inputError(w http.ResponseWriter, r *http.Request, err error) int
 // request headers, over the docs session and its CSRF check; it is used for
 // this request only and never logged or stored.
 func (d *docs) send(w http.ResponseWriter, r *http.Request, s *session) {
-	id := r.PathValue("id")
-	status := d.runSend(w, r, s, id)
-	d.record(r, Action{Kind: ActionSend, Method: s.method(), Subject: s.subject(), Operation: id, Status: status})
+	// Recorded on every way out, like a simulation.
+	a := Action{Kind: ActionSend, Method: s.method(), Subject: s.subject(), Operation: r.PathValue("id"), Status: http.StatusInternalServerError}
+	defer func() { d.record(r, a) }()
+	a.Status = d.runSend(w, r, s, a.Operation)
 }
 
 // runSend answers a traced send and returns the status of the real

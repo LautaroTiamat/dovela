@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,9 +14,10 @@ const (
 	MaxCookies      = 32      // entries of Request.Cookies
 	MaxCookieValue  = 4096    // bytes of one value
 	MaxCookieHeader = 8 << 10 // bytes of the Cookie header they make
-	// minMaskedCookie is the shortest cookie value that is hidden where a
-	// response header repeats it. A shorter value is not a credential, and
-	// hiding it would damage text that only happens to contain it.
+	// minMaskedCookie is the shortest cookie value that is hidden wherever a
+	// response header repeats it. Hiding a shorter one everywhere would
+	// damage text that only happens to contain it, so a shorter value is
+	// hidden only in a Set-Cookie of its own cookie (maskSetCookies).
 	minMaskedCookie = 8
 )
 
@@ -104,9 +106,41 @@ func cookieOctets(value string) bool {
 	return true
 }
 
-// maskCookies hides, in the headers of a result, the cookie values that the
-// request carried and the response repeats (a Set-Cookie that renews the
-// same session, for example): like a key, a cookie value is not shown back.
+// maskSetCookies hides the value of each Set-Cookie line that sets a cookie
+// of the request to the value that the request carried, whatever its length:
+// "sid=1234; Path=/" becomes "sid=••••••; Path=/". The other lines are
+// returned as they are.
+func maskSetCookies(lines []string, cookies map[string]string) []string {
+	var out []string
+	for i, line := range lines {
+		pair, rest, _ := strings.Cut(line, ";")
+		name, value, ok := strings.Cut(pair, "=")
+		sent := cookies[strings.TrimSpace(name)]
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		if !ok || sent == "" || value != sent {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(lines)
+		}
+		out[i] = strings.TrimSpace(name) + "=" + trace.Redacted
+		if len(pair) < len(line) {
+			out[i] += ";" + rest
+		}
+	}
+	if out == nil {
+		return lines
+	}
+	return out
+}
+
+// maskCookies hides, in the headers of a result, the cookie values of 8
+// bytes or more that the request carried and the response repeats (a
+// Set-Cookie that renews the same session, for example): like a key, a
+// cookie value is not shown back.
 func maskCookies(headers map[string]string, cookies map[string]string) {
 	values := make([]string, 0, len(cookies))
 	for _, value := range cookies {

@@ -2568,14 +2568,16 @@
     // chosenCaller reads the caller to simulate as: null when the reader
     // chose none, { caller } when the fields hold one, or { error } with the
     // hint of the field that is wrong. The server checks every bound again.
+    // The subject is sent as it was typed, never cut or trimmed: the server
+    // refuses one that is too long or has spaces around it, and says so.
     function chosenCaller() {
       if (!asSubject) return null;
       var fields = [asSubject, asScopes, asClaims].filter(Boolean);
       fields.forEach(function (f) { f.removeAttribute("aria-invalid"); });
-      var subject = asSubject.value.trim();
+      var subject = asSubject.value;
       var scopes = asScopes ? asScopes.value.trim() : "", claims = asClaims ? asClaims.value.trim() : "";
-      if (!subject && !scopes && !claims) return null;
-      if (!subject) return wrongField(asSubject);
+      if (!subject.trim() && !scopes && !claims) return null;
+      if (!subject.trim()) return wrongField(asSubject);
       var caller = { subject: subject };
       if (scopes) caller.scopes = scopes.split(/\s+/);
       if (claims) {
@@ -2596,11 +2598,34 @@
       return { error: hintEl ? hintEl.textContent : "" };
     }
 
+    // asField reports whether node is a field of the caller to simulate as.
+    function asField(node) {
+      return !!node && (node === asSubject || node === asScopes || node === asClaims);
+    }
+
+    // callerBlocksSend reports whether the reader typed a caller to simulate
+    // as, and then says why nothing was sent. A real request has the caller
+    // of its own credentials, so the choice would be lost: it is never
+    // dropped without a word. The reader simulates, or empties the fields.
+    function callerBlocksSend() {
+      var typed = [asSubject, asScopes, asClaims].some(function (f) { return !!f && f.value.trim() !== ""; });
+      if (typed) showError(String((ep.as || {}).send || ""));
+      return typed;
+    }
+
+    // simulateByKey runs Simulate from the keyboard. It does nothing when the
+    // page has no Simulate button that the reader can use now.
+    function simulateByKey() {
+      var b = $('[data-action="simulate"]', form);
+      if (b && !b.disabled) simulate(b);
+    }
+
     // send makes a real request: the server runs it through the application's
     // complete middleware chain (authentication with this key or token, rate limits,
     // logs) and returns it with its trace. Credentials travel in this request's
     // headers only; it is never shown, logged or stored.
     function send(button) {
+      if (callerBlocksSend()) return;
       var c = collect();
       if (c.error) return showError(c.error);
       withUpload(c.req, function (req) {
@@ -2668,6 +2693,9 @@
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
+      // Enter in a field of the caller to simulate as is Simulate (keydown,
+      // below). A submit that still comes from one of them never sends.
+      if (asField(doc.activeElement)) return simulateByKey();
       send($('[data-action="send"]', form));
     });
     form.addEventListener("click", function (e) {
@@ -2684,7 +2712,18 @@
       if (e.target === body) { clearTimeout(timer); timer = setTimeout(checkBody, 250); }
     });
     form.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      if (e.key !== "Enter") return;
+      var mod = e.ctrlKey || e.metaKey;
+      if (asField(e.target)) {
+        // In the fields of the caller to simulate as, Enter and Ctrl+Enter
+        // run Simulate and never Send: Send would make a real request
+        // without that caller. A plain Enter in the claims is a new line.
+        if (e.isComposing || (e.target === asClaims && !mod)) return;
+        e.preventDefault();
+        simulateByKey();
+        return;
+      }
+      if (mod) {
         e.preventDefault();
         send($('[data-action="send"]', form));
       }

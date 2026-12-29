@@ -271,7 +271,7 @@
         <div class="field">
           <label for="p-cookie-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T "ep.loc.cookie"}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <div class="pw">
-            <input id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" maxlength="4096" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint"{{if .Required}} aria-required="true"{{end}}>
+            <input id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint"{{if .Required}} aria-required="true"{{end}}>
             <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js data-show="{{$.T "try.cookies.show"}} {{.Name}}" data-hide="{{$.T "try.cookies.hide"}} {{.Name}}" aria-label="{{$.T "try.cookies.show"}} {{.Name}}" title="{{$.T "try.cookies.show"}} {{.Name}}" aria-pressed="false">{{$.Icon "eye"}}</button>
           </div>
         </div>{{end}}
@@ -323,7 +323,7 @@
         {{end}}{{if $.SimulateAs}}
         <div class="field">
           <label for="as-subject">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.subject"}}</span></label>
-          <input id="as-subject" type="text" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
+          <input id="as-subject" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
           <p class="hint" id="as-subject-hint">{{$.T "try.as.subject.hint"}}</p>
         </div>
         <div class="field">

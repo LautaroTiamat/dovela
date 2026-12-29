@@ -169,13 +169,91 @@ func TestScriptConsoleFields(t *testing.T) {
 	// inline script or style.
 	tpl := templates(t)
 	for _, want := range []string{
-		`<label for="p-cookie-{{.Name}}">`, `id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" maxlength="4096" autocomplete="off"`,
+		`<label for="p-cookie-{{.Name}}">`, `id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" autocomplete="off"`,
 		`<label for="as-subject">`, `<label for="as-scopes">`, `<label for="as-claims">`,
 		`aria-describedby="as-subject-hint"`, `aria-describedby="as-scopes-hint"`, `aria-describedby="as-claims-hint"`, `aria-describedby="cookies-hint"`,
-		`id="as-subject" type="text" maxlength="512" autocomplete="off"`,
+		`id="as-subject" type="text" autocomplete="off"`,
 	} {
 		if !strings.Contains(tpl, want) {
 			t.Errorf("the templates lack %s", want)
+		}
+	}
+	// A browser cuts what is pasted over maxlength without a word, and the
+	// request would then run with another subject or another cookie. These
+	// fields have no maxlength: the server refuses what is too long.
+	for _, field := range regexp.MustCompile(`<(?:input|textarea) id="(?:as-|p-cookie-)[^>]*>`).FindAllString(tpl, -1) {
+		if strings.Contains(field, "maxlength") {
+			t.Errorf("a browser would cut what is typed in %s", field)
+		}
+	}
+	if n := len(regexp.MustCompile(`<(?:input|textarea) id="(?:as-|p-cookie-)`).FindAllString(tpl, -1)); n != 4 {
+		t.Errorf("%d fields of cookies and of the caller in the templates, want 4: the scan is broken", n)
+	}
+}
+
+// TestScriptKeysNeverSendACaller pins, as far as reading app.js allows, how
+// the keyboard and Send treat the fields of the caller to simulate as: Enter
+// and Ctrl+Enter in one of them run Simulate and never Send, and Send does
+// not run while one of them has a value. What the browser does with it is
+// verified by hand in a browser (see the notes of the stage); Go has no way
+// to run the script.
+func TestScriptKeysNeverSendACaller(t *testing.T) {
+	js := read(t, "assets/app.js")
+	block := func(name, pattern string) string {
+		t.Helper()
+		s := regexp.MustCompile(pattern).FindString(js)
+		if s == "" {
+			t.Fatalf("%s not found: the scan is broken", name)
+		}
+		return s
+	}
+	// Send has two callers, the submit and the keydown listeners of the
+	// form, and refuses first when a caller is typed.
+	if calls := regexp.MustCompile(`[^.\w]send\(`).FindAllString(js, -1); len(calls) != 3 { // the function and its two callers
+		t.Errorf("%d mentions of send( in app.js, want the function and two callers", len(calls))
+	}
+	send := block("send()", `(?s)\n    function send\(button\) \{.*?\n    \}\n`)
+	if !strings.HasPrefix(send, "\n    function send(button) {\n      if (callerBlocksSend()) return;\n") {
+		t.Error("send() does not begin by refusing a typed caller")
+	}
+	blocks := block("callerBlocksSend()", `(?s)\n    function callerBlocksSend\(\) \{.*?\n    \}\n`)
+	for _, want := range []string{"[asSubject, asScopes, asClaims].some(", `f.value.trim() !== ""`, "if (typed) showError(", "return typed;"} {
+		if !strings.Contains(blocks, want) {
+			t.Errorf("callerBlocksSend() lacks %s", want)
+		}
+	}
+	// The keys: the fields of the caller are handled first, and that branch
+	// ends without reaching Send.
+	keys := block("the keydown listener", `(?s)\n    form\.addEventListener\("keydown", function \(e\) \{.*?\n    \}\);\n`)
+	branch := regexp.MustCompile(`(?s)\n      if \(asField\(e\.target\)\) \{.*?\n      \}\n`).FindString(keys)
+	if branch == "" || strings.Contains(branch, "send(") || !strings.Contains(branch, "e.preventDefault();\n        simulateByKey();\n        return;\n      }") {
+		t.Errorf("the keydown listener does not turn Enter in a field of the caller into Simulate:\n%s", keys)
+	}
+	if strings.Index(keys, "asField(e.target)") > strings.Index(keys, "send(") {
+		t.Error("the keydown listener reaches Send before it looks at the field")
+	}
+	submit := block("the submit listener", `(?s)\n    form\.addEventListener\("submit", function \(e\) \{.*?\n    \}\);\n`)
+	guard, call := strings.Index(submit, "if (asField(doc.activeElement)) return simulateByKey();"), strings.Index(submit, "send(")
+	if guard < 0 || call < guard {
+		t.Errorf("the submit listener sends from a field of the caller:\n%s", submit)
+	}
+	byKey := block("simulateByKey()", `(?s)\n    function simulateByKey\(\) \{.*?\n    \}\n`)
+	if !strings.Contains(byKey, "if (b && !b.disabled) simulate(b);") || strings.Contains(byKey, "send") {
+		t.Errorf("simulateByKey() is not Simulate alone:\n%s", byKey)
+	}
+	asField := block("asField()", `(?s)\n    function asField\(node\) \{.*?\n    \}\n`)
+	if !strings.Contains(asField, "node === asSubject || node === asScopes || node === asClaims") {
+		t.Errorf("asField() does not name the three fields:\n%s", asField)
+	}
+	// The subject is sent as typed.
+	caller := block("chosenCaller()", `(?s)\n    function chosenCaller\(\) \{.*?\n    \}\n`)
+	if !strings.Contains(caller, "var subject = asSubject.value;") || !strings.Contains(caller, "var caller = { subject: subject };") {
+		t.Errorf("chosenCaller() changes the subject that was typed:\n%s", caller)
+	}
+	// The text that the page shows when Send is refused, in both languages.
+	for _, l := range []string{lang.English, lang.Spanish} {
+		if text := tr(l, "try.as.send"); text == "" || text == "try.as.send" {
+			t.Errorf("%s: no text for a send refused by the page", l)
 		}
 	}
 }
@@ -292,24 +370,25 @@ func TestConsoleChecksBeforeRunning(t *testing.T) {
 		runs          int    // calls of the runner
 		recordedAs    string // Action.SimulatedAs
 		recordedState int    // Action.Status
+		reason        string // Action.Reason
 	}{
-		{"a reader who may", may, "simulate", "notes.get", `{` + as + `}`, 200, 1, "user-42", 200},
-		{"a plain simulation", may, "simulate", "notes.get", `{}`, 200, 1, "", 200},
-		{"a reader who may not", mayNot, "simulate", "notes.get", `{` + as + `}`, 403, 0, "user-42", 403},
-		{"a plain simulation of that reader", mayNot, "simulate", "notes.get", `{}`, 200, 1, "", 200},
-		{"the access key", withKey, "simulate", "notes.get", `{` + as + `}`, 403, 0, "user-42", 403},
-		{"a subject out of bounds", may, "simulate", "notes.get", `{"as":{"subject":"a\nb"}}`, 400, 0, "", 400},
-		{"a subject out of bounds, may not", mayNot, "simulate", "notes.get", `{"as":{"subject":"a\nb"}}`, 403, 0, "", 403},
-		{"too many scopes", may, "simulate", "notes.get", `{"as":{"subject":"u","scopes":["` + strings.Repeat(`a","`, 50) + `a"]}}`, 400, 0, "", 400},
-		{"an endpoint without a caller", may, "simulate", "notes.list", `{` + as + `}`, 200, 1, "", 200},
-		{"a real request as a caller", may, "send", "notes.get", `{` + as + `}`, 400, 0, "", 400},
-		{"a real request", may, "send", "notes.get", `{}`, 200, 1, "", 200},
-		{"a cookie", may, "simulate", "notes.get", `{"cookies":{"sid":"abc"}}`, 200, 1, "", 200},
-		{"a cookie in a real request", may, "send", "notes.get", `{"cookies":{"sid":"abc"}}`, 200, 1, "", 200},
-		{"the session cookie of the docs", may, "simulate", "notes.get", `{"cookies":{"` + cookieName + `":"abc"}}`, 400, 0, "", 400},
-		{"the session cookie of the docs over HTTPS", may, "simulate", "notes.get", `{"cookies":{"` + hostCookieName + `":"abc"}}`, 400, 0, "", 400},
-		{"the session cookie of the docs in a real request", may, "send", "notes.get", `{"cookies":{"` + cookieName + `":"abc"}}`, 400, 0, "", 400},
-		{"the session cookie of the docs over HTTPS in a real request", may, "send", "notes.get", `{"cookies":{"sid":"x","` + hostCookieName + `":"abc"}}`, 400, 0, "", 400},
+		{"a reader who may", may, "simulate", "notes.get", `{` + as + `}`, 200, 1, "user-42", 200, ""},
+		{"a plain simulation", may, "simulate", "notes.get", `{}`, 200, 1, "", 200, ""},
+		{"a reader who may not", mayNot, "simulate", "notes.get", `{` + as + `}`, 403, 0, "user-42", 403, ReasonNoSimulateAsRole},
+		{"a plain simulation of that reader", mayNot, "simulate", "notes.get", `{}`, 200, 1, "", 200, ""},
+		{"the access key", withKey, "simulate", "notes.get", `{` + as + `}`, 403, 0, "user-42", 403, ReasonNoSimulateAsRole},
+		{"a subject out of bounds", may, "simulate", "notes.get", `{"as":{"subject":"a\nb"}}`, 400, 0, "", 400, ""},
+		{"a subject out of bounds, may not", mayNot, "simulate", "notes.get", `{"as":{"subject":"a\nb"}}`, 403, 0, "", 403, ReasonNoSimulateAsRole},
+		{"too many scopes", may, "simulate", "notes.get", `{"as":{"subject":"u","scopes":["` + strings.Repeat(`a","`, 50) + `a"]}}`, 400, 0, "", 400, ""},
+		{"an endpoint without a caller", may, "simulate", "notes.list", `{` + as + `}`, 200, 1, "", 200, ""},
+		{"a real request as a caller", may, "send", "notes.get", `{` + as + `}`, 400, 0, "", 400, ""},
+		{"a real request", may, "send", "notes.get", `{}`, 200, 1, "", 200, ""},
+		{"a cookie", may, "simulate", "notes.get", `{"cookies":{"sid":"abc"}}`, 200, 1, "", 200, ""},
+		{"a cookie in a real request", may, "send", "notes.get", `{"cookies":{"sid":"abc"}}`, 200, 1, "", 200, ""},
+		{"the session cookie of the docs", may, "simulate", "notes.get", `{"cookies":{"` + cookieName + `":"abc"}}`, 400, 0, "", 400, ""},
+		{"the session cookie of the docs over HTTPS", may, "simulate", "notes.get", `{"cookies":{"` + hostCookieName + `":"abc"}}`, 400, 0, "", 400, ""},
+		{"the session cookie of the docs in a real request", may, "send", "notes.get", `{"cookies":{"` + cookieName + `":"abc"}}`, 400, 0, "", 400, ""},
+		{"the session cookie of the docs over HTTPS in a real request", may, "send", "notes.get", `{"cookies":{"sid":"x","` + hostCookieName + `":"abc"}}`, 400, 0, "", 400, ""},
 	} {
 		simulated, sent, actions = nil, nil, nil
 		w := c.b.do("POST", "/_dovela/api/"+c.kind+"/"+c.id, c.body)
@@ -320,8 +399,8 @@ func TestConsoleChecksBeforeRunning(t *testing.T) {
 		if w.Code != c.status || runs != c.runs || len(simulated)+len(sent) != c.runs {
 			t.Errorf("%s: %d %s, %d runs; want %d and %d runs", c.name, w.Code, w.Body, runs, c.status, c.runs)
 		}
-		if len(actions) != 1 || actions[0].SimulatedAs != c.recordedAs || actions[0].Status != c.recordedState {
-			t.Errorf("%s: recorded %+v, want simulated as %q with status %d", c.name, actions, c.recordedAs, c.recordedState)
+		if len(actions) != 1 || actions[0].SimulatedAs != c.recordedAs || actions[0].Status != c.recordedState || actions[0].Reason != c.reason {
+			t.Errorf("%s: recorded %+v, want simulated as %q with status %d and reason %q", c.name, actions, c.recordedAs, c.recordedState, c.reason)
 		}
 	}
 	// The pages: the fields only for the reader who may, on the endpoint
@@ -346,6 +425,97 @@ func TestConsoleChecksBeforeRunning(t *testing.T) {
 		}
 		if c.id == "notes.get" && (strings.Count(page, `data-in="cookie"`) != 1 || !strings.Contains(page, `id="p-cookie-sid"`)) {
 			t.Errorf("%s: the cookie fields are not the one of sid", name)
+		}
+	}
+}
+
+// TestConsoleRecordsEveryExit: a simulation and a real request are recorded
+// once on every way out. A handler that panics or aborts the request ran,
+// as the caller that the reader chose: the record says so with the status
+// 500, and the panic goes on. A run that was refused or failed before the
+// handler names no caller. A 403 of the endpoint and a 403 of the docs give
+// different records.
+func TestConsoleRecordsEveryExit(t *testing.T) {
+	key := strings.Repeat("k", 32)
+	m := &model.Manifest{App: model.AppInfo{Name: "Notes"}, Simulation: model.Simulation{Safe: true}, Endpoints: []model.Endpoint{
+		{ID: "notes.get", Method: "GET", Path: "/notes/{id}", Security: "apikey", Status: 200, Simulable: true,
+			Params: []model.Param{{Name: "id", In: "path", Required: true}, {Name: "sid", In: "cookie"}}},
+	}}
+	var outcome func() (*sim.Result, error)
+	var actions []Action
+	s := &consoleSignIn{}
+	h, err := New(Config{
+		Prefix: "/_dovela", AccessKey: key, SignIn: s, ReadRoles: []string{AnyReader}, SimulateAsRoles: []string{"docs-as"},
+		Simulate: func(context.Context, string, sim.Request) (*sim.Result, error) { return outcome() },
+		Send:     func(*http.Request, string, sim.Request) (*sim.Result, error) { return outcome() },
+		OnAction: func(_ context.Context, a Action) {
+			if a.Kind == ActionSimulate || a.Kind == ActionSend {
+				actions = append(actions, a)
+			}
+		},
+	}, m, []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	may := signedIn(t, h, s, key, &Reader{Subject: "reader-1", Roles: []string{"docs-as"}})
+	mayNot := signedIn(t, h, s, key, &Reader{Subject: "viewer-1"})
+	const as = `{"path":{"id":"7"},"as":{"subject":"user-42"}}`
+	boom := any("boom")
+	for _, c := range []struct {
+		name    string
+		b       *consoleBrowser
+		kind    string
+		body    string
+		outcome func() (*sim.Result, error)
+		panics  any // the value that goes on, if any
+		status  int // of the answer of the docs; 0 when there is none
+		want    Action
+	}{
+		{"the handler aborts", may, "simulate", as, func() (*sim.Result, error) { panic(http.ErrAbortHandler) }, http.ErrAbortHandler, 0,
+			Action{Status: 500, SimulatedAs: "user-42"}},
+		{"the handler panics", may, "simulate", as, func() (*sim.Result, error) { panic(boom) }, boom, 0,
+			Action{Status: 500, SimulatedAs: "user-42"}},
+		{"a plain simulation aborts", may, "simulate", `{"path":{"id":"7"}}`, func() (*sim.Result, error) { panic(http.ErrAbortHandler) }, http.ErrAbortHandler, 0,
+			Action{Status: 500}},
+		{"a real request aborts", may, "send", `{"path":{"id":"7"}}`, func() (*sim.Result, error) { panic(http.ErrAbortHandler) }, http.ErrAbortHandler, 0,
+			Action{Status: 500}},
+		{"the endpoint answers 403", may, "simulate", as, func() (*sim.Result, error) { return &sim.Result{Status: 403}, nil }, nil, 200,
+			Action{Status: 403, SimulatedAs: "user-42"}},
+		{"the docs answer 403", mayNot, "simulate", as, func() (*sim.Result, error) { return &sim.Result{Status: 200}, nil }, nil, 403,
+			Action{Status: 403, SimulatedAs: "user-42", Reason: ReasonNoSimulateAsRole}},
+		{"a cookie refused by the runner", may, "simulate", as, func() (*sim.Result, error) { return nil, &sim.InputError{Reason: sim.ReasonCookieValue} }, nil, 400,
+			Action{Status: 400}},
+		{"a path parameter is missing", may, "simulate", as, func() (*sim.Result, error) { return nil, &sim.ParamError{Name: "id"} }, nil, 400,
+			Action{Status: 400}},
+		{"the simulation cannot start", may, "simulate", as, func() (*sim.Result, error) { return nil, context.Canceled }, nil, 500,
+			Action{Status: 500}},
+		{"the simulation ran", may, "simulate", as, func() (*sim.Result, error) { return &sim.Result{Status: 204}, nil }, nil, 200,
+			Action{Status: 204, SimulatedAs: "user-42"}},
+	} {
+		outcome, actions = c.outcome, nil
+		var w *httptest.ResponseRecorder
+		got := func() (v any) {
+			defer func() { v = recover() }()
+			w = c.b.do("POST", "/_dovela/api/"+c.kind+"/notes.get", c.body)
+			return nil
+		}()
+		if got != c.panics {
+			t.Errorf("%s: the panic that went on is %v, want %v", c.name, got, c.panics)
+		}
+		if c.status != 0 && (w == nil || w.Code != c.status) {
+			t.Errorf("%s: answered %v, want %d", c.name, w, c.status)
+		}
+		if len(actions) != 1 {
+			t.Errorf("%s: %d records, want 1: %+v", c.name, len(actions), actions)
+			continue
+		}
+		a := actions[0]
+		kind := ActionSimulate
+		if c.kind == "send" {
+			kind = ActionSend
+		}
+		if a.Kind != kind || a.Subject != map[*consoleBrowser]string{may: "reader-1", mayNot: "viewer-1"}[c.b] || a.Operation != "notes.get" || a.Status != c.want.Status || a.SimulatedAs != c.want.SimulatedAs || a.Reason != c.want.Reason {
+			t.Errorf("%s: recorded %+v, want %+v", c.name, a, c.want)
 		}
 	}
 }

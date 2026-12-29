@@ -13,7 +13,8 @@ import (
 // credential: only who (the subject of a single sign-on reader), how they
 // signed in, what operation, topic and dead letters, or task, the resulting
 // status and the client address, and the subject that a simulation ran as
-// when the reader chose one ("simulated_as").
+// when the reader chose one ("simulated_as"; with the reason
+// "no_simulate_as_role" the docs refused the choice and nothing ran).
 //
 // With the audit log on (AUDIT_LOG, WithAuditSink) the action becomes an
 // AuditEvent whose Action is "docs." followed by the kind ("docs.signin",

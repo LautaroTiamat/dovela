@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,8 +135,11 @@ func TestCookieFields(t *testing.T) {
 	var got []string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Values("Cookie")
-		// A session that is renewed with the same value, and a short echo.
+		// A session that is renewed with the same value, a short value set
+		// again, another cookie with that short value, and a short echo.
 		w.Header().Add("Set-Cookie", "sid="+secret+"; Path=/; HttpOnly")
+		w.Header().Add("Set-Cookie", "theme=dark; Path=/")
+		w.Header().Add("Set-Cookie", "mode=dark")
 		w.Header().Set("X-Theme", "is-dark-or-light")
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -158,11 +162,12 @@ func TestCookieFields(t *testing.T) {
 		if len(got) != 1 || got[0] != "sid="+secret+"; theme=dark" {
 			t.Errorf("%s: the handler saw the Cookie header %q", mode, got)
 		}
-		if h := res.Headers["Set-Cookie"]; strings.Contains(h, secret) || h != "sid="+trace.Redacted+"; Path=/; HttpOnly" {
+		// A short value is hidden in the Set-Cookie of its own cookie, and
+		// only there.
+		if h := res.Headers["Set-Cookie"]; strings.Contains(h, secret) || h != "sid="+trace.Redacted+"; Path=/; HttpOnly, theme="+trace.Redacted+"; Path=/, mode=dark" {
 			t.Errorf("%s: the result shows Set-Cookie as %q", mode, h)
 		}
-		// A value as short as "dark" is not a credential: text that only
-		// contains it stays as it is.
+		// Text that only contains a value as short as "dark" stays as it is.
 		if h := res.Headers["X-Theme"]; h != "is-dark-or-light" {
 			t.Errorf("%s: X-Theme = %q", mode, h)
 		}
@@ -193,6 +198,41 @@ func TestCookieFields(t *testing.T) {
 	}
 }
 
+// A Set-Cookie line that sets a cookie of the request to the value that the
+// request carried loses the value, whatever its length; every other line is
+// untouched.
+func TestMaskSetCookies(t *testing.T) {
+	sent := map[string]string{"sid": "4831297", "theme": "dark", "empty": "", "long": "longvalue-0001"}
+	in := []string{
+		"sid=4831297", "sid=4831297; Path=/; HttpOnly", `sid="4831297"; Secure`, " sid = 4831297 ;Path=/",
+		"sid=48312970", "sid=other", "SID=4831297", "other=4831297", "theme=dark;", "empty=", "empty=; Max-Age=0",
+		"sid", "", "=4831297", "long=longvalue-0001; Path=/", "x=1; sid=4831297",
+	}
+	want := []string{
+		"sid=" + trace.Redacted, "sid=" + trace.Redacted + "; Path=/; HttpOnly", "sid=" + trace.Redacted + "; Secure", "sid=" + trace.Redacted + ";Path=/",
+		"sid=48312970", "sid=other", "SID=4831297", "other=4831297", "theme=" + trace.Redacted + ";", "empty=", "empty=; Max-Age=0",
+		"sid", "", "=4831297", "long=" + trace.Redacted + "; Path=/", "x=1; sid=4831297",
+	}
+	kept := slices.Clone(in)
+	if got := maskSetCookies(in, sent); !slices.Equal(got, want) {
+		for i := range want {
+			if i >= len(got) || got[i] != want[i] {
+				t.Errorf("line %d (%q): got %q, want %q", i, in[i], got, want[i])
+			}
+		}
+	}
+	if !slices.Equal(in, kept) {
+		t.Error("the lines of the response were changed in place")
+	}
+	// Nothing to hide: the same lines, and none without cookies.
+	if got := maskSetCookies(in, nil); !slices.Equal(got, in) {
+		t.Errorf("without cookies: %q", got)
+	}
+	if got := maskSetCookies(nil, sent); got != nil {
+		t.Errorf("without lines: %q", got)
+	}
+}
+
 // A value that holds another one is hidden whole.
 func TestMaskCookies(t *testing.T) {
 	h := map[string]string{"Set-Cookie": "a=longvalue-0001-suffix, b=longvalue-0001", "X-Other": "nothing"}
@@ -200,4 +240,33 @@ func TestMaskCookies(t *testing.T) {
 	if h["Set-Cookie"] != "a="+trace.Redacted+", b="+trace.Redacted || h["X-Other"] != "nothing" {
 		t.Errorf("%q", h)
 	}
+}
+
+// FuzzMaskSetCookies: whatever a response sets, the masking does not panic,
+// keeps every line in its place, changes no line of another cookie, and
+// leaves no line that sets a sent cookie to the value that was sent.
+func FuzzMaskSetCookies(f *testing.F) {
+	for _, line := range []string{"sid=4831297; Path=/", `sid="4831297"`, " sid = 4831297 ;x", "sid", "=", ";", "sid=;", "theme=dark", "sid=4831297=", `"`, `sid="`, "sid=4831297;", ""} {
+		f.Add(line, "4831297")
+	}
+	f.Fuzz(func(t *testing.T, line, sent string) {
+		if sent == "" || !cookieOctets(sent) {
+			t.Skip() // not a value that the console sends
+		}
+		in := []string{line, "other=" + sent, line}
+		got := maskSetCookies(in, map[string]string{"sid": sent})
+		if len(got) != 3 || got[1] != in[1] || got[0] != got[2] || in[0] != line || in[2] != line {
+			t.Fatalf("%q with %q: %q", line, sent, got)
+		}
+		pair, _, _ := strings.Cut(got[0], ";")
+		name, value, ok := strings.Cut(pair, "=")
+		value = strings.TrimSpace(value)
+		if got[0] != line {
+			if name != "sid" || value != trace.Redacted {
+				t.Fatalf("%q with %q was changed into %q", line, sent, got[0])
+			}
+		} else if ok && strings.TrimSpace(name) == "sid" && (value == sent || value == `"`+sent+`"`) {
+			t.Fatalf("%q still shows %q", line, sent)
+		}
+	})
 }

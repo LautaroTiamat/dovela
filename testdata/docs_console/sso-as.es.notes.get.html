@@ -40,8 +40,8 @@
         
         <div class="field">
           <label for="as-subject">Simular como<span class="tag">sujeto</span></label>
-          <input id="as-subject" type="text" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
-          <p class="hint" id="as-subject-hint">Opcional. Simular se ejecuta como el llamador con este sujeto. El esquema del llamador sigue siendo &#34;simulation&#34;, y se registran tu cuenta y este sujeto. Enviar ignora estos campos.</p>
+          <input id="as-subject" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
+          <p class="hint" id="as-subject-hint">Opcional. Simular se ejecuta como el llamador con este sujeto. El esquema del llamador sigue siendo &#34;simulation&#34;, y se registran tu cuenta y este sujeto. En estos campos, Enter ejecuta Simular, y Enviar no se ejecuta mientras alguno tenga un valor.</p>
         </div>
         <div class="field">
           <label for="as-scopes">Simular como<span class="tag">scopes</span></label>
@@ -66,5 +66,5 @@
         <div class="result-empty"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg><p>La respuesta aparecerá aquí.</p></div>
       </div>
     </div>
-    <script type="application/json" id="console-data">{"as":{"claims":"claims","scopes":"scopes","subject":"sujeto","title":"Simular como"},"cookieHeader":false,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"notes.get","method":"GET","params":[{"name":"id","in":"path","field":"ID","schema":{"type":"string"},"required":true},{"name":"lang","in":"query","field":"Lang","schema":{"type":"string"}},{"name":"X-Trace","in":"header","field":"Trace","schema":{"type":"string"}}],"path":"/notes/{id}","prefix":"/_dovela","scopes":["notes:read"],"security":"apikey","simulable":true,"stream":false,"upload":null}</script>
+    <script type="application/json" id="console-data">{"as":{"claims":"claims","scopes":"scopes","send":"No se envió nada. Una solicitud real no se puede ejecutar como un llamador elegido: usa Simular, o vacía los campos de \"Simular como\" para enviar.","subject":"sujeto","title":"Simular como"},"cookieHeader":false,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"notes.get","method":"GET","params":[{"name":"id","in":"path","field":"ID","schema":{"type":"string"},"required":true},{"name":"lang","in":"query","field":"Lang","schema":{"type":"string"}},{"name":"X-Trace","in":"header","field":"Trace","schema":{"type":"string"}}],"path":"/notes/{id}","prefix":"/_dovela","scopes":["notes:read"],"security":"apikey","simulable":true,"stream":false,"upload":null}</script>
   </section>

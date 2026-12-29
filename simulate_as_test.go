@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -95,12 +96,16 @@ func TestSimulateAs(t *testing.T) {
 		t.Errorf("warnings %q", a.Warn)
 	}
 	page := c.do("GET", "/_dovela/endpoints/notes.get", nil, nil).Body.String()
-	for _, want := range []string{`id="as-subject"`, `id="as-scopes"`, `id="as-claims"`, `<label for="as-subject">`, `maxlength="512"`, `"as":{`} {
+	for _, want := range []string{`id="as-subject"`, `id="as-scopes"`, `id="as-claims"`, `<label for="as-subject">`, `"as":{`, `"send":"Nothing was sent.`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page of a reader who may lacks %q", want)
 		}
 	}
 	checkNoInlineCode(t, "notes.get", page)
+	// No limit that the browser would apply by cutting what is pasted.
+	if m := regexp.MustCompile(`<input id="as-subject"[^>]*>`).FindString(page); m == "" || strings.Contains(m, "maxlength") {
+		t.Errorf("the subject field: %q", m)
+	}
 
 	// A plain simulation of the same reader is the one of always.
 	a = consoleRun(t, c, "simulate", "notes.get", `{"path":{"id":"7"}}`)
@@ -328,9 +333,10 @@ func docsActions(logs string) []map[string]any {
 }
 
 // TestSimulateAsRecorded: the record of the simulation names the reader
-// and the subject it ran as, also when the docs refused the choice, and
-// never the scopes or the claims. Nothing else in the logs names the chosen
-// subject as an authenticated caller.
+// and the subject it ran as, also when the docs refused the choice (then
+// with the reason "no_simulate_as_role"), and never the scopes or the
+// claims. Nothing else in the logs names the chosen subject as an
+// authenticated caller.
 func TestSimulateAsRecorded(t *testing.T) {
 	const body = `{"path":{"id":"7"},"as":{"subject":"user-42","scopes":["scope-zz"],"claims":{"k":"claim-zz"}}}`
 	var logs bytes.Buffer
@@ -352,20 +358,20 @@ func TestSimulateAsRecorded(t *testing.T) {
 	want := []struct {
 		kind, method, subject string
 		status                float64
-		as                    any
+		as, reason            any
 	}{
-		{"simulate", "sso", "reader-1", 200, "user-42"},
-		{"simulate", "sso", "reader-1", 200, nil},
-		{"simulate", "sso", "viewer-1", 403, "user-42"},
-		{"simulate", "key", "", 403, "user-42"},
-		{"send", "sso", "reader-1", 400, nil},
+		{"simulate", "sso", "reader-1", 200, "user-42", nil},
+		{"simulate", "sso", "reader-1", 200, nil, nil},
+		{"simulate", "sso", "viewer-1", 403, "user-42", "no_simulate_as_role"},
+		{"simulate", "key", "", 403, "user-42", "no_simulate_as_role"},
+		{"send", "sso", "reader-1", 400, nil, nil},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d docs actions, want %d:\n%s", len(got), len(want), logs.String())
 	}
 	for i, w := range want {
 		g := got[i]
-		if g["kind"] != w.kind || g["method"] != w.method || g["subject"] != w.subject || g["operation"] != "notes.get" || g["status"] != w.status || g["simulated_as"] != w.as {
+		if g["kind"] != w.kind || g["method"] != w.method || g["subject"] != w.subject || g["operation"] != "notes.get" || g["status"] != w.status || g["simulated_as"] != w.as || g["reason"] != w.reason {
 			t.Errorf("action %d = %v, want %+v", i, g, w)
 		}
 	}
@@ -400,7 +406,8 @@ func TestSimulateAsRecorded(t *testing.T) {
 	wantEvents := []struct {
 		actor, as string
 		status    int
-	}{{"reader-1", "user-42", 200}, {"reader-1", "", 200}, {"viewer-1", "user-42", 403}}
+		reason    string
+	}{{"reader-1", "user-42", 200, ""}, {"reader-1", "", 200, ""}, {"viewer-1", "user-42", 403, "no_simulate_as_role"}}
 	var sims []AuditEvent
 	for _, e := range events {
 		if e.Action == "docs.simulate" {
@@ -414,7 +421,7 @@ func TestSimulateAsRecorded(t *testing.T) {
 	}
 	for i, w := range wantEvents {
 		e := sims[i]
-		if e.Actor != w.actor || e.Scheme != "docs-sso" || e.SimulatedAs != w.as || e.Status != w.status || e.Operation != "notes.get" {
+		if e.Actor != w.actor || e.Scheme != "docs-sso" || e.SimulatedAs != w.as || e.Status != w.status || e.Reason != w.reason || e.Operation != "notes.get" {
 			t.Errorf("event %d = %+v, want %+v", i, e, w)
 		}
 		if s := fmt.Sprintf("%+v", e); strings.Contains(s, "scope-zz") || strings.Contains(s, "claim-zz") {
@@ -431,7 +438,8 @@ func TestSimulateAsRecorded(t *testing.T) {
 			}
 		}
 	}
-	if len(lines) != 3 || lines[0]["simulated_as"] != "user-42" || lines[0]["actor"] != "reader-1" || lines[1]["simulated_as"] != nil || lines[2]["simulated_as"] != "user-42" {
+	if len(lines) != 3 || lines[0]["simulated_as"] != "user-42" || lines[0]["actor"] != "reader-1" || lines[1]["simulated_as"] != nil || lines[2]["simulated_as"] != "user-42" ||
+		lines[0]["reason"] != nil || lines[1]["reason"] != nil || lines[2]["reason"] != "no_simulate_as_role" {
 		t.Errorf("audit lines: %v", lines)
 	}
 	if strings.Contains(logs.String(), "scope-zz") || strings.Contains(logs.String(), "claim-zz") {

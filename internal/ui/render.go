@@ -347,11 +347,13 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 	p.CookieReserved = slices.ContainsFunc(ep.Params, func(q model.Param) bool { return q.In == "cookie" && reservedCookie(q.Name) })
 	if p.CanSimulateAs && ep.Simulable && p.Simulable && sim.HasCaller(ep) {
 		// Only on the pages that have the fields: the titles that app.js
-		// gives the chosen caller in the detail of the request.
+		// gives the chosen caller in the detail of the request, and what it
+		// says when the reader sends a real request with a caller typed.
 		p.SimulateAs = true
 		console["as"] = map[string]string{
 			"title": tr(p.Lang, "try.as.title"), "subject": tr(p.Lang, "try.as.subject"),
 			"scopes": tr(p.Lang, "try.as.scopes"), "claims": tr(p.Lang, "try.as.claims"),
+			"send": tr(p.Lang, "try.as.send"),
 		}
 	}
 	raw, _ := json.Marshal(console)
