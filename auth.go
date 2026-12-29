@@ -156,7 +156,7 @@ func (s *Server) authenticate(req *http.Request, a *routeAuth, ri *requestInfo) 
 	if sim.IsSimulation(req.Context()) {
 		// Simulations skip authentication (a docs session and its CSRF
 		// token stand for it) and run with the scopes the endpoint requires.
-		return Principal{Scheme: "simulation", Subject: "simulation", Scopes: slices.Clone(a.scopes)}, nil
+		return simulatedAs(req.Context(), simulationPrincipal(a)), nil
 	}
 	if a.bearer {
 		if tok, ok := bearerToken(req.Header); ok {

@@ -303,6 +303,7 @@ func New(app App, opts ...Option) (*Server, error) {
 			ReadRoles:       s.docs.ReadRoles,
 			SendRoles:       s.docs.SendRoles,
 			SimulateRoles:   s.docs.SimulateRoles,
+			SimulateAsRoles: s.docs.SimulateAsRoles,
 			DeadLetters:     dead,
 			DeadLetterRoles: s.docs.DeadLetterRoles,
 			Tasks:           tasks,

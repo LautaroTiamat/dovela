@@ -353,6 +353,7 @@ github.com/LautaroTiamat/dovela: field AuditEvent.Reason string
 github.com/LautaroTiamat/dovela: field AuditEvent.RequestID string
 github.com/LautaroTiamat/dovela: field AuditEvent.Route string
 github.com/LautaroTiamat/dovela: field AuditEvent.Scheme string
+github.com/LautaroTiamat/dovela: field AuditEvent.SimulatedAs string
 github.com/LautaroTiamat/dovela: field AuditEvent.Status int
 github.com/LautaroTiamat/dovela: field AuditEvent.Task string
 github.com/LautaroTiamat/dovela: field AuditEvent.Time time.Time
@@ -402,6 +403,7 @@ github.com/LautaroTiamat/dovela: field DocsSettings.Language string
 github.com/LautaroTiamat/dovela: field DocsSettings.Prefix string
 github.com/LautaroTiamat/dovela: field DocsSettings.ReadRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SendRoles []string
+github.com/LautaroTiamat/dovela: field DocsSettings.SimulateAsRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SimulateRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.Simulation *bool
 github.com/LautaroTiamat/dovela: field DocsSettings.TaskRoles []string

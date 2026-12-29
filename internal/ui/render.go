@@ -15,6 +15,7 @@ import (
 	"github.com/LautaroTiamat/dovela/internal/diagram"
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/model"
+	"github.com/LautaroTiamat/dovela/internal/sim"
 )
 
 // tagGroup is the sidebar and overview grouping of endpoints.
@@ -51,6 +52,11 @@ type page struct {
 	CanSimulate   bool
 	SendRoles     string
 	SimulateRoles string
+	// CanSimulateAs: the reader may choose the caller of a simulation
+	// (Config.SimulateAsRoles). SimulateAs shows the fields for it on the page
+	// of an endpoint whose simulation has a caller.
+	CanSimulateAs bool
+	SimulateAs    bool
 	// KeyLogin and SSO tell which ways of signing in the login page offers.
 	KeyLogin bool
 	SSO      bool
@@ -59,6 +65,14 @@ type page struct {
 	Console  template.JS // JSON for the try-it console
 	Example  string
 	UsedBy   map[string][]*model.Endpoint
+
+	// CookieFields are the cookie parameters of Endpoint that the console
+	// has a field for. CookieReserved: one of its cookie parameters has no
+	// field, being named like a session cookie of the docs. CookieHeader:
+	// it reads the whole Cookie header, which has no field either.
+	CookieFields   []model.Param
+	CookieReserved bool
+	CookieHeader   bool
 
 	// The dead-letter page. CanDead shows its link.
 	CanDead     bool
@@ -96,6 +110,7 @@ func (d *docs) page(r *http.Request, s *session, titleKey, active string) *page 
 		p.CSRF = maskToken(s.csrf)
 		p.Reader = s.reader
 		p.CanSend, p.CanSimulate = allowed(s, d.cfg.SendRoles), allowed(s, d.cfg.SimulateRoles)
+		p.CanSimulateAs = p.CanSimulate && maySimulateAs(s, d.cfg.SimulateAsRoles)
 		p.SendRoles, p.SimulateRoles = withRoles(d.cfg.SendRoles), withRoles(d.cfg.SimulateRoles)
 		p.CanDead, p.CanTasks = d.deadAllowed(s), d.tasksAllowed(s)
 	}
@@ -322,10 +337,24 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 		"file": len(ep.FileTypes) > 0, "upload": ep.UploadTypes,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
 		"cookies": curlCookies(ep),
-		// The whole Cookie header has no field either: "Copy as cURL" reads
-		// it from $COOKIE.
+		// The whole Cookie header has no field: "Copy as cURL" reads it from
+		// $COOKIE.
 		"cookieHeader": slices.ContainsFunc(ep.Params, model.Param.CookieHeader),
 		"flow":         d.consoleFlow(ep, p.Lang),
+	}
+	p.CookieFields = consoleCookies(ep)
+	p.CookieHeader = slices.ContainsFunc(ep.Params, model.Param.CookieHeader)
+	p.CookieReserved = slices.ContainsFunc(ep.Params, func(q model.Param) bool { return q.In == "cookie" && reservedCookie(q.Name) })
+	if p.CanSimulateAs && ep.Simulable && p.Simulable && sim.HasCaller(ep) {
+		// Only on the pages that have the fields: the titles that app.js
+		// gives the chosen caller in the detail of the request, and what it
+		// says when the reader sends a real request with a caller typed.
+		p.SimulateAs = true
+		console["as"] = map[string]string{
+			"title": tr(p.Lang, "try.as.title"), "subject": tr(p.Lang, "try.as.subject"),
+			"scopes": tr(p.Lang, "try.as.scopes"), "claims": tr(p.Lang, "try.as.claims"),
+			"send": tr(p.Lang, "try.as.send"),
+		}
 	}
 	raw, _ := json.Marshal(console)
 	p.Console = template.JS(raw)

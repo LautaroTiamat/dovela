@@ -1,0 +1,31 @@
+<section id="try" class="section">
+    <h2 class="h-section"><a class="anchor" href="#try">Try it</a></h2>
+    <p class="muted">Send makes a real request to this server, and shows what happened inside. Simulate runs the same request inside a transaction that is always rolled back.</p>
+    <div class="console-card">
+      <form class="console" id="console" novalidate>
+        <div class="console-url" aria-live="off">
+          <span class="method m-post">POST</span>
+          <output id="console-url" class="console-url-text">/raw</output>
+        </div>
+        
+        
+        <p class="hint console-note" id="cookies-hint"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#lock"/></svg><span>This endpoint reads the whole Cookie header. The console has no field for it and sends no cookie. Copy the request as cURL and set the cookies there.</span></p>
+        
+        
+        
+        
+        <div class="console-actions">
+          <button type="submit" class="btn btn-primary" data-action="send"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg>Send</button>
+          <button type="button" class="btn" data-action="simulate"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#flask"/></svg>Simulate</button>
+          <button type="button" class="btn btn-ghost" data-action="curl" data-js><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#terminal"/></svg>Copy as cURL</button>
+          <span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>
+        </div>
+        
+        
+      </form>
+      <div class="result" id="result" aria-live="polite" aria-busy="false">
+        <div class="result-empty"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg><p>The response will appear here.</p></div>
+      </div>
+    </div>
+    <script type="application/json" id="console-data">{"cookieHeader":true,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"session.raw","method":"POST","params":[{"name":"Cookie","in":"header","field":"Raw","schema":{"type":"string"}}],"path":"/raw","prefix":"/_dovela","scopes":null,"security":"none","simulable":true,"stream":false,"upload":null}</script>
+  </section>

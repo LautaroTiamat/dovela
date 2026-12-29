@@ -1,0 +1,55 @@
+<section id="try" class="section">
+    <h2 class="h-section"><a class="anchor" href="#try">Probar</a></h2>
+    <p class="muted">Enviar hace una solicitud real a este servidor y muestra qué pasó por dentro. Simular ejecuta la misma solicitud dentro de una transacción que siempre se revierte.</p>
+    <div class="console-card">
+      <form class="console" id="console" novalidate>
+        <div class="console-url" aria-live="off">
+          <span class="method m-get">GET</span>
+          <output id="console-url" class="console-url-text">/notes/{id}</output>
+        </div>
+        
+        <div class="field">
+          <label for="p-path-id"><code>id</code><span class="tag">ruta</span><span class="tag tag-req">obligatorio</span></label>
+          <input id="p-path-id" data-in="path" data-name="id" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-required="true">
+        </div>
+        
+        <div class="field">
+          <label for="p-query-lang"><code>lang</code><span class="tag">consulta</span></label>
+          <input id="p-query-lang" data-in="query" data-name="lang" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        
+        <div class="field">
+          <label for="p-header-X-Trace"><code>X-Trace</code><span class="tag">cabecera</span></label>
+          <input id="p-header-X-Trace" data-in="header" data-name="X-Trace" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        
+        
+        
+        
+        
+        <div class="field">
+          <label for="api-key">API key<span class="tag">X-API-Key</span></label>
+          <div class="pw">
+            <input id="api-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="api-key-hint">
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="Mostrar la clave" title="Mostrar la clave" aria-pressed="false"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#eye"/></svg></button>
+          </div>
+          <p class="hint" id="api-key-hint">Se guarda solo en la memoria de esta pestaña; nunca se almacena.</p>
+        </div>
+        
+        
+        
+        <div class="console-actions">
+          <button type="submit" class="btn btn-primary" data-action="send"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg>Enviar</button>
+          <button type="button" class="btn" data-action="simulate"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#flask"/></svg>Simular</button>
+          <button type="button" class="btn btn-ghost" data-action="curl" data-js><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#terminal"/></svg>Copiar como cURL</button>
+          <span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>
+        </div>
+        
+        
+      </form>
+      <div class="result" id="result" aria-live="polite" aria-busy="false">
+        <div class="result-empty"><svg class="i" aria-hidden="true" focusable="false"><use href="/_dovela/assets/icons.svg?v=ASSET#send"/></svg><p>La respuesta aparecerá aquí.</p></div>
+      </div>
+    </div>
+    <script type="application/json" id="console-data">{"cookieHeader":false,"cookies":null,"file":false,"flow":[],"hasBody":false,"header":"X-API-Key","id":"notes.get","method":"GET","params":[{"name":"id","in":"path","field":"ID","schema":{"type":"string"},"required":true},{"name":"lang","in":"query","field":"Lang","schema":{"type":"string"}},{"name":"X-Trace","in":"header","field":"Trace","schema":{"type":"string"}}],"path":"/notes/{id}","prefix":"/_dovela","scopes":["notes:read"],"security":"apikey","simulable":true,"stream":false,"upload":null}</script>
+  </section>
