@@ -260,3 +260,94 @@ func TestErrorTextEveryLayer(t *testing.T) {
 		t.Errorf("unexpected errors: %v", res.Diagnostics)
 	}
 }
+
+// TestErrorTextOfTheModule: an error that the module declares with a
+// constant text holds nothing internal, although its type is error. Its
+// text is not reported; the text of any other error value still is.
+func TestErrorTextOfTheModule(t *testing.T) {
+	t.Parallel()
+	const e = "domain.ErrNoteNotFound"
+	cases := []stmtCase{
+		// Not reported: the text is a constant of the module.
+		{"error of the domain", `_ = ` + e + `.WithDetail(domain.ErrISBN.Error())`, 0, "", ""},
+		{"error of the package", `_ = ` + e + `.WithField("isbn", errChecksum.Error())`, 0, "", ""},
+		{"declared with fmt.Errorf", `_ = ` + e + `.WithDetail("locked: " + domain.ErrLocked.Error())`, 0, "", ""},
+		{"formatted", `_ = ` + e + `.WithDetail(fmt.Sprintf("%v (%d)", domain.ErrISBN, id))`, 0, "", ""},
+		{"printed", `_ = ` + e + `.WithDetail(fmt.Sprint(domain.ErrISBN))`, 0, "", ""},
+		{"made in place", `_ = ` + e + `.WithDetail(errors.New("the ISBN is not valid").Error())`, 0, "", ""},
+		{"through a variable", "detail := domain.ErrISBN.Error()\n\t_ = " + e + ".WithDetail(detail)", 0, "", ""},
+		// Reported: the text is not a constant, or the analyzer does not
+		// see where the value comes from.
+		{"declared with a format", `_ = ` + e + `.WithDetail(domain.ErrWrapped.Error())`, 1, "", ""},
+		{"declared with a call", `_ = ` + e + `.WithDetail(errOpened.Error())`, 1, "", ""},
+		{"made in place from a value", `_ = ` + e + `.WithDetail(errors.New(name).Error())`, 1, "", ""},
+		{"copy in a local variable", "cause := domain.ErrISBN\n\t_ = " + e + ".WithDetail(cause.Error())", 1, "", ""},
+		{"result of a function of the domain", `_ = ` + e + `.WithDetail(domain.CheckISBN(name).Error())`, 1, "", ""},
+		{"error of a package outside the layers", `_ = ` + e + `.WithDetail(validate.ErrEmpty.Error())`, 1, "", ""},
+		{"error of another module", `_ = ` + e + `.WithDetail(driver.ErrBusy.Error())`, 1, "", ""},
+		{"another module, formatted", `_ = ` + e + `.WithDetail(fmt.Sprintf("%v", driver.ErrBusy))`, 1, "", ""},
+	}
+	f, extra := errorTextApp(t)
+	f["internal/domain/isbn.go"] = `package domain
+
+import (
+	"errors"
+	"fmt"
+)
+
+// The errors of an ISBN.
+var (
+	// ErrISBN is a wrong ISBN.
+	ErrISBN = errors.New("the ISBN is not valid")
+	// ErrLocked is a locked note.
+	ErrLocked = fmt.Errorf("the note is locked")
+	// ErrWrapped carries another error.
+	ErrWrapped = fmt.Errorf("check: %w", ErrISBN)
+)
+
+// CheckISBN checks an ISBN.
+func CheckISBN(s string) error {
+	if s == "" {
+		return ErrISBN
+	}
+	return nil
+}
+`
+	f[memory] += "\nvar (\n\terrChecksum = errors.New(\"the checksum is wrong\")\n\terrOpened   = open()\n)\n\nfunc open() error { return nil }\n"
+	f["internal/validate/validate.go"] += "\n// ErrEmpty is an empty value.\nvar ErrEmpty = errors.New(\"empty\")\n"
+	f.Replace(t, "internal/validate/validate.go", "package validate\n", "package validate\n\nimport \"errors\"\n")
+	f["third_party/driver/driver.go"] += "\n// ErrBusy is a busy connection.\nvar ErrBusy = errors.New(\"driver: busy on host db-1\")\n"
+	f.Replace(t, "third_party/driver/driver.go", "package driver\n", "package driver\n\nimport \"errors\"\n")
+	res := runStmts(t, f, memory, errorTextParams, "DOV706", cases, extra...)
+	want := 0
+	for _, c := range cases {
+		want += c.want
+	}
+	if got := diagnosticsOf(res, "DOV706"); len(got) != want {
+		t.Errorf("%d DOV706 diagnostics in the application, want %d: %v", len(got), want, got)
+	}
+}
+
+// A call can give a function all its arguments, f(g()): the rule finds no
+// text in the results of g, and reads the other arguments as before.
+func TestErrorTextWithTupleArguments(t *testing.T) {
+	t.Parallel()
+	const e = "domain.ErrNoteNotFound"
+	const extra = `
+func pair() (string, string) { return "note_gone", "The note is gone." }
+
+func format() (string, error) { return "%v", errors.New("x") }
+
+func faultAndText() (*fault.Error, string) { return domain.ErrNoteNotFound, "detail" }
+`
+	cases := []stmtCase{
+		{"field from one call", `_ = ` + e + `.WithField(pair())`, 0, "", ""},
+		{"constructor from one call", `_ = fault.NotFound(pair())`, 0, "", ""},
+		{"format and operand from one call", `_ = ` + e + `.WithDetail(fmt.Sprintf(format()))`, 0, "", ""},
+		{"method expression from one call", `_ = (*fault.Error).WithDetail(faultAndText())`, 0, "", ""},
+		{"error text next to such a call", `_ = ` + e + `.WithField(pair()).WithDetail(err.Error())`, 1, "through WithDetail,", ""},
+	}
+	f, lines := errorTextApp(t)
+	f[memory] += extra
+	runStmts(t, f, memory, errorTextParams, "DOV706", cases, lines...)
+}

@@ -254,7 +254,7 @@ A simulation runs an endpoint from the docs UI (`/_dovela`). It runs inside a tr
 
 Handlers can call `dovela.Simulating(ctx)` to disable other side effects, such as e-mails or payments. Jobs published to the [queue](JOBS.md) and messages stored in the outbox are rolled back with everything else.
 
-A simulation rolls back only what runs in the unit of work. The analyzer can find database access that the unit of work does not cover: a query outside the outbound layer (rule DOV501) or a statement on a sqlx or pgx handle (rule DOV502). The overview page of the docs then lists those places. The page of each endpoint that reaches one of them shows a notice with the places, and the result of its simulation carries a warning. To remove the notice, move the access to an outbound adapter and start it with `Conn(ctx, db)`. To keep a simulation away from the endpoint, mark its handler with `//dovela:nosimulate`.
+A simulation rolls back only what runs in the unit of work. The analyzer can find database access that the unit of work does not cover: a query outside the outbound layer (rule DOV501) or a statement on a sqlx or pgx handle (rule DOV502). The overview page of the docs then lists those places. The page of each endpoint that reaches one of them shows a notice with the places, and the result of its simulation carries a warning when the request reached the handler. To remove the notice, move the access to an outbound adapter and start it with `Conn(ctx, db)`. To keep a simulation away from the endpoint, mark its handler with `//dovela:nosimulate`.
 
 ## Several databases
 

@@ -1247,7 +1247,7 @@ var phrases = map[string]map[string]string{
 		"Some outbound adapters bypass the request's unit of work:":                      "Algunos adaptadores de salida evitan la unidad de trabajo de la solicitud:",
 		sim.WarnTruncated:          "La traza se recortó: hubo demasiados spans o consultas.",
 		sim.WarnNoSQL:              "No se capturó SQL. Registra la instrumentación de la base de datos (con GORM: gormdovela.Instrument).",
-		sim.WarnOutsideUnitOfWork:  "Este endpoint llega a código de base de datos fuera de la unidad de trabajo. Lo que ese código escribió no se revirtió.",
+		sim.WarnOutsideUnitOfWork:  "Este endpoint llega a código de base de datos fuera de la unidad de trabajo. Si ese código se ejecutó, lo que escribió no se revirtió.",
 		sim.WarnRollbackFailed:     "No se pudo confirmar la reversión. Los cambios nunca se confirmaron, así que la base de datos los descarta; el log del servidor tiene la causa.",
 		"Created.":                 "Creado.",
 		"Done; no content.":        "Listo; sin contenido.",

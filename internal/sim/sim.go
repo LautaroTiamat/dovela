@@ -139,7 +139,12 @@ func Run(ctx context.Context, handler http.Handler, begin BeginFunc, ep *model.E
 		return nil, ErrNotSimulable
 	}
 	res, err := execute(ctx, handler, begin, ep, req, "127.0.0.1:0")
-	if err == nil && res != nil && len(ep.SimulationWarnings) > 0 {
+	// The places of ep.SimulationWarnings are in code that the handler
+	// reaches. Generated code opens the span of the inbound layer right
+	// before it calls the handler, so a request that was refused earlier (an
+	// input that does not validate, a body that is not JSON) has none, and
+	// none of that code ran.
+	if err == nil && res != nil && len(ep.SimulationWarnings) > 0 && reached(res.Spans, trace.LayerInbound) {
 		res.Warnings = append(res.Warnings, WarnOutsideUnitOfWork)
 	}
 	return res, err
@@ -306,8 +311,10 @@ const (
 	WarnRollbackFailed = "The rollback could not be confirmed. The changes were never committed, so the database discards them; the server log has the cause."
 	// WarnOutsideUnitOfWork: the analyzer found database access that the
 	// unit of work does not cover in code that the endpoint reaches (rules
-	// DOV501 and DOV502). The endpoint page names the places.
-	WarnOutsideUnitOfWork = "This endpoint reaches database code outside the unit of work. What that code wrote was not rolled back."
+	// DOV501 and DOV502). The endpoint page names the places. A simulation
+	// carries it when the request reached the handler; whether that code
+	// then ran depends on the path that the request took.
+	WarnOutsideUnitOfWork = "This endpoint reaches database code outside the unit of work. If that code ran, what it wrote was not rolled back."
 )
 
 // warnings explains gaps in a trace. Missing SQL is reported only when the

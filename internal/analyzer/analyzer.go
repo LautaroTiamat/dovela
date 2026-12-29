@@ -160,6 +160,10 @@ type analysis struct {
 	outsideDB []outsideUse
 	// handleUse caches usesHandle (handles.go); it is made on first use.
 	handleUse map[*types.Var]bool
+	// cookieWrites caches writesSetCookie by function (cookierules.go).
+	cookieWrites map[*types.Func]bool
+	// plainErrors caches plainError (errortext.go); it is made on first use.
+	plainErrors map[*types.Var]bool
 }
 
 // Run analyzes the module that contains opts.Dir.

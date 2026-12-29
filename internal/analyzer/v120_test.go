@@ -109,14 +109,25 @@ func v120Of(d analyzer.Diagnostic) v120Diagnostic {
 }
 
 // v120Dropped are the diagnostics of v1.2.0 that this version does not
-// report, on purpose: false warnings that v1.3.0 fixes. Each one is a
-// decision recorded in the changelog, and each is named here by its test and
-// its place, so that no other diagnostic can go the same way unseen.
-var v120Dropped = []struct{ test, rule, pos, why string }{
-	{"TestSQLTextBuilders", "DOV701", "internal/memory/store.go:277:21",
+// report, on purpose: false reports that v1.3.0 fixes. Each one is a
+// decision recorded in the changelog, and each is named here by its test (or
+// its subtest), its severity and its place, so that no other diagnostic can
+// go the same way unseen.
+var v120Dropped = []struct{ test, severity, rule, pos, why string }{
+	{"TestSQLTextBuilders", "warning", "DOV701", "internal/memory/store.go:277:21",
 		"the name of a pgx prepared statement is not SQL text; the SQL argument of Prepare is checked instead"},
-	{"TestSQLRunnerIsFollowed", "DOV701", "internal/memory/store.go:387:32",
+	{"TestSQLRunnerIsFollowed", "warning", "DOV701", "internal/memory/store.go:387:32",
 		"text joined with an unexported package-level variable that only holds constants is not built from values"},
+	// A GORM hook of a model of the outbound layer that queries its own
+	// parameter: GORM passes it the handle of the statement that runs the
+	// hook, and that statement is checked where it starts.
+	{"TestGormHooksInAnAdapter/hook_on_its_parameter", "error", "DOV500", "internal/memory/store.go:46:2", "a query of a hook on its parameter"},
+	{"TestGormHooksInAnAdapter/every_hook", "error", "DOV500", "internal/memory/store.go:46:2", "a query of a hook on its parameter"},
+	{"TestGormHooksInAnAdapter/every_hook", "error", "DOV500", "internal/memory/store.go:51:2", "a query of a hook on its parameter"},
+	{"TestGormHooksInAnAdapter/hook_that_hands_its_handle_on", "error", "DOV500", "internal/memory/store.go:45:63",
+		"the hook passes its parameter on; the method that gets it is still reported"},
+	{"TestGormHooksInAnAdapter/hook_called_with_a_raw_handle", "error", "DOV500", "internal/memory/store.go:46:2",
+		"a query of a hook on its parameter; the call that passes the raw handle is still reported"},
 }
 
 // v120Gone reports whether the diagnostic d of v1.2.0, of the application
@@ -128,7 +139,7 @@ func v120Gone(test string, d v120Diagnostic) bool {
 		return true
 	}
 	for _, g := range v120Dropped {
-		if g.test == test && g.rule == d.Rule && g.pos == d.Pos && d.Severity == "warning" {
+		if (g.test == test || strings.HasPrefix(test, g.test+"/")) && g.rule == d.Rule && g.pos == d.Pos && g.severity == d.Severity {
 			return true
 		}
 	}
@@ -177,10 +188,10 @@ func keptFromV120(t *testing.T, f testmod.Files, gomodExtra []string, res *analy
 	}
 	v120.compared[key] = true
 	v120.mu.Unlock()
-	// The test that runs names the application: the name in the file is that
-	// of the first test that recorded it, and several tests can share one.
-	test, _, _ := strings.Cut(t.Name(), "/")
-	for _, problem := range v120Compare(test, want.Diagnostics, res.Diagnostics) {
+	// The test that runs names the application, with its subtest if it has
+	// one: the name in the file is that of the first test that recorded it,
+	// and several tests can share one.
+	for _, problem := range v120Compare(t.Name(), want.Diagnostics, res.Diagnostics) {
 		t.Errorf("against v1.2.0: %s", problem)
 	}
 }
@@ -313,19 +324,31 @@ func TestV120Compare(t *testing.T) {
 	if got := v120Compare("TestV120Compare", []v120Diagnostic{v120Of(gone)}, nil); len(got) != 0 {
 		t.Errorf("the unknown-directive error of csrfsafe must be allowed to go: %q", got)
 	}
-	// A false warning that this version fixes may go, where it is named
-	// and nowhere else; an error never goes that way.
+	// A false report that this version fixes may go, where it is named and
+	// nowhere else: in its test or its subtest, with its severity. A
+	// warning that is named does not let an error go, and a subtest that is
+	// named does not let the diagnostic of another subtest go.
 	for _, g := range v120Dropped {
-		d := v120Diagnostic{Severity: "warning", Rule: g.rule, Pos: g.pos, Message: "m"}
+		d := v120Diagnostic{Severity: g.severity, Rule: g.rule, Pos: g.pos, Message: "m"}
 		if got := v120Compare(g.test, []v120Diagnostic{d}, nil); len(got) != 0 || g.why == "" {
 			t.Errorf("%s at %s is not allowed to go: %q", g.rule, g.pos, got)
+		}
+		if got := v120Compare(g.test+"/a_subtest", []v120Diagnostic{d}, nil); len(got) != 0 {
+			t.Errorf("%s at %s is not allowed to go in a subtest: %q", g.rule, g.pos, got)
 		}
 		if got := v120Compare("TestOther", []v120Diagnostic{d}, nil); len(got) != 1 {
 			t.Errorf("%s at %s may go in another test", g.rule, g.pos)
 		}
-		d.Severity = "error"
+		if top, _, sub := strings.Cut(g.test, "/"); sub {
+			if got := v120Compare(top+"/another_subtest", []v120Diagnostic{d}, nil); len(got) != 1 {
+				t.Errorf("%s at %s may go in another subtest of %s", g.rule, g.pos, top)
+			}
+		}
+		if d.Severity = "error"; g.severity == "error" {
+			d.Severity = "warning"
+		}
 		if got := v120Compare(g.test, []v120Diagnostic{d}, nil); len(got) != 1 {
-			t.Errorf("an error at %s may go", g.pos)
+			t.Errorf("a diagnostic of another severity at %s may go", g.pos)
 		}
 	}
 }

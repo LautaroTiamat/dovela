@@ -617,11 +617,16 @@ func (a *analysis) checkUnitOfWork() {
 			return true
 		})
 		// Parameters of non-method helpers (db *gorm.DB) are the caller's
-		// responsibility: every call that passes a *gorm.DB is checked below.
-		// Outside the outbound layer, so is the parameter of a GORM hook
-		// (BeforeCreate, AfterFind...): GORM passes it the handle of the
-		// statement that runs the hook.
-		if fd.decl.Recv == nil || !outbound && gormHook(fn) {
+		// responsibility: every call that passes a *gorm.DB, to a function
+		// or to a method, is checked below. So is the parameter of a GORM
+		// hook (BeforeCreate, AfterFind...): GORM passes it the handle of
+		// the statement that runs the hook, and that statement is checked
+		// where it starts. Outside the outbound layer the parameter of every
+		// method is the caller's as well: a scope (func (f Filter) Scope(db
+		// *gorm.DB) *gorm.DB), a GormValue, a method that a hook hands its
+		// handle to. In an outbound adapter a method starts its queries from
+		// gormdovela.Conn, as release v1.2.0 required.
+		if fd.decl.Recv == nil || !outbound || gormHook(fn) {
 			for _, f := range fd.decl.Type.Params.List {
 				for _, name := range f.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok && isGormDB(v.Type()) {
@@ -724,6 +729,14 @@ func (a *analysis) checkUnitOfWork() {
 				if sel.Sel.Name == "WithContext" || sel.Sel.Name == "Session" {
 					return true // building a handle is not an access; its use is checked
 				}
+				if !outbound && sel.Sel.Name == "DB" && (a.usesSQL || !runsStatementOn(info, fd.decl.Body, x)) {
+					// DB() runs nothing: a health check takes the *sql.DB
+					// to ping it. The statements on that *sql.DB are those
+					// of the database/sql check, which runs in a module
+					// that uses sqldovela; in any other, a statement that
+					// this function runs on it is reported here.
+					return true
+				}
 				root := chainRoot(sel.X)
 				if reported[root.Pos()] || a.safeChain(info, sel.X, safeVars) {
 					return true
@@ -734,6 +747,40 @@ func (a *analysis) checkUnitOfWork() {
 			return true
 		})
 	}
+}
+
+// runsStatementOn reports whether body runs a statement on the *sql.DB that
+// call, a call of (*gorm.DB).DB, returns: a variable gets the result, and the
+// body calls one of sqlRunners on that variable.
+func runsStatementOn(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
+	var v *types.Var
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Rhs) == 1 && ast.Unparen(x.Rhs[0]) == call {
+				v = assignedVar(info, x.Lhs[0])
+			}
+		case *ast.ValueSpec:
+			if len(x.Values) == 1 && ast.Unparen(x.Values[0]) == call {
+				v, _ = info.Defs[x.Names[0]].(*types.Var)
+			}
+		}
+		return v == nil
+	})
+	if v == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && !found {
+			if sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && sqlRunners[sel.Sel.Name] {
+				id, _ := ast.Unparen(sel.X).(*ast.Ident)
+				found = id != nil && info.Uses[id] == v
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // gormHooks are the names of the methods that GORM calls on a model around a

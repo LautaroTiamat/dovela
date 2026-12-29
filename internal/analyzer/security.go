@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
@@ -101,7 +102,7 @@ func (r *Route) identifierInputs() []string {
 			if !ok {
 				continue // a list, a map or a basic value has no named fields
 			}
-			for _, name := range bodyIdentifiers(st, map[*types.Struct]bool{}) {
+			for _, name := range bodyIdentifiers(st) {
 				out = append(out, "the body field "+name)
 			}
 		}
@@ -110,37 +111,91 @@ func (r *Route) identifierInputs() []string {
 }
 
 // bodyIdentifiers returns the JSON names of the fields of st, a body struct,
-// that are named like an identifier, by their JSON name or their Go name:
-// its own exported fields and those that encoding/json promotes from its
-// embedded structs. Fields of nested structs are not top-level fields.
-func bodyIdentifiers(st *types.Struct, open map[*types.Struct]bool) []string {
-	if open[st] {
-		return nil
+// that are named like an identifier, by their JSON name or their Go name.
+// The fields are those that encoding/json reads at the top of the body: the
+// exported fields of the struct, then those of its embedded structs, level by
+// level. A field of an embedded struct that a field of a level above hides
+// is not one of them, and neither are two fields of one level with the same
+// name, unless exactly one has a JSON name. Fields of nested structs are not
+// top-level fields.
+func bodyIdentifiers(st *types.Struct) []string {
+	type field struct {
+		v      *types.Var
+		tagged bool
 	}
-	open[st] = true
-	defer delete(open, st)
 	var out []string
-	for i := 0; i < st.NumFields(); i++ {
-		f := st.Field(i)
-		name, opts, _ := strings.Cut(reflect.StructTag(st.Tag(i)).Get("json"), ",")
-		if name == "-" && opts == "" {
-			continue
-		}
-		if f.Embedded() && name == "" {
-			if es, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
-				out = append(out, bodyIdentifiers(es, open)...)
+	taken := map[string]bool{}          // names of the levels above
+	visited := map[*types.Struct]bool{} // a struct is read at its first level only
+	level, count := []*types.Struct{st}, map[*types.Struct]int{st: 1}
+	for len(level) > 0 {
+		var next []*types.Struct
+		nextCount := map[*types.Struct]int{}
+		var names []string
+		found := map[string][]field{}
+		for _, s := range level {
+			if visited[s] {
 				continue
 			}
+			visited[s] = true
+			for i := 0; i < s.NumFields(); i++ {
+				f := s.Field(i)
+				name, opts, _ := strings.Cut(reflect.StructTag(s.Tag(i)).Get("json"), ",")
+				if name == "-" && opts == "" {
+					continue
+				}
+				if f.Embedded() && name == "" {
+					if es, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
+						if nextCount[es]++; nextCount[es] == 1 {
+							next = append(next, es)
+						}
+						continue
+					}
+				}
+				if !f.Exported() {
+					continue
+				}
+				fl := field{v: f, tagged: name != ""}
+				if name == "" {
+					name = f.Name()
+				}
+				if _, ok := found[name]; !ok {
+					names = append(names, name)
+				}
+				found[name] = append(found[name], fl)
+				if count[s] > 1 {
+					// The struct is embedded twice at this level: its
+					// fields cancel each other.
+					found[name] = append(found[name], fl)
+				}
+			}
 		}
-		if !f.Exported() || !holdsIdentifier(f.Type()) {
-			continue
+		for _, name := range names {
+			if taken[name] {
+				continue
+			}
+			taken[name] = true
+			fields := found[name]
+			if len(fields) > 1 {
+				var tagged []field
+				for _, fl := range fields {
+					if fl.tagged {
+						tagged = append(tagged, fl)
+					}
+				}
+				fields = tagged
+			}
+			if len(fields) != 1 {
+				continue
+			}
+			f := fields[0].v
+			if !holdsIdentifier(f.Type()) || otherSystem(name) || otherSystem(f.Name()) {
+				continue
+			}
+			if identifierName(name) || identifierName(f.Name()) {
+				out = append(out, name)
+			}
 		}
-		if name == "" {
-			name = f.Name()
-		}
-		if identifierName(name) || identifierName(f.Name()) {
-			out = append(out, name)
-		}
+		level, count = next, nextCount
 	}
 	return out
 }
@@ -153,11 +208,20 @@ var notIdentifiers = map[string]bool{
 	"request": true, "trace": true, "span": true, "correlation": true,
 }
 
-// identifierName reports whether the name of a parameter or of a field is
-// that of the identifier of a resource: its last word is id, ids, uuid or
-// uuids (customer_id, accountID, IDs, order-uuid), and the word before it
-// is not one of notIdentifiers.
-func identifierName(name string) bool {
+// otherSystems are the words that, before "id" in a field of a body, name
+// the identifier that another system or an authority gave to something: a
+// tax_id or an external_id is data of the resource that the body describes,
+// not the address of a resource of this application. In the query the same
+// names stay identifiers: GET /customers?external_id= looks a resource up.
+var otherSystems = map[string]bool{
+	"tax": true, "vat": true, "fiscal": true, "national": true, "passport": true,
+	"external": true, "legacy": true, "idempotency": true,
+}
+
+// identifierWord returns the word before the last one of name when the last
+// one is id, ids, uuid or uuids (customer_id, accountID, IDs, order-uuid),
+// "" when it is the only word.
+func identifierWord(name string) (before string, ok bool) {
 	// nameWords reads the s of IDs as the start of a word.
 	for _, plural := range []string{"IDs", "UUIDs"} {
 		if rest, ok := strings.CutSuffix(name, plural); ok {
@@ -167,13 +231,31 @@ func identifierName(name string) bool {
 	words := nameWords(name)
 	n := len(words)
 	if n == 0 {
-		return false
+		return "", false
 	}
 	switch words[n-1] {
 	case "id", "ids", "uuid", "uuids":
-		return n == 1 || !notIdentifiers[words[n-2]]
+		if n > 1 {
+			before = words[n-2]
+		}
+		return before, true
 	}
-	return false
+	return "", false
+}
+
+// identifierName reports whether the name of a parameter or of a field is
+// that of the identifier of a resource: its last word is id, ids, uuid or
+// uuids, and the word before it is not one of notIdentifiers.
+func identifierName(name string) bool {
+	before, ok := identifierWord(name)
+	return ok && !notIdentifiers[before]
+}
+
+// otherSystem reports whether name is that of an identifier of another
+// system (see otherSystems).
+func otherSystem(name string) bool {
+	before, ok := identifierWord(name)
+	return ok && otherSystems[before]
 }
 
 // holdsIdentifier reports whether a value of type t, or the elements of a
@@ -200,7 +282,8 @@ func holdsIdentifier(t types.Type) bool {
 // decides nothing: _ = s.owns(ctx, id) checks no one. A call that keeps a
 // result, as in u, _ := s.current(ctx), is not in the set, because the value
 // that is kept can carry the caller; neither is the call of a function
-// without results, which can only panic or record.
+// without results, which can only panic or record, the call of a method
+// that returns its receiver, or a call that gets the address of a value.
 func thrownAway(info *types.Info, body ast.Node) map[*ast.Ident]bool {
 	var out map[*ast.Ident]bool
 	add := func(e ast.Expr) {
@@ -209,8 +292,27 @@ func thrownAway(info *types.Info, body ast.Node) map[*ast.Ident]bool {
 			return
 		}
 		fn := namedFunc(info, call.Fun)
-		if fn == nil || fn.Type().(*types.Signature).Results().Len() == 0 {
+		if fn == nil {
 			return
+		}
+		sig := fn.Type().(*types.Signature)
+		if sig.Results().Len() == 0 {
+			return
+		}
+		// The call works through its receiver (q.mine(ctx) returns q, a
+		// builder that keeps the caller) or fills a value that it was given
+		// (_ = load(ctx, &sub)): the results are dropped, the work is not.
+		if recv := sig.Recv(); recv != nil {
+			for i := 0; i < sig.Results().Len(); i++ {
+				if types.Identical(deref(sig.Results().At(i).Type()), deref(recv.Type())) {
+					return
+				}
+			}
+		}
+		for _, arg := range call.Args {
+			if u, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && u.Op == token.AND {
+				return
+			}
 		}
 		if id := calleeIdent(call.Fun); id != nil {
 			if out == nil {

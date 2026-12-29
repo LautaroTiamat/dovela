@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -422,4 +423,228 @@ func TestSimulationNoticeAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gormMore adds to the stub of GORM the methods that the tests below call.
+func gormMore(f testmod.Files) testmod.Files {
+	f["third_party/gorm/more.go"] = `package gorm
+
+import "database/sql"
+
+// Create is a stub statement.
+func (db *DB) Create(value any) *DB { return db }
+
+// Name is a stub: the name of the dialect.
+func (db *DB) Name() string { return "" }
+
+// DB is a stub: the *sql.DB of the handle.
+func (db *DB) DB() (*sql.DB, error) { return nil, nil }
+`
+	return f
+}
+
+// placesOf returns, for each diagnostic, the text of its line from its
+// column on, cut at the first of the characters of until.
+func placesOf(f testmod.Files, ds []analyzer.Diagnostic, until string) []string {
+	var out []string
+	for _, d := range ds {
+		text := strings.Split(f[d.Pos.Filename], "\n")[d.Pos.Line-1][d.Pos.Column-1:]
+		if i := strings.IndexAny(text, until); i >= 0 {
+			text = text[:i]
+		}
+		out = append(out, d.Pos.Filename+": "+text)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestHandleParametersOfMethods: outside the outbound layer, the *gorm.DB
+// that a method receives is the handle of its caller: a scope, a GormValue,
+// a method that a hook hands its handle to. None of them queries the
+// database on its own, so none is reported (DOV501). The caller is, where it
+// passes a raw handle.
+func TestHandleParametersOfMethods(t *testing.T) {
+	t.Parallel()
+	f := gormMore(gormUseCase(t, `
+func (s *Service) live(ctx context.Context) {
+	f := domain.NoteFilter{Live: true}
+	_ = f.Scope(gormdovela.Conn(ctx, s.db))
+}
+
+func (s *Service) liveRaw() {
+	f := domain.NoteFilter{Live: true}
+	_ = f.Scope(s.db)
+}
+`))
+	f["internal/domain/filter.go"] = `package domain
+
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
+// NoteFilter selects notes.
+type NoteFilter struct {
+	// Live selects the notes that are not archived.
+	Live bool
+}
+
+// Scope adds the filter to a query.
+func (f NoteFilter) Scope(db *gorm.DB) *gorm.DB { return db.Where("live = ?", f.Live) }
+
+// Money is an amount.
+type Money int64
+
+// GormValue writes the amount for the dialect of the handle.
+func (Money) GormValue(ctx context.Context, db *gorm.DB) string { return db.Name() }
+
+// AfterCreate records the new note.
+func (n *Note) AfterCreate(tx *gorm.DB) error { return n.audit(tx) }
+
+func (n *Note) audit(tx *gorm.DB) error {
+	tx.Create(&Note{})
+	return nil
+}
+`
+	res := runGorm(t, f)
+	got := diagnosticsOf(res, "DOV501")
+	if want := []string{app + ": s.db"}; !slices.Equal(placesOf(f, got, ")"), want) {
+		t.Errorf("DOV501 at %q, want %q: %v", placesOf(f, got, ")"), want, got)
+	}
+	if len(res.Diagnostics) != len(got) {
+		t.Errorf("diagnostics: %v", res.Diagnostics)
+	}
+}
+
+// The same for database/sql: a method of a handler that receives a *sql.DB
+// runs its statements on the handle of its caller.
+func TestSQLHandleParametersOfMethods(t *testing.T) {
+	t.Parallel()
+	f := sqlUseCase(t)
+	f[rest] += `
+func (h *NoteHandler) count(ctx context.Context, db *sql.DB) { _, _ = db.ExecContext(ctx, "UPDATE notes SET seen = 1") }
+
+func (h *NoteHandler) countAll(ctx context.Context) { h.count(ctx, h.db) }
+`
+	res := runSQL(t, f)
+	got := diagnosticsOf(res, "DOV501")
+	if want := []string{rest + ": h.db"}; !slices.Equal(placesOf(f, got, ")"), want) {
+		t.Errorf("DOV501 at %q, want %q: %v", placesOf(f, got, ")"), want, got)
+	}
+	if len(res.Diagnostics) != len(got) {
+		t.Errorf("diagnostics: %v", res.Diagnostics)
+	}
+}
+
+// In an outbound adapter a method still starts its queries from Conn: the
+// handle that it receives is checked as in v1.2.0 (DOV500).
+func TestHandleParametersOfAdapterMethods(t *testing.T) {
+	t.Parallel()
+	f := gormStore(t, "", "\nfunc (s *Store) with(db *gorm.DB) { db.First(nil) }\n")
+	res := runGorm(t, f)
+	if got := diagnosticsOf(res, "DOV500"); len(got) != 1 || got[0].Severity != analyzer.Error || len(res.Diagnostics) != 1 {
+		t.Errorf("diagnostics: %v, want one DOV500", res.Diagnostics)
+	}
+	f = sqlNotes(t, "", "\nfunc (s *Store) with(ctx context.Context, db *sql.DB) { _, _ = db.ExecContext(ctx, \"DELETE FROM notes\") }\n", true)
+	res = runSQL(t, f)
+	if got := diagnosticsOf(res, "DOV500"); len(got) != 1 || got[0].Severity != analyzer.Error || len(res.Diagnostics) != 1 {
+		t.Errorf("diagnostics: %v, want one DOV500", res.Diagnostics)
+	}
+}
+
+// TestGormHooksInAnAdapter: GORM passes a hook of a model the handle of the
+// statement that runs it, and that statement is checked where it starts. A
+// hook of a model of the outbound layer that queries its parameter is
+// therefore not reported, and simulations stay on (v1.2.0 gave DOV500).
+// Everything else in and around a hook is still DOV500.
+func TestGormHooksInAnAdapter(t *testing.T) {
+	t.Parallel()
+	const row = "\ntype row struct {\n\tID int64\n\tdb *gorm.DB\n}\n"
+	for name, c := range map[string]struct {
+		extra string
+		want  []string // where DOV500 starts
+	}{
+		"hook on its parameter": {"\nfunc (b *row) AfterCreate(tx *gorm.DB) error {\n\ttx.Create(&row{})\n\treturn nil\n}\n", nil},
+		"every hook": {"\nfunc (b *row) BeforeSave(tx *gorm.DB) error {\n\ttx.First(b)\n\treturn nil\n}\n" +
+			"\nfunc (b *row) AfterFind(tx *gorm.DB) error {\n\ttx.Where(\"id\", b.ID).First(b)\n\treturn nil\n}\n", nil},
+		"hook on another handle":       {"\nfunc (b *row) AfterCreate(tx *gorm.DB) error {\n\tb.db.Create(&row{})\n\treturn nil\n}\n", []string{"b.db.Create"}},
+		"hook that changes its handle": {"\nfunc (b *row) AfterCreate(tx *gorm.DB) error {\n\ttx = b.db\n\ttx.Create(&row{})\n\treturn nil\n}\n", []string{"tx.Create"}},
+		"hook called with a raw handle": {"\nfunc (b *row) BeforeSave(tx *gorm.DB) error {\n\ttx.First(b)\n\treturn nil\n}\n" +
+			"\nfunc (s *Store) save(b *row) error { return b.BeforeSave(s.db) }\n", []string{"s.db"}},
+		// A limit: the method that a hook hands its handle to is a method
+		// of the adapter like any other.
+		"hook that hands its handle on": {"\nfunc (b *row) AfterCreate(tx *gorm.DB) error { return b.audit(tx) }\n" +
+			"\nfunc (b *row) audit(tx *gorm.DB) error {\n\ttx.Create(&row{})\n\treturn nil\n}\n", []string{"tx.Create"}},
+		"method with the name of a hook": {"\nfunc (b *row) AfterCreate(tx *gorm.DB, n int) error {\n\ttx.Create(&row{})\n\treturn nil\n}\n", []string{"tx.Create"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := gormMore(gormStore(t, "", row+c.extra))
+			res := runGorm(t, f)
+			got := diagnosticsOf(res, "DOV500")
+			var want []string
+			for _, w := range c.want {
+				want = append(want, memory+": "+w)
+			}
+			if !slices.Equal(placesOf(f, got, "()"), want) {
+				t.Errorf("DOV500 at %q, want %q: %v", placesOf(f, got, "()"), want, got)
+			}
+			if len(res.Diagnostics) != len(got) {
+				t.Errorf("diagnostics: %v", res.Diagnostics)
+			}
+			if safe := res.Manifest != nil && res.Manifest.Simulation.Safe; safe != (len(want) == 0) {
+				t.Errorf("simulation.safe is %v with %d places", safe, len(want))
+			}
+		})
+	}
+}
+
+// TestGormSQLHandleOutsideTheOutboundLayer: (*gorm.DB).DB runs nothing. A
+// health check that takes the *sql.DB of a raw handle to ping it is not
+// reported (DOV501); a function that runs a statement on it is, once.
+func TestGormSQLHandleOutsideTheOutboundLayer(t *testing.T) {
+	t.Parallel()
+	cases := []stmtCase{
+		{"health check", "sqlDB, err := s.db.DB()\n\tif err != nil {\n\t\treturn\n\t}\n\t_ = sqlDB.PingContext(ctx)", 0, "", ""},
+		{"settings of the pool", "sqlDB, _ := s.db.DB()\n\tsqlDB.SetMaxOpenConns(4)", 0, "", ""},
+		{"declared with var", "var sqlDB, _ = s.db.DB()\n\t_ = sqlDB.Ping()", 0, "", ""},
+		{"statement on the result", "sqlDB, _ := s.db.DB()\n\t_, _ = sqlDB.ExecContext(ctx, \"DELETE FROM notes\")", 1, outsideMessage, outsideHint},
+		{"statement on a result declared with var", "var sqlDB, _ = s.db.DB()\n\t_, _ = sqlDB.ExecContext(ctx, \"DELETE FROM notes\")", 1, "", ""},
+	}
+	t.Run("GORM alone", func(t *testing.T) {
+		t.Parallel()
+		at := map[string]string{"statement on the result": "s.db.DB", "statement on a result declared with var": "s.db.DB"}
+		runStmtsAt(t, gormMore(gormUseCase(t, "")), app, "ctx context.Context, s *Service", "DOV501", slices.Clone(cases), at,
+			"require gorm.io/gorm v1.0.0", "replace gorm.io/gorm => ./third_party/gorm",
+			"require github.com/LautaroTiamat/dovela/contrib/gormdovela v1.0.0",
+			"replace github.com/LautaroTiamat/dovela/contrib/gormdovela => ./third_party/gormdovela")
+	})
+	// With sqldovela in the module, the rule of database/sql reports the
+	// statement itself, and DB() is not reported a second time.
+	t.Run("GORM and sqldovela", func(t *testing.T) {
+		t.Parallel()
+		f := gormMore(gormUseCase(t, ""))
+		for p, content := range sqlDovelaStub {
+			f["third_party/sqldovela/"+p] = content
+		}
+		f.Replace(t, app, "\t\"gorm.io/gorm\"\n", "\t\"github.com/LautaroTiamat/dovela/contrib/sqldovela\"\n\t\"gorm.io/gorm\"\n")
+		f[app] += "\nvar _ = sqldovela.Conn\n"
+		at := map[string]string{"statement on the result": "sqlDB.ExecContext", "statement on a result declared with var": "sqlDB.ExecContext"}
+		runStmtsAt(t, f, app, "ctx context.Context, s *Service", "DOV501", slices.Clone(cases), at,
+			"require gorm.io/gorm v1.0.0", "replace gorm.io/gorm => ./third_party/gorm",
+			"require github.com/LautaroTiamat/dovela/contrib/gormdovela v1.0.0",
+			"replace github.com/LautaroTiamat/dovela/contrib/gormdovela => ./third_party/gormdovela",
+			"require github.com/LautaroTiamat/dovela/contrib/sqldovela v1.0.0",
+			"replace github.com/LautaroTiamat/dovela/contrib/sqldovela => ./third_party/sqldovela")
+	})
+	// In an adapter, DB() on the raw handle stays the error of v1.2.0.
+	t.Run("adapter", func(t *testing.T) {
+		t.Parallel()
+		f := gormMore(gormStore(t, "", "\nfunc (s *Store) ping(ctx context.Context) error {\n\tsqlDB, err := s.db.DB()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn sqlDB.PingContext(ctx)\n}\n"))
+		res := runGorm(t, f)
+		if got := diagnosticsOf(res, "DOV500"); len(got) != 1 || len(res.Diagnostics) != 1 {
+			t.Errorf("diagnostics: %v, want one DOV500", res.Diagnostics)
+		}
+	})
 }

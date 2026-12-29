@@ -43,6 +43,9 @@ func (a *analysis) setsCookie(r *Route) bool {
 	if !r.Response {
 		return false
 	}
+	if a.cookieWrites == nil {
+		a.cookieWrites = map[*types.Func]bool{}
+	}
 	seen := map[*types.Func]bool{}
 	stack := []*types.Func{r.Method.Origin()}
 	for len(stack) > 0 && len(seen) < maxCookieWalk {
@@ -56,7 +59,13 @@ func (a *analysis) setsCookie(r *Route) bool {
 		if fd == nil || fd.decl.Body == nil || a.layer(f) != model.LayerInbound {
 			continue
 		}
-		if writesSetCookie(fd.pkg.TypesInfo, fd.decl.Body) {
+		// Many endpoints share a helper: its body is read once.
+		writes, ok := a.cookieWrites[f]
+		if !ok {
+			writes = writesSetCookie(fd.pkg.TypesInfo, fd.decl.Body)
+			a.cookieWrites[f] = writes
+		}
+		if writes {
 			return true
 		}
 		if _, ok := a.calleesMemo[f]; !ok {
@@ -98,11 +107,15 @@ func writesSetCookie(info *types.Info, body ast.Node) bool {
 			}
 		case *ast.CallExpr:
 			sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
-			if !ok || len(x.Args) == 0 || sel.Sel.Name != "Set" && sel.Sel.Name != "Add" {
+			if !ok || sel.Sel.Name != "Set" && sel.Sel.Name != "Add" {
 				return true
 			}
-			if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && isHTTPHeaderMethod(fn) && named(paramArgs(info, x)[0]) {
-				found = true
+			// A method expression has no argument left for the name when a
+			// call gives all of them: http.Header.Set(f()).
+			if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && isHTTPHeaderMethod(fn) {
+				if args := paramArgs(info, x); len(args) > 0 && named(args[0]) {
+					found = true
+				}
 			}
 		case *ast.AssignStmt:
 			for _, l := range x.Lhs {

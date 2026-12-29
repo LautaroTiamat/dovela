@@ -346,3 +346,24 @@ func TestCookieRulesTogether(t *testing.T) {
 		t.Errorf("%d diagnostics, want the two of the sign-out: %v", got, res.Diagnostics)
 	}
 }
+
+// A call can give a method expression all its arguments, as in
+// http.Header.Set(three()), so no argument is left to name the header. The
+// rule reads such a call as one that names no cookie.
+func TestHeaderCallsWithTupleArguments(t *testing.T) {
+	t.Parallel()
+	const decls = `
+func three() (http.Header, string, string) { return http.Header{}, "Set-Cookie", "session=1" }
+
+func two() (string, string) { return "Set-Cookie", "session=1" }
+`
+	cases := []handlerCase{
+		{name: "method expression with every argument from one call", route: "POST", out: response,
+			body: "http.Header.Set(three())\n\treturn dovela.Response[Note]{}, nil"},
+		{name: "method with both arguments from one call", route: "POST", out: response,
+			body: "hd, _, _ := three()\n\thd.Add(two())\n\treturn dovela.Response[Note]{Header: hd}, nil"},
+		{name: "method expression that names the header", route: "POST", out: response,
+			body: "hd, _, _ := three()\n\thttp.Header.Set(hd, \"Set-Cookie\", \"session=1\")\n\treturn dovela.Response[Note]{Header: hd}, nil", want: w704},
+	}
+	runHandlers(t, withIdempotencyDocs(t, testmod.Base()), []string{"DOV704"}, cases, decls)
+}

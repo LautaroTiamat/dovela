@@ -311,3 +311,156 @@ func TestForeignHandlesLeaveDatabaseSQL(t *testing.T) {
 		t.Errorf("simulation %+v", res.Manifest.Simulation)
 	}
 }
+
+// TestForeignHandleAsQueryInterface: a handle that becomes a query interface
+// runs the statements of the code that receives it (queries.New(r.pool), the
+// DBTX of sqlc), so it is reported where it is passed. A parameter stays the
+// caller's, and an interface without a statement method is no query handle.
+func TestForeignHandleAsQueryInterface(t *testing.T) {
+	t.Parallel()
+	const extra = `
+// querier is the interface of generated queries.
+type querier interface{ Query(args ...any) error }
+
+type queries struct{ db querier }
+
+func newQueries(db querier) *queries { return &queries{db: db} }
+
+func (q *queries) purge(ctx context.Context) error { return q.db.Query(ctx, "DELETE FROM notes") }
+
+// execer is the interface of queries generated for database/sql.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func newSQLQueries(db execer) int { return 0 }
+
+// queryerx is an interface of sqlx.
+type queryerx interface{ Queryx(args ...any) error }
+
+func selectAll(q queryerx) {}
+
+type pinger interface{ Ping(args ...any) error }
+
+func check(p pinger) {}
+
+func keep(v any) {}
+
+// newStore gets the pool from its caller.
+func newStore(pool *pgxpool.Pool) *queries { return newQueries(pool) }
+`
+	cases := []stmtCase{
+		// Reported.
+		{"pool handed to generated queries", `_ = newQueries(s.pool).purge(ctx)`, 1, "on *pgxpool.Pool,", "//dovela:nosimulate"},
+		{"connection handed to generated queries", `_ = newQueries(s.conn)`, 1, "on *pgx.Conn,", ""},
+		{"sqlx handle handed to queries of database/sql", `_ = newSQLQueries(s.dbx)`, 1, "on *sqlx.DB,", "sqldovela.Conn(ctx, db.DB)"},
+		{"sqlx handle as an interface of sqlx", `selectAll(s.dbx)`, 1, "on *sqlx.DB,", ""},
+		{"copy of the handle of the adapter", "p := s.pool\n\t_ = newQueries(p)", 1, "", ""},
+		// Not reported: the handle is the caller's.
+		{"parameter handed on", `_ = newQueries(pool)`, 0, "", ""},
+		{"constructor that hands its parameter on", `_ = newStore(s.pool)`, 0, "", ""},
+		// Not reported: no query handle.
+		{"interface without a statement method", `check(s.pool)`, 0, "", ""},
+		{"any", `keep(s.pool)`, 0, "", ""},
+	}
+	at := map[string]string{
+		"pool handed to generated queries":              "s.pool",
+		"connection handed to generated queries":        "s.conn",
+		"sqlx handle handed to queries of database/sql": "s.dbx",
+		"sqlx handle as an interface of sqlx":           "s.dbx",
+		"copy of the handle of the adapter":             "p)",
+	}
+	f, lines := handleApp(t, extra, true)
+	f.Replace(t, "third_party/sqlx/sqlx.go", "import \"context\"\n\n// DB is a stub handle.\ntype DB struct{}", "import (\n\t\"context\"\n\t\"database/sql\"\n)\n\n// DB is a stub handle.\ntype DB struct{ *sql.DB }")
+	res := runStmtsAt(t, f, memory, handleParams, "DOV502", cases, at, lines...)
+	if got := diagnosticsOf(res, "DOV502"); len(got) != 5 {
+		t.Errorf("%d DOV502 diagnostics in the application, want 5 (newStore gets none): %v", len(got), got)
+	}
+	if !res.Manifest.Simulation.Safe {
+		t.Errorf("simulations are off: %+v", res.Manifest.Simulation)
+	}
+}
+
+// TestForeignHandleOwners: the handles of the caller. The parameter of a
+// function literal is the handle of whoever calls the literal, as in the
+// callbacks of pgx; a copy of a parameter and the variable of a range over a
+// list of them are the parameter still. A variable or a parameter that gets
+// a handle of the adapter is not the caller's.
+func TestForeignHandleOwners(t *testing.T) {
+	t.Parallel()
+	const extra = `
+func viaCopy(ctx context.Context, pool *pgxpool.Pool) {
+	p := pool
+	_ = p.Exec(ctx, "DELETE FROM notes")
+}
+
+func each(ctx context.Context, pools ...*pgxpool.Pool) {
+	for _, p := range pools {
+		_ = p.Exec(ctx, "SELECT 1")
+	}
+}
+
+func first(ctx context.Context, pools []*pgxpool.Pool) { _ = pools[0].Exec(ctx, "SELECT 1") }
+
+func stored(pools ...*pgxpool.Pool) int { return len(pools) }
+
+// shared is a pool of the adapter, whoever sets it.
+var shared *pgxpool.Pool
+
+// afterConnect is the callback of a pool: a method builds it.
+func (s *Store) afterConnect() func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error { return conn.Query(ctx, "SET search_path TO notes") }
+}
+`
+	cases := []stmtCase{
+		// Not reported: the handle is the caller's.
+		{"parameter of a callback", "cb := func(ctx context.Context, c *pgx.Conn) error { return c.Query(ctx, \"SET search_path TO notes\") }\n\t_ = cb", 0, "", ""},
+		{"copy of a parameter", "p := pool\n\t_ = p.Exec(ctx, \"DELETE FROM notes\")", 0, "", ""},
+		{"copy of a copy", "p := pool\n\tq := p\n\t_ = q.Exec(ctx, \"DELETE FROM notes\")", 0, "", ""},
+		{"variable declared first", "var p *pgxpool.Pool\n\tp = pool\n\t_ = p.Exec(ctx, \"DELETE FROM notes\")", 0, "", ""},
+		{"range over a list parameter", "for _, p := range pools {\n\t\t_ = p.Exec(ctx, \"SELECT 1\")\n\t}", 0, "", ""},
+		{"element of a list parameter", `_ = pools[0].Exec(ctx, "SELECT 1")`, 0, "", ""},
+		{"list passed on", `each(ctx, pools...)`, 0, "", ""},
+		{"list passed to a helper that reads an element", `first(ctx, pools)`, 0, "", ""},
+		{"parameter passed in a list", `each(ctx, pool)`, 0, "", ""},
+		{"stored by a function with a list", `_ = stored(s.pool, s.pool)`, 0, "", ""},
+		// Reported: the handle of the adapter, in the function or passed.
+		{"copy that gets the handle of the adapter", "p := pool\n\tp = s.pool\n\t_ = p.Exec(ctx, \"DELETE FROM notes\")", 1, "", ""},
+		{"parameter that gets the handle of the adapter", "pool = s.pool\n\t_ = pool.Exec(ctx, \"DELETE FROM notes\")", 1, "", ""},
+		{"handle of the adapter in a function literal", "_ = func() error { return s.conn.Query(ctx, \"SELECT 1\") }()", 1, "", ""},
+		{"package-level variable that gets a parameter", "shared = pool\n\t_ = shared.Exec(ctx, \"DELETE FROM notes\")", 1, "", ""},
+		{"passed to a helper that copies it", `viaCopy(ctx, s.pool)`, 1, "", ""},
+		{"passed in a list", `each(ctx, s.pool)`, 1, "", ""},
+		{"second of a list", `each(ctx, pool, s.pool)`, 1, "", ""},
+	}
+	at := map[string]string{
+		"copy that gets the handle of the adapter":      "p.Exec",
+		"parameter that gets the handle of the adapter": "pool.Exec",
+		"package-level variable that gets a parameter":  "shared.Exec",
+		"passed to a helper that copies it":             "s.pool",
+		"passed in a list":                              "s.pool",
+		"second of a list":                              "s.pool",
+	}
+	f, lines := handleApp(t, extra, true)
+	res := runStmtsAt(t, f, memory, handleParams+", pools []*pgxpool.Pool", "DOV502", cases, at, lines...)
+	if got := diagnosticsOf(res, "DOV502"); len(got) != 7 {
+		t.Errorf("%d DOV502 diagnostics in the application, want 7 (the helpers and the callback of the method get none): %v", len(got), got)
+	}
+}
+
+// A call can give a function all its arguments, f(g()): the rule reads the
+// handle of a method expression, and nothing from the results of g.
+func TestForeignHandlesWithTupleArguments(t *testing.T) {
+	t.Parallel()
+	const extra = `
+func poolAnd() (*pgxpool.Pool, context.Context, string) { return nil, context.Background(), "DELETE FROM notes" }
+
+func ctxAndPool() (context.Context, *pgxpool.Pool) { return context.Background(), nil }
+`
+	cases := []stmtCase{
+		{"method expression with every argument from one call", `_ = (*pgxpool.Pool).Exec(poolAnd())`, 1, "on *pgxpool.Pool,", ""},
+		{"helper with every argument from one call", `purgePool(ctxAndPool())`, 0, "", ""},
+	}
+	f, lines := handleApp(t, handleHelpers+extra, true)
+	runStmts(t, f, memory, handleParams, "DOV502", cases, lines...)
+}

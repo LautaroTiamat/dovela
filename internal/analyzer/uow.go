@@ -154,9 +154,9 @@ func returnsContext(t types.Type) bool {
 // names them, so that the docs console can say where a simulation is not
 // covered.
 type outsideUse struct {
-	pos  token.Pos
-	fn   *types.Func
-	rule string
+	fn *types.Func
+	// text is the entry of the manifest: "file:line Func (rule)".
+	text string
 }
 
 // outsideLayerHint is the hint of DOV501 for a query on a raw handle.
@@ -172,21 +172,17 @@ func (a *analysis) outsideLayer(pos token.Pos, fn *types.Func, hint string) {
 // maxOutsidePerEndpoint bounds the places that one endpoint lists.
 const maxOutsidePerEndpoint = 10
 
-// noteOutside records a place that rule reports in fn.
+// noteOutside records a place that rule reports in fn. The text of the entry
+// is made here, once, and not for every endpoint that reaches the place.
 func (a *analysis) noteOutside(pos token.Pos, fn *types.Func, rule string) {
-	a.outsideDB = append(a.outsideDB, outsideUse{pos: pos, fn: fn, rule: rule})
-}
-
-// outsideText is the entry of the manifest for u: "file:line Func (rule)".
-func (a *analysis) outsideText(u outsideUse) string {
-	return a.source(u.pos) + " " + u.fn.Name() + " (" + u.rule + ")"
+	a.outsideDB = append(a.outsideDB, outsideUse{fn: fn, text: a.source(pos) + " " + fn.Name() + " (" + rule + ")"})
 }
 
 // outsideWarnings returns every recorded place, sorted and without repeats.
 func (a *analysis) outsideWarnings() []string {
 	var out []string
 	for _, u := range a.outsideDB {
-		out = append(out, a.outsideText(u))
+		out = append(out, u.text)
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
@@ -221,7 +217,7 @@ func (a *analysis) outsideFor(r *Route) []string {
 	var out []string
 	for _, u := range a.outsideDB {
 		if seen[u.fn] {
-			out = append(out, a.outsideText(u))
+			out = append(out, u.text)
 		}
 	}
 	sort.Strings(out)

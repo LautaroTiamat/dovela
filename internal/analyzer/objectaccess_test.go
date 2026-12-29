@@ -1,6 +1,7 @@
 package analyzer_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -245,6 +246,236 @@ func each(check func(context.Context, int64) error) error { return nil }
 				if d.Rule != "DOV700" {
 					t.Errorf("unexpected diagnostic: %s", d)
 				}
+			}
+		})
+	}
+}
+
+// TestObjectAccessBodyFields: the fields of a body that DOV700 reads are
+// those that encoding/json reads at its top, and an identifier that another
+// system gave (tax_id, external_id) is data of the resource, not the address
+// of one. In the query the same name looks a resource up, and is reported.
+func TestObjectAccessBodyFields(t *testing.T) {
+	t.Parallel()
+	w := map[string]int{"DOV700": 1}
+	body := func(typ string) string { return "Body " + typ + " `body:\"\"`" }
+	cases := []handlerCase{
+		// Not reported: identifiers of another system.
+		{name: "tax_id and external_id", route: "POST", directives: bearerRoute, fields: body("Customer")},
+		{name: "other names of another system", route: "POST", directives: bearerRoute, fields: body("Registration")},
+		{name: "another system by the Go name", route: "POST", directives: bearerRoute, fields: body("Imported")},
+		// Not reported: fields that encoding/json does not read.
+		{name: "embedded field hidden by a flag", route: "POST", directives: bearerRoute, fields: body("Shadows")},
+		{name: "two embedded fields with one name", route: "POST", directives: bearerRoute, fields: body("Twice")},
+		{name: "embedded twice", route: "POST", directives: bearerRoute, fields: body("Diamond")},
+		// Reported.
+		{name: "query external_id", route: "GET", directives: bearerRoute, fields: "Value string `query:\"external_id\"`", want: w},
+		{name: "tax_id next to account_id", route: "POST", directives: bearerRoute, fields: body("Invoice"), want: w},
+		{name: "embedded field that hides a deeper one", route: "POST", directives: bearerRoute, fields: body("Outer"), want: w},
+		{name: "two embedded fields, one with a JSON name", route: "POST", directives: bearerRoute, fields: body("Tagged"), want: w},
+		{name: "recursive body", route: "POST", directives: bearerRoute, fields: body("Node"), want: w},
+	}
+	tag := func(name string) string { return " `json:\"" + name + "\"`" }
+	decls := `
+// Customer is a new customer.
+type Customer struct {
+	// Name is the name.
+	Name string` + tag("name") + `
+	// TaxID is the number that the tax office gave.
+	TaxID string` + tag("tax_id") + `
+	// ExternalID is the identifier in the system of the caller.
+	ExternalID string` + tag("external_id") + `
+}
+
+// Registration is a new company.
+type Registration struct {
+	// VATID is the VAT number.
+	VATID string` + tag("vat_id") + `
+	// NationalID is the number of an identity card.
+	NationalID string` + tag("nationalId") + `
+	// FiscalID is the fiscal number.
+	FiscalID string` + tag("fiscal-id") + `
+	// PassportID is the number of a passport.
+	PassportID string` + tag("passport_id") + `
+	// LegacyIDs are the identifiers in the old system.
+	LegacyIDs []string` + tag("legacy_ids") + `
+	// IdempotencyID tells a retry from a new request.
+	IdempotencyID string` + tag("idempotency_id") + `
+}
+
+// Imported comes from another system.
+type Imported struct {
+	// ExternalID is the identifier there.
+	ExternalID string` + tag("ref") + `
+	// TaxUUID is the number of the tax office.
+	TaxUUID string
+}
+
+// Invoice is a new invoice.
+type Invoice struct {
+	// TaxID is the number that the tax office gave.
+	TaxID string` + tag("tax_id") + `
+	// AccountID is the account that pays.
+	AccountID int64` + tag("account_id") + `
+}
+
+// Keyed has an identifier.
+type Keyed struct {
+	// ID is the identifier.
+	ID string` + tag("id") + `
+}
+
+// Shadows hides the identifier of Keyed with a flag.
+type Shadows struct {
+	Keyed
+	// ID says whether to return an identifier.
+	ID bool` + tag("id") + `
+}
+
+// Owner names an owner.
+type Owner struct {
+	// OwnerID is the owner.
+	OwnerID string` + tag("owner_id") + `
+}
+
+// Holder names an owner too.
+type Holder struct {
+	// HolderID is the owner.
+	HolderID string` + tag("owner_id") + `
+}
+
+// Twice gets owner_id from two structs: encoding/json reads neither.
+type Twice struct {
+	Owner
+	Holder
+}
+
+// Left embeds Owner.
+type Left struct{ Owner }
+
+// Right embeds Owner.
+type Right struct{ Owner }
+
+// Diamond gets Owner on two ways: encoding/json reads neither.
+type Diamond struct {
+	Left
+	Right
+}
+
+// Deep has a flag named like an identifier.
+type Deep struct {
+	// OwnerID says whether the owner is returned.
+	OwnerID bool` + tag("owner_id") + `
+}
+
+// Middle hides the flag of Deep with an identifier.
+type Middle struct {
+	Deep
+	// OwnerID is the owner.
+	OwnerID string` + tag("owner_id") + `
+}
+
+// Outer embeds Middle.
+type Outer struct{ Middle }
+
+// Plain names an owner without a JSON name.
+type Plain struct {
+	// OwnerID is the owner.
+	OwnerID string
+}
+
+// Named gives another field the same name.
+type Named struct {
+	// Subject is the owner.
+	Subject string` + tag("OwnerID") + `
+}
+
+// Tagged gets OwnerID from two structs: the one with the JSON name wins.
+type Tagged struct {
+	Plain
+	Named
+}
+
+// Node embeds a pointer to itself.
+type Node struct {
+	*Node
+	// ParentID is the parent.
+	ParentID int64` + tag("parent_id") + `
+}
+`
+	res := runHandlers(t, testmod.Base(), []string{"DOV700"}, cases, decls)
+	var messages []string
+	for _, d := range diagnosticsOf(res, "DOV700") {
+		messages = append(messages, d.Message)
+	}
+	for name, part := range map[string]string{
+		"query external_id":                         " by the query parameter external_id but",
+		"tax_id next to account_id":                 " by the body field account_id but",
+		"embedded field that hides a deeper one":    " by the body field owner_id but",
+		"two embedded fields, one with a JSON name": " by the body field OwnerID but",
+		"recursive body":                            " by the body field parent_id but",
+	} {
+		if !slices.ContainsFunc(messages, func(m string) bool { return strings.Contains(m, part) }) {
+			t.Errorf("%s: no DOV700 message with %q in %q", name, part, messages)
+		}
+	}
+}
+
+// TestObjectAccessWorkKept: a call whose results are dropped still counts as
+// a read of the caller when its work is kept elsewhere: a method that
+// returns its receiver (a builder), or a function that fills a value whose
+// address it gets. v1.2.0 accepted both.
+func TestObjectAccessWorkKept(t *testing.T) {
+	t.Parallel()
+	const helpers = `
+type scope struct{ subject string }
+
+func (q *scope) mine(ctx context.Context) *scope {
+	p, _ := dovela.PrincipalFrom(ctx)
+	q.subject = p.Subject
+	return q
+}
+
+func (q scope) with(ctx context.Context) (scope, error) {
+	p, _ := dovela.PrincipalFrom(ctx)
+	q.subject = p.Subject
+	return q, nil
+}
+
+func load(ctx context.Context, sub *string) error {
+	p, _ := dovela.PrincipalFrom(ctx)
+	*sub = p.Subject
+	return nil
+}
+
+func (s *Service) owns(ctx context.Context, id int64, strict bool) error {
+	if p, ok := dovela.PrincipalFrom(ctx); !ok || p.Subject == "" {
+		return domain.ErrNoteNotFound
+	}
+	return nil
+}
+`
+	for name, c := range map[string]struct {
+		body string
+		want int
+	}{
+		"builder that returns its receiver":     {"q := &scope{}\n\tq.mine(ctx)\n\t_ = q", 0},
+		"builder by value":                      {"q := scope{}\n\t_, _ = q.with(ctx)", 0},
+		"function that fills a value":           {"var sub string\n\t_ = load(ctx, &sub)\n\t_ = sub", 0},
+		"function that fills a value, bare":     {"var sub string\n\tload(ctx, &sub)", 0},
+		"check with another result, thrown":     {"_ = s.owns(ctx, id, true)", 1},
+		"check with a value argument, deferred": {"strict := true\n\tdefer s.owns(ctx, id, strict)", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, rest, "//dovela:route GET", "//dovela:security bearer\n//dovela:route GET")
+			f.Replace(t, app, "\t\"example.com/notes/internal/ports\"\n", "\t\"example.com/notes/internal/ports\"\n\t\"github.com/LautaroTiamat/dovela\"\n")
+			f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\t"+c.body+"\n\treturn s.store.Find(ctx, id)")
+			f[app] += helpers
+			res := run(t, f)
+			if got := diagnosticsOf(res, "DOV700"); len(got) != c.want || len(res.Diagnostics) != c.want {
+				t.Fatalf("%d DOV700 diagnostics, want %d: %v", len(got), c.want, res.Diagnostics)
 			}
 		})
 	}

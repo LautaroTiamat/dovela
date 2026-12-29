@@ -94,11 +94,12 @@ func (a *analysis) checkSQLUnitOfWork() {
 		info := fd.pkg.TypesInfo
 		// Parameters of non-method helpers (func migrate(db *sql.DB)) are the
 		// caller's responsibility, as with GORM: every call that passes a
-		// *sql.DB is checked below.
+		// *sql.DB, to a function or to a method, is checked below. Outside
+		// the outbound layer the parameter of a method is the caller's too.
 		trusted := map[*types.Var]bool{}
 		ctxs := contexts{}
 		ctxs.params(info, fd.decl.Type)
-		if fd.decl.Recv == nil {
+		if fd.decl.Recv == nil || !outbound {
 			for _, f := range fd.decl.Type.Params.List {
 				for _, name := range f.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok && isSQLDB(v.Type()) {

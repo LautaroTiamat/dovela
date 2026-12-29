@@ -254,7 +254,7 @@ Una simulación ejecuta un endpoint desde la interfaz de documentación (`/_dove
 
 Los handlers pueden llamar a `dovela.Simulating(ctx)` para desactivar otros efectos secundarios, como correos o pagos. Los trabajos publicados en la [cola](JOBS.md) y los mensajes guardados en el outbox se deshacen junto con todo lo demás.
 
-Una simulación solo deshace lo que se ejecuta en la unidad de trabajo. El analizador puede encontrar accesos a la base de datos que la unidad de trabajo no cubre: una consulta fuera de la capa de salida (regla DOV501) o una sentencia en un handle de sqlx o de pgx (regla DOV502). En ese caso, la página de inicio de la documentación lista esos lugares. La página de cada endpoint que llega a uno de ellos muestra un aviso con los lugares, y el resultado de su simulación lleva una advertencia. Para quitar el aviso, mueve el acceso a un adaptador de salida e inícialo con `Conn(ctx, db)`. Para que el endpoint no se pueda simular, marca su handler con `//dovela:nosimulate`.
+Una simulación solo deshace lo que se ejecuta en la unidad de trabajo. El analizador puede encontrar accesos a la base de datos que la unidad de trabajo no cubre: una consulta fuera de la capa de salida (regla DOV501) o una sentencia en un handle de sqlx o de pgx (regla DOV502). En ese caso, la página de inicio de la documentación lista esos lugares. La página de cada endpoint que llega a uno de ellos muestra un aviso con los lugares, y el resultado de su simulación lleva una advertencia cuando la solicitud llegó al handler. Para quitar el aviso, mueve el acceso a un adaptador de salida e inícialo con `Conn(ctx, db)`. Para que el endpoint no se pueda simular, marca su handler con `//dovela:nosimulate`.
 
 ## Varias bases de datos
 
