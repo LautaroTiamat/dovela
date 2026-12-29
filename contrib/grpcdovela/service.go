@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -29,6 +31,12 @@ import (
 // operation with an upload or a file (files.go).
 func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *grpc.ServiceDesc {
 	sd := &grpc.ServiceDesc{ServiceName: c.pkg + "." + c.service, HandlerType: (*any)(nil), Metadata: c.file}
+	// With methods that are streams, the first unary call that arrives through
+	// a unary interceptor says so once: see intercepted.
+	var note *sync.Once
+	if slices.ContainsFunc(c.methods, (*method).streaming) {
+		note = new(sync.Once)
+	}
 	for _, m := range c.methods {
 		md := c.methodDesc(m)
 		full := "/" + sd.ServiceName + "/" + m.name
@@ -75,6 +83,9 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 					return h.invoke(ctx, call, err)
 				}
 				h.gate.leave()
+				if note != nil {
+					note.Do(func() { intercepted(ctx, log) })
+				}
 				return ic(ctx, in, &grpc.UnaryServerInfo{FullMethod: full}, func(ctx context.Context, req any) (any, error) {
 					msg, ok := req.(proto.Message)
 					if !ok {
@@ -86,6 +97,16 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 		})
 	}
 	return sd
+}
+
+// intercepted logs, once for a server, that the application has unary
+// interceptors and methods that are streams (GRPC_FILES). gRPC runs unary
+// interceptors for unary methods only, so what such an interceptor enforces
+// (an authorization of its own, an audit record) does not run for the upload
+// and file methods. The server learns that there are unary interceptors only
+// when gRPC hands them to a unary call, so this is logged at the first one.
+func intercepted(ctx context.Context, log *slog.Logger) {
+	log.InfoContext(ctx, "grpcdovela: the server has unary interceptors, which gRPC does not run for the upload and file methods of GRPC_FILES (they are streams): what must also run for them goes in a stream interceptor")
 }
 
 type handler struct {

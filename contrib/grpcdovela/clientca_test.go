@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -589,5 +590,145 @@ func TestClientCASettings(t *testing.T) {
 	}
 	if _, err := tlsConfig(m.settings(time.Second), quiet()); err == nil || !strings.Contains(err.Error(), "over 1 MiB") {
 		t.Errorf("a large file with the reload: %v", err)
+	}
+}
+
+// With the reload on, the file that starts the server is read as every reload
+// reads it. A file that a reload would refuse stops the startup: started with
+// it, the server would refuse every later version that still holds the same
+// block or text, and an authority taken out of the file would stay trusted.
+// Without the reload, the startup is the one of v1.2.0 and accepts them.
+func TestClientCAStartupAsStrictAsReload(t *testing.T) {
+	m := newMTLS(t)
+	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("TOP-SECRET-CONTENTS")})
+	for name, tc := range map[string]struct {
+		file []byte
+		why  string
+	}{
+		"a block that does not parse": {append(slices.Clone(m.firstCA), damaged...), "certificate 2 of the file cannot be read"},
+		"the marker in a comment":     {append([]byte("# copied from -----BEGIN to END\n"), m.firstCA...), "-----BEGIN outside a block"},
+		"a block cut short":           {append(slices.Clone(m.firstCA), m.otherCA[:len(m.otherCA)/2]...), "not complete"},
+		"over 1 MiB":                  {append(bytes.Repeat([]byte("#\n"), maxClientCABytes/2), m.firstCA...), "over 1 MiB"},
+	} {
+		m.write(tc.file)
+		// As v1.2.0 without the reload: the file starts the server.
+		if cfg, err := tlsConfig(m.settings(0), quiet()); err != nil || cfg.GetConfigForClient != nil {
+			t.Errorf("%s, without the reload: %v", name, err)
+		}
+		if _, err := New(m.settings(0), WithLogger(quiet())); err != nil {
+			t.Errorf("%s, New without the reload: %v", name, err)
+		}
+		_, err := New(m.settings(time.Second), WithLogger(quiet()))
+		if err == nil || !strings.Contains(err.Error(), tc.why) || !strings.Contains(err.Error(), "GRPC_CLIENT_CA_RELOAD") ||
+			!strings.Contains(err.Error(), "clients.pem") || strings.Contains(err.Error(), "TOP-SECRET") {
+			t.Errorf("%s, with the reload: %v", name, err)
+		}
+	}
+	// What both accept and both refuse.
+	m.write(append(append([]byte("# two authorities\n"), m.firstCA...), m.otherCA...))
+	if cfg, err := tlsConfig(m.settings(time.Second), quiet()); err != nil || cfg.GetConfigForClient == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert || cfg.ClientCAs == nil {
+		t.Errorf("a good file with the reload: %v", err)
+	}
+	for _, reload := range []time.Duration{0, time.Second} {
+		m.write([]byte("no certificates here"))
+		if _, err := New(m.settings(reload), WithLogger(quiet())); err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") {
+			t.Errorf("reload %s, no certificate: %v", reload, err)
+		}
+		_ = os.Remove(m.ca)
+		if _, err := New(m.settings(reload), WithLogger(quiet())); err == nil || !strings.Contains(err.Error(), "clients.pem") {
+			t.Errorf("reload %s, no file: %v", reload, err)
+		}
+	}
+}
+
+// The file is read without the lock of the handshakes. A read that does not
+// return delays the handshakes that arrive in its first moments, for a
+// bounded time, and none after that: they use the authorities in use, and
+// the log says that the file is not being read.
+func TestClientCAReadThatHangs(t *testing.T) {
+	m := newMTLS(t)
+	var book logBook
+	base, err := tlsConfig(m.settings(0), quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(read func(string) ([]byte, error), wait time.Duration) {
+		readClientCAs, clientCACheckWait = read, wait
+	}(readClientCAs, clientCACheckWait)
+	clientCACheckWait = 300 * time.Millisecond
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	readClientCAs = func(name string) ([]byte, error) {
+		entered <- struct{}{}
+		<-release
+		return readCAs(name)
+	}
+	c := newClientCAs(m.ca, 0, book.logger(), base, m.firstCA, base.ClientCAs)
+	m.write(m.otherCA)
+	type answer struct {
+		pool *x509.CertPool
+		took time.Duration
+	}
+	get := func() chan answer {
+		out := make(chan answer, 1)
+		go func() {
+			began := time.Now()
+			cfg, err := c.config(nil)
+			if err != nil || cfg == nil {
+				t.Errorf("config: %v %v", cfg, err)
+				return
+			}
+			out <- answer{cfg.ClientCAs, time.Since(began)}
+		}()
+		return out
+	}
+	reader := get()
+	<-entered
+	const slow = "grpcdovela: reading the client CA file has not ended; the current one stays in use"
+	// A handshake that arrives now waits for the read, but not for ever.
+	select {
+	case a := <-get():
+		if a.pool != base.ClientCAs || a.took < 100*time.Millisecond {
+			t.Errorf("a handshake during the read: other authorities %v, after %s", a.pool != base.ClientCAs, a.took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a handshake waits for the read of the file without a bound: every handshake of the server would")
+	}
+	// Later ones do not wait at all, and only one read is in progress.
+	for range 3 {
+		select {
+		case a := <-get():
+			if a.pool != base.ClientCAs || a.took > 200*time.Millisecond {
+				t.Errorf("a later handshake: other authorities %v, after %s", a.pool != base.ClientCAs, a.took)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a later handshake waits for the read of the file")
+		}
+	}
+	if len(entered) != 0 {
+		t.Error("a second read began while the first was in progress")
+	}
+	if n := book.count(slow); n != 1 || !strings.Contains(book.String(), "level=ERROR") {
+		t.Errorf("logged %d times:\n%s", n, book.String())
+	}
+	// The read returns: the handshake that made it has the new authorities,
+	// and so do the next ones.
+	close(release)
+	a := <-reader
+	if a.pool == base.ClientCAs || book.count("grpcdovela: client CA reloaded") != 1 {
+		t.Errorf("after the read returned:\n%s", book.String())
+	}
+	if b := <-get(); b.pool != a.pool {
+		t.Error("the next handshake does not have the new authorities")
+	}
+	// Handshakes that wait for a read that returns in time get what it read.
+	release = make(chan struct{})
+	m.write(append(slices.Clone(m.firstCA), m.otherCA...))
+	reader = get()
+	<-entered
+	waiter := get()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if a, b := <-reader, <-waiter; a.pool != b.pool || b.pool == base.ClientCAs || book.count("grpcdovela: client CA reloaded") != 2 || book.count(slow) != 1 {
+		t.Errorf("a handshake that waited for a read in time:\n%s", book.String())
 	}
 }

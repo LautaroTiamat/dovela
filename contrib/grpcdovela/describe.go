@@ -105,11 +105,13 @@ type method struct {
 func (m *method) streaming() bool { return m.upload || m.file }
 
 // The fields of the message of a file, in a request (the body of an upload)
-// and in a response.
+// and in a response. Only a response has the content coding: a request body
+// with one is refused, as over HTTP.
 const (
-	fileData = "data"
-	fileType = "content_type"
-	fileName = "name"
+	fileData     = "data"
+	fileType     = "content_type"
+	fileName     = "name"
+	fileEncoding = "content_encoding"
 )
 
 type paramField struct {
@@ -393,7 +395,7 @@ func (b *builder) requestMessage(m *method) string {
 			"first message, or in parts in the messages that follow: only \"body.data\" of those is read."
 		f := &field{name: "body", json: "body", doc: "The file."}
 		f.typ = b.full(b.fileMessage(msg.name+"Body", "The file that "+m.name+" takes as its body.",
-			"The content of the file, or a part of it. The parts are joined in order.", "The name of the file. Optional.", m.op.UploadTypes))
+			"The content of the file, or a part of it. The parts are joined in order.", "The name of the file. Optional.", "", m.op.UploadTypes))
 		b.addField(msg, f)
 	case m.op.Body != nil:
 		f := &field{name: "body", json: "body", doc: "The request body."}
@@ -406,13 +408,16 @@ func (b *builder) requestMessage(m *method) string {
 }
 
 // fileMessage builds the message of a file: its content, or a part of it,
-// its media type (one of types) and its name. It returns the name of the
-// message.
-func (b *builder) fileMessage(name, doc, dataDoc, nameDoc string, types []string) string {
+// its media type (one of types), its name and, with encodingDoc, its content
+// coding. It returns the name of the message.
+func (b *builder) fileMessage(name, doc, dataDoc, nameDoc, encodingDoc string, types []string) string {
 	msg := b.newMessage(name, doc)
 	b.addField(msg, &field{name: fileData, json: fileData, typ: "bytes", doc: dataDoc})
 	b.addField(msg, &field{name: fileType, json: fileType, typ: "string", doc: "The media type of the file. One of: " + strings.Join(types, ", ") + "."})
 	b.addField(msg, &field{name: fileName, json: fileName, typ: "string", doc: nameDoc})
+	if encodingDoc != "" {
+		b.addField(msg, &field{name: fileEncoding, json: fileEncoding, typ: "string", doc: encodingDoc})
+	}
 	b.number(msg)
 	return msg.name
 }
@@ -423,7 +428,8 @@ func (b *builder) responseMessage(m *method) string {
 	case m.file:
 		return b.full(b.fileMessage(m.name+"Response", "The file that "+m.name+" answers with. The first message holds the media type and the name.\n"+
 			"Each message holds a part of the content: join them in order. The file is complete when the\ncall ends with OK.",
-			"A part of the content of the file.", "The name of the file, when it has one.", m.op.FileTypes))
+			"A part of the content of the file.", "The name of the file, when it has one.",
+			"The content coding of the file (as the Content-Encoding header of HTTP), such as gzip, when the\ncontent is encoded: decode the joined content with it. Empty for content that is not encoded.", m.op.FileTypes))
 	case out == nil:
 		b.imports[wktFiles[wktEmpty]] = true
 		return wktEmpty

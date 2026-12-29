@@ -509,9 +509,11 @@ func (h *harness) upload(ctx context.Context, name string, parts ...part) (map[s
 type gotFile struct {
 	header    metadata.MD
 	typ, name string
+	encoding  string
 	data      []byte
 	sizes     []int // of the content of each message
 	described int   // messages with a media type or a name
+	encoded   int   // messages with a content coding
 }
 
 // receive reads the file of a call until the call ends.
@@ -533,6 +535,10 @@ func (h *harness) receive(stream grpc.ClientStream, name string) (gotFile, error
 		if msg.Has(fs.ByName(fileType)) || msg.Has(fs.ByName(fileName)) {
 			got.described++
 			got.typ, got.name = msg.Get(fs.ByName(fileType)).String(), msg.Get(fs.ByName(fileName)).String()
+		}
+		if msg.Has(fs.ByName(fileEncoding)) {
+			got.encoded++
+			got.encoding = msg.Get(fs.ByName(fileEncoding)).String()
 		}
 		b := msg.Get(fs.ByName(fileData)).Bytes()
 		got.sizes, got.data = append(got.sizes, len(b)), append(got.data, b...)
@@ -1458,4 +1464,277 @@ func newUploadHandler() (*handler, error) {
 		}
 	}
 	return nil, fmt.Errorf("no ReportsImport")
+}
+
+// ───────────────────── GRPC_FILES: findings of the review ─────────────────────
+
+// slowConn is a connection whose client takes 64 KiB of each call and no
+// more until it reads: the server then waits in SendMsg.
+func slowConn(t *testing.T, h *harness) *grpc.ClientConn {
+	t.Helper()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return h.lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithInitialWindowSize(65535), grpc.WithInitialConnWindowSize(65535))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// An Idempotency-Key makes an operation that answers with a file run once,
+// however long the client takes to read the file. The claim of a key lasts
+// for HTTP_WRITE_TIMEOUT; a client that reads slowly, or that does not read
+// and is cut after GRPC_WRITE_TIMEOUT, takes longer than that. Its retry gets
+// the stored answer.
+func TestFileIdempotentSlowReader(t *testing.T) {
+	const claim, size = 400 * time.Millisecond, 900_000
+	body := part{params: `{"body": {"name": "r", "rows": 900000}}`}
+	for _, tc := range []struct {
+		name         string
+		writeTimeout time.Duration
+		reads        bool
+	}{
+		{"a reader that takes three times the claim", 10 * time.Second, true},
+		{"a reader that never reads, cut after the claim", 2 * claim, false},
+	} {
+		d := &depot{}
+		var ended ends
+		hs := depotSettings()
+		hs.HTTP.WriteTimeout, hs.HTTP.RequestTimeout = claim, claim/2
+		h := start(t, depotServer(t, d, hs, ended.option(), dovela.WithIdempotency(nil, 0)), Settings{Files: true, WriteTimeout: tc.writeTimeout})
+		conn := slowConn(t, h)
+		keyed := withKey(t.Context(), "idempotency-key", "render-1")
+		_, md := h.method("ReportsRender")
+		began := time.Now()
+		stream, err := conn.NewStream(keyed, &grpc.StreamDesc{ServerStreams: true}, "/depot.v1.DepotService/ReportsRender")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.send(stream, "ReportsRender", body)
+		// The request ends, and its response is stored, before the file is
+		// read: the time of the reader is not part of it.
+		if got := strings.Join(ended.wait(t, 1), ", "); got != "reports.render 200" {
+			t.Errorf("%s: the request ended: %s", tc.name, got)
+		}
+		n := 0
+		if tc.reads {
+			for {
+				msg := dynamicpb.NewMessage(md.Output())
+				if err = stream.RecvMsg(msg); err != nil {
+					break
+				}
+				n += len(msg.Get(md.Output().Fields().ByName(fileData)).Bytes())
+				time.Sleep(3 * claim / (size/filePart + 1))
+			}
+			if err != io.EOF || n != size {
+				t.Errorf("%s: the first call: %d bytes, %v", tc.name, n, err)
+			}
+		} else {
+			time.Sleep(tc.writeTimeout + claim/2)
+			for err == nil {
+				err = stream.RecvMsg(dynamicpb.NewMessage(md.Output()))
+			}
+			if outcome(err) != "Canceled" {
+				t.Errorf("%s: the first call: %v", tc.name, err)
+			}
+		}
+		if took := time.Since(began); took < 2*claim {
+			t.Errorf("%s: the first call took %s, less than the claim", tc.name, took)
+		}
+		noBodies(t)
+		// The retry of a client that did not get its answer, or did.
+		f, err := h.download(keyed, "ReportsRender", body)
+		if err != nil || !bytes.Equal(f.data, pattern(size)) || fmt.Sprint(f.header.Get("idempotent-replayed")) != "[true]" || f.name != "r.pdf" {
+			t.Errorf("%s: the retry: %d bytes, %v, metadata %v", tc.name, len(f.data), err, f.header)
+		}
+		if runs := d.runs.Load(); runs != 1 {
+			t.Errorf("%s: the handler ran %d times, want 1", tc.name, runs)
+		}
+		noBodies(t)
+	}
+}
+
+// panicStream is the stream of an interceptor that panics when it sends its
+// third message.
+type panicStream struct {
+	grpc.ServerStream
+	sends *atomic.Int64
+}
+
+func (s panicStream) SendMsg(m any) error {
+	if s.sends.Add(1) == 3 {
+		panic("the stream of an interceptor panics")
+	}
+	return s.ServerStream.SendMsg(m)
+}
+
+// A panic while a file is being sent does not end the call with OK: the
+// client has a part of the file, and OK says that it has all of it.
+func TestFileSendPanics(t *testing.T) {
+	var sends atomic.Int64
+	hs := depotSettings()
+	h := start(t, depotServer(t, &depot{}, hs, dovela.WithIdempotency(nil, 0)), Settings{Files: true},
+		WithServerOptions(grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+			return next(srv, panicStream{ss, &sends})
+		})))
+	ctx := withKey(t.Context())
+	// Inside the response, and after it (a call with a key).
+	for name, call := range map[string]func() (gotFile, error){
+		"inside the response": func() (gotFile, error) {
+			return h.download(ctx, "ReportsExport", part{params: `{"id": "a", "size": 500000}`})
+		},
+		"with a key": func() (gotFile, error) {
+			return h.download(withKey(t.Context(), "idempotency-key", "p-1"), "ReportsRender", part{params: `{"body": {"name": "r", "rows": 500000}}`})
+		},
+	} {
+		sends.Store(0)
+		f, err := call()
+		if outcome(err) != "Internal internal_error" || len(f.data) >= 500_000 || len(f.sizes) != 2 {
+			t.Errorf("%s: %s (%v); the client got %d of 500000 bytes in %d messages", name, outcome(err), err, len(f.data), len(f.sizes))
+		}
+		noBodies(t)
+	}
+	sends.Store(3)
+	if f, err := h.download(ctx, "ReportsExport", part{params: `{"id": "a", "size": 500000}`}); err != nil || len(f.data) != 500_000 {
+		t.Errorf("after the panics: %d bytes, %v", len(f.data), err)
+	}
+}
+
+// brokenStream panics or fails when it sends.
+type brokenStream struct {
+	grpc.ServerStream
+	fail error
+}
+
+func (brokenStream) SendHeader(metadata.MD) error { return nil }
+
+func (s brokenStream) SendMsg(any) error {
+	if s.fail == nil {
+		panic("broken")
+	}
+	return s.fail
+}
+
+// A sink counts as not sent until it returns, and only a file that was sent
+// whole ends its call with OK.
+func TestFileSinkOutcome(t *testing.T) {
+	srv := depotServer(t, &depot{}, depotSettings())
+	c, err := describeFor(srv.App(), srv.Operations(), Settings{Files: true, WriteTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := c.methods[slices.IndexFunc(c.methods, func(x *method) bool { return x.name == "ReportsExport" })]
+	md := c.methodDesc(m)
+	tr := newTransfer(&handler{c: c, m: m, in: md.Input(), out: md.Output()})
+	send := func(stream grpc.ServerStream) (s *fileSink) {
+		s = &fileSink{t: tr, stream: stream, cancel: func() {}}
+		defer func() { _ = recover() }()
+		_ = s.send(http.Header{}, dovela.File{ContentType: "text/csv", Data: []byte("id\n")})
+		return s
+	}
+	gone := status.Error(codes.Canceled, "the client left")
+	for name, tc := range map[string]struct {
+		sink *fileSink
+		want string
+	}{
+		"not called":   {&fileSink{}, "OK"},
+		"panicked":     {send(brokenStream{}), "Internal"},
+		"gRPC's error": {send(brokenStream{fail: gone}), "Canceled"},
+		"other error":  {send(brokenStream{fail: io.ErrClosedPipe}), "Canceled"},
+	} {
+		if got := status.Code(tc.sink.outcome()).String(); got != tc.want {
+			t.Errorf("%s: %s, want %s (called %v, err %v)", name, got, tc.want, tc.sink.called, tc.sink.err)
+		}
+	}
+	if s := send(brokenStream{}); !s.called || s.err != errFileNotSent {
+		t.Errorf("a sink that panicked: called %v, err %v", s.called, s.err)
+	}
+}
+
+// A part of an upload over GRPC_MAX_MESSAGE_BYTES is refused by gRPC, and the
+// server records a body that is too large: the client did not leave.
+func TestUploadPartOverTheLimitIsRecorded(t *testing.T) {
+	d := &depot{}
+	var ended ends
+	h := start(t, depotServer(t, d, depotSettings(), ended.option()), Settings{Files: true})
+	stream := h.open(withKey(t.Context()), "ReportsImport")
+	h.send(stream, "ReportsImport", part{typ: "text/csv", data: []byte("id\n")}, part{data: make([]byte, 1<<20+1)})
+	err := stream.RecvMsg(dynamicpb.NewMessage(h.c.desc.Messages().ByName("Report")))
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Errorf("the call: %v", err)
+	}
+	if got := strings.Join(ended.wait(t, 1), ", "); got != "reports.import 413 body_too_large" {
+		t.Errorf("the request ended: %s", got)
+	}
+	if d.runs.Load() != 0 {
+		t.Error("the handler got part of a file")
+	}
+	noBodies(t)
+}
+
+// The content coding that a handler sets on its file (Content-Encoding)
+// reaches the client in the first message: without it, encoded bytes would
+// pass for the media type itself.
+func TestFileContentEncoding(t *testing.T) {
+	d := &depot{}
+	h := start(t, depotServer(t, d, depotSettings(), dovela.WithIdempotency(nil, 0)), Settings{Files: true})
+	ctx := withKey(t.Context())
+	zipped := append([]byte{0x1f, 0x8b}, pattern(70_000)...)
+	d.file = func(*http.Request) (int, http.Header, dovela.File, error) {
+		return 0, http.Header{"Content-Encoding": {"gzip"}}, dovela.File{Name: "r.csv", ContentType: "text/csv", Data: zipped}, nil
+	}
+	f, err := h.download(ctx, "ReportsExport", part{params: `{"id": "a"}`})
+	if err != nil || f.encoding != "gzip" || f.encoded != 1 || f.typ != "text/csv" || !bytes.Equal(f.data, zipped) || len(f.sizes) != 3 {
+		t.Errorf("an encoded file: coding %q in %d messages, type %q, %d bytes, %v", f.encoding, f.encoded, f.typ, len(f.data), err)
+	}
+	// Not encoded: the field is not there.
+	d.file = nil
+	if f, err := h.download(ctx, "ReportsExport", part{params: `{"id": "a", "size": 10}`}); err != nil || f.encoded != 0 || f.encoding != "" {
+		t.Errorf("a file that is not encoded: coding %q in %d messages, %v", f.encoding, f.encoded, err)
+	}
+	// The message of an upload has no content coding: a request body with
+	// one is refused.
+	_, md := h.method("ReportsImport")
+	if md.Input().Fields().ByName("body").Message().Fields().ByName(fileEncoding) != nil {
+		t.Error("the body of an upload has a content coding")
+	}
+	_, md = h.method("ReportsExport")
+	if fd := md.Output().Fields().ByName(fileEncoding); fd == nil || fd.Number() != 106144 || fd.Kind() != protoreflect.StringKind {
+		t.Errorf("the field of the content coding: %v", fd)
+	}
+}
+
+// With GRPC_FILES, a server that has unary interceptors says once, at its
+// first unary call, that they do not run for the upload and file methods.
+func TestUnaryInterceptorsNoted(t *testing.T) {
+	const text = "unary interceptors, which gRPC does not run for the upload and file methods"
+	pass := grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		return next(ctx, req)
+	})
+	for name, tc := range map[string]struct {
+		set  Settings
+		opts []Option
+		want int
+	}{
+		"files and a unary interceptor":  {Settings{Files: true}, []Option{WithServerOptions(pass)}, 1},
+		"files, no interceptor":          {Settings{Files: true}, nil, 0},
+		"a unary interceptor, no files":  {Settings{}, []Option{WithServerOptions(pass)}, 0},
+		"files and a stream interceptor": {Settings{Files: true}, []Option{WithServerOptions(grpc.StreamInterceptor(new(recvCounter).intercept))}, 0},
+	} {
+		var book logBook
+		h := start(t, depotServer(t, &depot{}, depotSettings()), tc.set, append(tc.opts, WithLogger(book.logger()))...)
+		for range 3 {
+			if _, err := h.call(t.Context(), "ReportsGet", `{"id": "a"}`); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if n := book.count(text); n != tc.want {
+			t.Errorf("%s: logged %d times, want %d:\n%s", name, n, tc.want, book.String())
+		}
+		if tc.want == 1 && !strings.Contains(book.String(), "level=INFO msg=\"grpcdovela: the server has unary interceptors") {
+			t.Errorf("%s: not at info level:\n%s", name, book.String())
+		}
+	}
 }

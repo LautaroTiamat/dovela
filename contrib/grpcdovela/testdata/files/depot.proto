@@ -121,6 +121,10 @@ message ReportsExportResponse2 {
 
   // The name of the file, when it has one.
   optional string name = 123189;
+
+  // The content coding of the file (as the Content-Encoding header of HTTP), such as gzip, when the
+  // content is encoded: decode the joined content with it. Empty for content that is not encoded.
+  optional string content_encoding = 106144 [json_name = "content_encoding"];
 }
 
 // The request of ReportsImport: its parameters and the file that it takes as its body.
@@ -180,6 +184,10 @@ message ReportsConvertResponse {
 
   // The name of the file, when it has one.
   optional string name = 123189;
+
+  // The content coding of the file (as the Content-Encoding header of HTTP), such as gzip, when the
+  // content is encoded: decode the joined content with it. Empty for content that is not encoded.
+  optional string content_encoding = 106144 [json_name = "content_encoding"];
 }
 
 message ReportsRenderRequest {
@@ -199,4 +207,8 @@ message ReportsRenderResponse {
 
   // The name of the file, when it has one.
   optional string name = 123189;
+
+  // The content coding of the file (as the Content-Encoding header of HTTP), such as gzip, when the
+  // content is encoded: decode the joined content with it. Empty for content that is not encoded.
+  optional string content_encoding = 106144 [json_name = "content_encoding"];
 }

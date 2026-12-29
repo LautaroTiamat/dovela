@@ -118,10 +118,17 @@ type Settings struct {
 	ReadTimeout time.Duration `env:"GRPC_READ_TIMEOUT" default:"15s" min:"1ms"`
 	// ClientCAReload applies changes to the file of GRPC_CLIENT_CA_FILE without
 	// a restart: the file is checked at most this often, when a client connects.
-	// 0, the default, reads it once at startup; otherwise at least 1s. A
-	// connection that is already open is not checked again: with the reload on,
-	// connections are closed after about an hour, so a removed authority stops
-	// being usable after at most the interval, the hour and 30 seconds.
+	// 0, the default, reads it once at startup; otherwise at least 1s. With the
+	// reload on, the file must be one that every reload accepts, at startup
+	// too: a regular file of at most 1 MiB in which every certificate parses.
+	//
+	// A connection that is already open is not checked again: with the reload
+	// on, connections are closed after an hour, to which gRPC adds up to 10 %,
+	// and their calls get 30 seconds to end. A removed authority therefore
+	// stops being usable after the interval plus 66 minutes and 30 seconds, at
+	// most. That bound is a keepalive parameter (MaxConnectionAge): a
+	// grpc.KeepaliveParams given to WithServerOptions replaces the parameters
+	// of the transport, and must then set the connection age itself.
 	ClientCAReload time.Duration `env:"GRPC_CLIENT_CA_RELOAD" min:"0s"`
 	// Files publishes the operations that take an upload as their body or
 	// answer with a file, as streaming methods: the client sends an upload in
@@ -285,7 +292,13 @@ func WithLogger(l *slog.Logger) Option { return func(o *options) { o.logger = l 
 // WithServerOptions adds options to the gRPC server, such as interceptors.
 // A codec forced here (grpc.ForceServerCodec) replaces the one that enforces
 // MaxMessageElements. grpc.InTapHandle is taken: the transport enforces
-// ReadTimeout with it.
+// ReadTimeout with it. grpc.KeepaliveParams replaces the keepalive parameters
+// of the transport as a whole, the idle time and the connection age of
+// ClientCAReload included: set MaxConnectionIdle, and with the reload on
+// MaxConnectionAge and MaxConnectionAgeGrace, in the value that you pass.
+// Unary interceptors do not run for the upload and file methods of Files,
+// which are streams: what must run for every method goes in a stream
+// interceptor too.
 func WithServerOptions(opts ...grpc.ServerOption) Option {
 	return func(o *options) { o.server = append(o.server, opts...) }
 }
@@ -372,7 +385,18 @@ func tlsConfig(s Settings, log *slog.Logger) (*tls.Config, error) {
 		return nil, err
 	}
 	cfg := &tls.Config{GetCertificate: files.get, MinVersion: tls.VersionTLS12}
-	if s.ClientCAFile != "" {
+	switch {
+	case s.ClientCAFile != "" && s.ClientCAReload > 0:
+		// The file is read as every reload reads it: see loadCAs.
+		pem, pool, err := loadCAs(s.ClientCAFile)
+		if err != nil {
+			return nil, err
+		}
+		// These two stay as a second barrier: whatever the callback returns,
+		// client certificates are required and verified.
+		cfg.ClientCAs, cfg.ClientAuth = pool, tls.RequireAndVerifyClientCert
+		cfg.GetConfigForClient = newClientCAs(s.ClientCAFile, s.ClientCAReload, log, cfg, pem, pool).config
+	case s.ClientCAFile != "":
 		pem, err := os.ReadFile(s.ClientCAFile)
 		if err != nil {
 			return nil, fmt.Errorf("grpcdovela: %w", err)
@@ -382,15 +406,6 @@ func tlsConfig(s Settings, log *slog.Logger) (*tls.Config, error) {
 			return nil, fmt.Errorf("grpcdovela: %s holds no PEM certificate", s.ClientCAFile)
 		}
 		cfg.ClientCAs, cfg.ClientAuth = pool, tls.RequireAndVerifyClientCert
-		if s.ClientCAReload > 0 {
-			if len(pem) > maxClientCABytes {
-				return nil, fmt.Errorf("grpcdovela: %s is over 1 MiB, which GRPC_CLIENT_CA_RELOAD does not read", s.ClientCAFile)
-			}
-			// The values above stay as a second barrier: whatever the
-			// callback returns, client certificates are required and
-			// verified.
-			cfg.GetConfigForClient = newClientCAs(s.ClientCAFile, s.ClientCAReload, log, cfg, pem, pool).config
-		}
 	}
 	return cfg, nil
 }
@@ -573,10 +588,12 @@ func (t *Transport) Serve(ctx context.Context, srv *dovela.Server) error {
 const streamWindow = 65535
 
 // keepalive returns the keepalive parameters of the server. A server that
-// reloads its client CA also closes each connection after about an hour
-// (gRPC adds up to 10 % at random), letting its calls finish for 30 seconds:
-// clients connect again and are verified against the authorities of that
-// moment.
+// reloads its client CA also closes each connection after an hour, to which
+// gRPC adds up to 10 % at random (66 minutes at most), letting its calls
+// finish for 30 seconds: clients connect again and are verified against the
+// authorities of that moment. The options of WithServerOptions come after
+// this one, so a grpc.KeepaliveParams among them replaces all of it, and the
+// transport cannot see that it did: the documentation says so.
 func (t *Transport) keepalive() keepalive.ServerParameters {
 	p := keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute}
 	if t.reloadsCAs {

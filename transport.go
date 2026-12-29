@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	pathpkg "path"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,8 +179,16 @@ type Call struct {
 	// the file, whose Data is valid only during the call. While FileSink
 	// runs, the file is counted in the memory budget of bodies, as it is
 	// while an HTTP response is written: return when the file is sent, and
-	// bound that time. Its error does not change the Result. Operations
-	// without a file ignore it.
+	// bound that time. Its error does not change the Result; a FileSink that
+	// panics makes it a 500. Operations without a file ignore it.
+	//
+	// The time that FileSink takes is not part of the request when the call
+	// carries an Idempotency-Key that the operation honours and the file is
+	// one that the store keeps (up to 1 MiB): the response is stored first,
+	// and FileSink gets a copy of the file, counted in the same budget, after
+	// the request has ended. The key is then settled however long the file
+	// takes to send, and a retry gets the stored response. Without room for
+	// the copy the Result is 503 overloaded.
 	FileSink func(header http.Header, f File) error
 }
 
@@ -476,10 +485,31 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	w := &resultWriter{header: http.Header{}, status: http.StatusOK}
 	if len(op.FileTypes) > 0 {
 		w.sink = c.FileSink
+		if s.keyed(op, req) {
+			w.hold = func(n int64) (func(), error) { return s.reserveFile(ctx, n) }
+		}
 	}
+	// Also when the handler aborts (http.ErrAbortHandler passes through).
+	defer w.release()
 	s.handler.ServeHTTP(w, req)
-	if w.broken {
-		return s.brokenFile(req, op, w), nil
+	switch {
+	case w.broken:
+		s.settings.logger.ErrorContext(req.Context(), "dovela: a file response was written in parts, which Invoke does not carry", "operation", op.ID, "request_id", w.header.Get("X-Request-Id"))
+		return s.fileProblem(req, w, errInternal), nil
+	case w.refused:
+		// The handler ran and its response is stored: the retry gets it.
+		s.settings.logger.WarnContext(req.Context(), "dovela: no room in the body budget for the file of an invocation with an Idempotency-Key", "operation", op.ID, "request_id", w.header.Get("X-Request-Id"))
+		return s.fileProblem(req, w, ErrOverloaded), nil
+	case w.held != nil:
+		// The request has ended and its response is stored: the time that the
+		// sink takes is no part of the claim of the key.
+		if !s.sinkHeld(req, op, w) {
+			return s.fileProblem(req, w, errInternal), nil
+		}
+	case w.delivered && !w.sunk:
+		// The sink panicked inside the response, and the server recovered and
+		// logged it: the file is not what the caller may have.
+		return s.fileProblem(req, w, errInternal), nil
 	}
 	// The length of the body is len(Body); a Content-Length would only
 	// be there for large bodies (see internal/respond).
@@ -658,6 +688,13 @@ func invocableHeader(k string) bool {
 // stored response write the whole file in that one Write, so the sink runs
 // while ServeFile holds the room of the file in the memory budget of bodies,
 // and the bytes are never copied here.
+//
+// With hold (a call with an Idempotency-Key), a file that the idempotency
+// store keeps is not handed over inside the response: the claim of the key
+// lasts for a bounded time, which the response must not outlive, and how long
+// a sink takes is up to whoever reads the file. The writer keeps a copy with
+// room of its own in the budget, and Invoke hands it over once the request
+// has ended and its response is stored.
 type resultWriter struct {
 	header      http.Header
 	status      int
@@ -666,9 +703,50 @@ type resultWriter struct {
 
 	sink      func(http.Header, File) error // Call.FileSink of an operation that answers with a file
 	decided   bool                          // the first Write told what the response is
-	delivered bool                          // the sink was called
+	delivered bool                          // the file was taken: handed to the sink, or kept for it
+	sunk      bool                          // the sink returned
 	dropped   bool                          // a file with a status that is not 2xx: not delivered, not kept
 	broken    bool                          // a file written in more than one Write
+
+	hold    func(n int64) (release func(), err error) // takes room for the copy; nil without a key
+	held    *File                                     // the copy that waits for the end of the request
+	free    func()                                    // gives back the room of held
+	refused bool                                      // no room for the copy
+}
+
+// release gives back the room of a file that was kept.
+func (w *resultWriter) release() {
+	if w.free != nil {
+		w.free()
+		w.free, w.held = nil, nil
+	}
+}
+
+// keyed reports whether the response of a call is stored under its
+// Idempotency-Key (see idempotentHandle).
+func (s *Server) keyed(op Operation, req *http.Request) bool {
+	if s.settings.idempotency == nil || (op.Method != http.MethodPost && op.Method != http.MethodPatch) || len(req.Header.Values("Idempotency-Key")) == 0 {
+		return false
+	}
+	ep, ok := s.manifest.Endpoint(op.ID)
+	return !ok || !ep.NoIdempotency
+}
+
+// sinkHeld hands the file that the writer kept to the sink, and reports
+// whether the sink returned: one that panics is logged here, as the server
+// does for a panic inside a request.
+func (s *Server) sinkHeld(req *http.Request, op Operation, w *resultWriter) (returned bool) {
+	defer w.release()
+	defer func() {
+		if v := recover(); v != nil {
+			if v == http.ErrAbortHandler {
+				panic(v)
+			}
+			s.settings.logger.ErrorContext(req.Context(), "dovela: panic", "panic", v, "request_id", w.header.Get("X-Request-Id"), "route", op.ID, "stack", string(debug.Stack()))
+		}
+	}()
+	_ = w.sink(w.header, *w.held)
+	return true
 }
 
 // errFileInParts is the error of a Write of a file response that is not the
@@ -697,7 +775,9 @@ func (w *resultWriter) writeFile(b []byte) (int, error) {
 	case w.broken:
 		return 0, errFileInParts
 	case w.delivered:
+		// Nothing more is handed over, and a file that was kept is not sent.
 		w.broken = true
+		w.release()
 		return 0, errFileInParts
 	case w.dropped:
 		return len(b), nil
@@ -719,34 +799,51 @@ func (w *resultWriter) writeFile(b []byte) (int, error) {
 		w.broken = true
 		return 0, errFileInParts
 	}
-	w.delivered = true
 	f := File{ContentType: w.header.Get("Content-Type"), Data: b}
 	// ParseMediaType decodes a name sent as filename* (RFC 8187).
 	if d, params, err := mime.ParseMediaType(disposition); err == nil {
 		f.Name, f.Inline = params["filename"], d == "inline"
 	}
-	if err := w.sink(w.header, f); err != nil {
+	if w.hold != nil && len(b) <= maxIdempotentResponseBytes {
+		// A response that the idempotency store keeps: see resultWriter. The
+		// copy is made with its room taken, next to the room that ServeFile
+		// holds for b until this Write returns.
+		free, err := w.hold(int64(len(b)))
+		if err != nil {
+			w.refused = true
+			return 0, err
+		}
+		f.Data = bytes.Clone(b)
+		w.delivered, w.held, w.free = true, &f, free
+		return len(b), nil
+	}
+	w.delivered = true
+	err := w.sink(w.header, f)
+	w.sunk = true
+	if err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 
-// brokenFile is the result of a call whose file response was written in
-// parts, which this runtime does not do: nothing more was delivered, and the
-// caller is told that what it may have received is not the file. The handler
-// has run, so it is a result and not an error.
-func (s *Server) brokenFile(req *http.Request, op Operation, w *resultWriter) *Result {
-	id := w.header.Get("X-Request-Id")
-	s.settings.logger.ErrorContext(req.Context(), "dovela: a file response was written in parts, which Invoke does not carry", "operation", op.ID, "request_id", id)
-	p, _ := s.describe(req.WithContext(lang.With(req.Context(), s.settings.language)), errInternal)
-	p.RequestID = id
+// fileProblem is the result of a call that ran and whose file was not handed
+// over whole: it was written in parts, which this runtime does not do, its
+// sink panicked, or there was no room to keep it. Nothing more is delivered,
+// and the caller is told that what it may have received is not the file. The
+// handler has run, so it is a result and not an error.
+func (s *Server) fileProblem(req *http.Request, w *resultWriter, cause error) *Result {
+	p, retryAfter := s.describe(req.WithContext(lang.With(req.Context(), s.settings.language)), cause)
+	p.RequestID = w.header.Get("X-Request-Id")
 	body, _ := json.Marshal(p)
 	h := w.header
-	for _, k := range []string{"Content-Length", "Content-Disposition", "Etag", "Last-Modified"} {
+	for _, k := range []string{"Content-Length", "Content-Disposition", "Content-Encoding", "Etag", "Last-Modified"} {
 		delete(h, k)
 	}
 	h["Content-Type"] = []string{"application/problem+json"}
-	return &Result{Status: http.StatusInternalServerError, Header: h, Body: append(body, '\n')}
+	if retryAfter > 0 {
+		h["Retry-After"] = []string{strconv.FormatInt(int64((retryAfter+time.Second-1)/time.Second), 10)}
+	}
+	return &Result{Status: p.Status, Header: h, Body: append(body, '\n')}
 }
 
 // Ready runs the readiness checks (WithHealthCheck), as /readyz does, and

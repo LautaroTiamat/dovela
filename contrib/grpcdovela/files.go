@@ -72,7 +72,7 @@ type transfer struct {
 	// message; nil without an upload.
 	body, upData, upType, upName protoreflect.FieldDescriptor
 	// The fields of the response of a method that answers with a file.
-	data, typ, name protoreflect.FieldDescriptor
+	data, typ, name, encoding protoreflect.FieldDescriptor
 
 	read, write time.Duration
 	untapped    sync.Once
@@ -87,7 +87,7 @@ func newTransfer(h *handler) *transfer {
 	}
 	if h.m.file {
 		fs := h.out.Fields()
-		t.data, t.typ, t.name = fs.ByName(fileData), fs.ByName(fileType), fs.ByName(fileName)
+		t.data, t.typ, t.name, t.encoding = fs.ByName(fileData), fs.ByName(fileType), fs.ByName(fileName), fs.ByName(fileEncoding)
 	}
 	return t
 }
@@ -170,19 +170,11 @@ func (h *handler) stream(_ any, stream grpc.ServerStream) (err error) {
 		return problemStatus(res.Problem(), h.srv.App().Name)
 	}
 	if h.m.file {
-		switch {
-		case !sink.called:
+		if !sink.called {
 			// A success without a file (204, 304): no messages.
 			_ = stream.SetHeader(md)
-		case sink.err != nil:
-			// The client left, or took longer than WriteTimeout. gRPC wrote
-			// the status of the call when sending failed.
-			if _, ok := status.FromError(sink.err); ok {
-				return sink.err
-			}
-			return status.Error(codes.Canceled, "grpcdovela: the file was not sent")
 		}
-		return nil
+		return sink.outcome()
 	}
 	_ = stream.SetHeader(md)
 	out, err := h.output(ctx, res)
@@ -264,6 +256,12 @@ func (u *uploadBody) next() error {
 		case u.late.Load():
 			// Answered 400 body_timeout; the client sees CANCELLED.
 			return fmt.Errorf("grpcdovela: the upload did not arrive within GRPC_READ_TIMEOUT: %w", os.ErrDeadlineExceeded)
+		case status.Code(err) == codes.ResourceExhausted:
+			// A part over GRPC_MAX_MESSAGE_BYTES. gRPC answered the call with
+			// this status, which also ended its context: the client did not
+			// leave, and the request is recorded as a body that is too large
+			// (413), not as one that was abandoned (499).
+			return &http.MaxBytesError{Limit: int64(u.t.h.c.set.MaxMessageBytes)}
 		case u.ctx.Err() != nil:
 			// The client left, or the deadline of its call passed.
 			return u.ctx.Err()
@@ -376,9 +374,34 @@ type fileSink struct {
 // or when sending failed. The server calls it inside the response, while the
 // file holds its room in the memory budget of bodies.
 func (s *fileSink) send(header http.Header, f dovela.File) error {
-	s.called = true
+	// Not sent until parts returns: whatever ends it another way, a panic
+	// included, must not leave a file that counts as sent.
+	s.called, s.err = true, errFileNotSent
 	s.err = s.parts(header, f)
 	return s.err
+}
+
+// errFileNotSent is the outcome of a sink that has not returned.
+var errFileNotSent = errors.New("grpcdovela: the file was not sent")
+
+// outcome is how a call that the operation answered with success ends: with
+// OK only when there was no file to send, or all of it was sent.
+func (s *fileSink) outcome() error {
+	switch {
+	case !s.called || s.err == nil:
+		return nil
+	case s.err == errFileNotSent:
+		// The sink did not return: it panicked on the way (the stream may be
+		// one that an interceptor wrapped), and the server recovered. The
+		// client may hold a part of the file, and OK would call it complete.
+		return status.Error(codes.Internal, "internal error")
+	}
+	// The client left, or took longer than WriteTimeout. gRPC wrote the status
+	// of the call when sending failed.
+	if _, ok := status.FromError(s.err); ok {
+		return s.err
+	}
+	return status.Error(codes.Canceled, "grpcdovela: the file was not sent")
 }
 
 func (s *fileSink) parts(header http.Header, f dovela.File) error {
@@ -404,6 +427,12 @@ func (s *fileSink) parts(header http.Header, f dovela.File) error {
 			msg.Set(s.t.typ, protoreflect.ValueOfString(strings.ToValidUTF8(f.ContentType, "_")))
 			if f.Name != "" {
 				msg.Set(s.t.name, protoreflect.ValueOfString(strings.ToValidUTF8(f.Name, "_")))
+			}
+			// A handler may answer content that is already encoded (gzip) and
+			// say so in Content-Encoding: without it the client would take the
+			// bytes for the media type itself.
+			if enc := strings.Join(header.Values("Content-Encoding"), ", "); enc != "" {
+				msg.Set(s.t.encoding, protoreflect.ValueOfString(strings.ToValidUTF8(enc, "_")))
 			}
 		}
 		if err := s.stream.SendMsg(msg); err != nil {

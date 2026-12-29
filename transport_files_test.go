@@ -35,7 +35,8 @@ const transferManifest = `{
      "params": [{"name": "id", "in": "path", "field": "ID", "schema": {"type": "string"}, "required": true}],
      "responses": [{"status": 200, "description": "The file.", "headers": [{"name": "ETag"}]}]},
     {"id": "files.make", "method": "POST", "path": "/files/make", "summary": "Makes a file.", "security": "none", "status": 200, "file_types": ["text/csv"]},
-    {"id": "files.raw", "method": "GET", "path": "/raw", "summary": "Writes a file by hand.", "security": "none", "status": 200, "file_types": ["text/csv"]}
+    {"id": "files.raw", "method": "GET", "path": "/raw", "summary": "Writes a file by hand.", "security": "none", "status": 200, "file_types": ["text/csv"]},
+    {"id": "files.rawmake", "method": "POST", "path": "/raw", "summary": "Writes a file by hand, to a POST.", "security": "none", "status": 200, "file_types": ["text/csv"]}
   ]
 }`
 
@@ -63,6 +64,18 @@ func transferApp(t testing.TB, opts ...Option) *transfer {
 			return ServeFile(w, r, http.StatusOK, f.status, f.header, f.file, types...)
 		}
 	}
+	raw := func(w http.ResponseWriter, r *http.Request) error {
+		// What no part of this runtime does: a file in two writes.
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Disposition", `attachment; filename="raw.csv"`)
+		if r.URL.Query().Get("length") != "" {
+			w.Header().Set("Content-Length", "10")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("id\n"))
+		_, _ = w.Write([]byte("1\n"))
+		return nil
+	}
 	routes := []Route{
 		{ID: "files.put", Method: "POST", Path: "/files", Security: "apikey", Handle: func(w http.ResponseWriter, r *http.Request) error {
 			var up Upload
@@ -74,18 +87,8 @@ func transferApp(t testing.TB, opts ...Option) *transfer {
 		}},
 		{ID: "files.get", Method: "GET", Path: "/files/{id}", Security: "none", Handle: file("text/csv", "text/html")},
 		{ID: "files.make", Method: "POST", Path: "/files/make", Security: "none", Handle: file("text/csv")},
-		{ID: "files.raw", Method: "GET", Path: "/raw", Security: "none", Handle: func(w http.ResponseWriter, r *http.Request) error {
-			// What no part of this runtime does: a file in two writes.
-			w.Header().Set("Content-Type", "text/csv")
-			w.Header().Set("Content-Disposition", `attachment; filename="raw.csv"`)
-			if r.URL.Query().Get("length") != "" {
-				w.Header().Set("Content-Length", "10")
-			}
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("id\n"))
-			_, _ = w.Write([]byte("1\n"))
-			return nil
-		}},
+		{ID: "files.raw", Method: "GET", Path: "/raw", Security: "none", Handle: raw},
+		{ID: "files.rawmake", Method: "POST", Path: "/raw", Security: "none", Handle: raw},
 	}
 	srv, err := New(App{Manifest: []byte(transferManifest), Routes: routes}, append([]Option{quiet(), withAPIKeys(testKey), withRateLimit(0, 0)}, opts...)...)
 	if err != nil {
@@ -610,6 +613,201 @@ func TestInvokeFilePartialWrite(t *testing.T) {
 	// Over HTTP the same route is served as before.
 	if w := do(a.srv.Handler(), "GET", "/raw", nil); w.Code != 200 || w.Body.String() != "id\n1\n" {
 		t.Errorf("over HTTP: %d %q", w.Code, w.Body)
+	}
+}
+
+// A key settles before its file is sent. The claim of an Idempotency-Key lasts
+// for a bounded time (the write timeout), and a sink takes as long as whoever
+// reads the file: with the sink inside the response, a slow reader would let
+// the claim expire, the response would not be stored, and the retry would run
+// the operation again.
+func TestInvokeFileIdempotentSlowSink(t *testing.T) {
+	const claim = 250 * time.Millisecond
+	a := transferApp(t, WithIdempotency(nil, 0), withTimeouts(requestTimeouts{Handler: claim - 50*time.Millisecond, Write: claim}),
+		withMemory(memoryConfig{bodyMemory: 4000}), withMaxInFlight(0, 30*time.Millisecond))
+	data := bytes.Repeat([]byte("x"), 800)
+	a.reply = func(*http.Request) fileReply {
+		return fileReply{header: http.Header{"Content-Encoding": {"identity"}}, file: File{Name: "made.csv", ContentType: "text/csv", Data: data}}
+	}
+	ctx := t.Context()
+	before := Memory().Bodies
+	type delivery struct {
+		replayed string
+		data     string
+		ended    bool  // the request of the handler had ended
+		counted  int64 // bytes of the body budget in use
+	}
+	call := func(key string, wait time.Duration) (*Result, []delivery) {
+		t.Helper()
+		var got []delivery
+		runs := a.gets.Load()
+		res, err := a.srv.Invoke(ctx, Call{Operation: "files.make", Header: http.Header{"Idempotency-Key": {key}}, FileSink: func(h http.Header, f File) error {
+			d := delivery{replayed: h.Get("Idempotent-Replayed"), data: string(f.Data), counted: Memory().Bodies - before}
+			if a.gets.Load() != runs {
+				d.ended = a.seen.Load().Context().Err() != nil
+			}
+			got = append(got, d)
+			time.Sleep(wait)
+			return nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, got
+	}
+
+	// The reader takes twice the claim. A retry that arrives meanwhile, after
+	// the claim would have expired, gets the stored response too.
+	runs := a.gets.Load()
+	during := make(chan []delivery, 1)
+	go func() {
+		time.Sleep(claim + claim/2)
+		_, got := call("slow", 0)
+		during <- got
+	}()
+	res, got := call("slow", 2*claim)
+	if res.Status != 200 || len(got) != 1 || got[0].data != string(data) || got[0].replayed != "" {
+		t.Fatalf("first call: %s, deliveries %+v", codeOf(res), got)
+	}
+	if !got[0].ended || got[0].counted != int64(len(data)) {
+		t.Errorf("the sink ran with the request ended: %v, and %d bytes counted (want %d)", got[0].ended, got[0].counted, len(data))
+	}
+	if got := <-during; len(got) != 1 || got[0].replayed != "true" || got[0].data != string(data) {
+		t.Errorf("a retry while the file was being sent: %+v", got)
+	}
+	res, got = call("slow", 0)
+	if res.Status != 200 || len(got) != 1 || got[0].replayed != "true" || got[0].data != string(data) || res.Header.Get("Idempotent-Replayed") != "true" {
+		t.Errorf("the retry: %s, deliveries %+v", codeOf(res), got)
+	}
+	if n := a.gets.Load() - runs; n != 1 {
+		t.Errorf("the handler ran %d times, want 1", n)
+	}
+	if bodyUsed(a.srv) != 0 || Memory().Bodies != before {
+		t.Errorf("after the calls: %d bytes taken, %d counted", bodyUsed(a.srv), Memory().Bodies-before)
+	}
+
+	// A sink that reads what it was given after the handler's bytes changed
+	// still has the file: it is a copy.
+	shared := bytes.Repeat([]byte("a"), 100)
+	a.reply = func(*http.Request) fileReply { return fileReply{file: File{ContentType: "text/csv", Data: shared}} }
+	var kept []byte
+	if _, err := a.srv.Invoke(ctx, Call{Operation: "files.make", Header: http.Header{"Idempotency-Key": {"copy"}}, FileSink: func(_ http.Header, f File) error {
+		clear(shared)
+		kept = bytes.Clone(f.Data)
+		return nil
+	}}); err != nil || string(kept) != strings.Repeat("a", 100) {
+		t.Errorf("the file of a call with a key is not a copy: %q %v", kept, err)
+	}
+
+	// Without a key, and for an operation that ignores keys, the sink runs
+	// inside the response, as before.
+	a.reply = func(*http.Request) fileReply { return fileReply{file: File{ContentType: "text/csv", Data: data}} }
+	inside := func(c Call) (ended bool) {
+		c.FileSink = func(http.Header, File) error {
+			ended = a.seen.Load().Context().Err() != nil
+			return nil
+		}
+		if res, err := a.srv.Invoke(ctx, c); err != nil || res.Status != 200 {
+			t.Fatalf("%s: %v %v", c.Operation, res, err)
+		}
+		return ended
+	}
+	if inside(Call{Operation: "files.make"}) || inside(Call{Operation: "files.get", Path: map[string]string{"id": "1"}, Header: http.Header{"Idempotency-Key": {"get"}}}) {
+		t.Error("a call whose response is not stored got its file after the request ended")
+	}
+
+	// No room for the copy: the handler ran and the response is stored, the
+	// call is answered 503, and its retry gets the file without a second run.
+	big := bytes.Repeat([]byte("y"), 2500) // twice this is over the budget of 4000
+	a.reply = func(*http.Request) fileReply { return fileReply{file: File{ContentType: "text/csv", Data: big}} }
+	runs = a.gets.Load()
+	res, got = call("tight", 0)
+	if codeOf(res) != "503 overloaded" || res.Problem().RetryAfter <= 0 || len(got) != 0 || res.Header.Get("Content-Disposition") != "" {
+		t.Errorf("no room for the copy: %s %v, deliveries %+v", codeOf(res), res.Header, got)
+	}
+	res, got = call("tight", 0)
+	if res.Status != 200 || len(got) != 1 || got[0].replayed != "true" || got[0].data != string(big) || got[0].counted != int64(len(big)) || a.gets.Load() != runs+1 {
+		t.Errorf("the retry: %s, deliveries %d, runs %d", codeOf(res), len(got), a.gets.Load()-runs)
+	}
+	if bodyUsed(a.srv) != 0 || Memory().Bodies != before {
+		t.Errorf("at the end: %d bytes taken, %d counted", bodyUsed(a.srv), Memory().Bodies-before)
+	}
+}
+
+// A file that the idempotency store does not keep (over 1 MiB) is handed over
+// inside the response, as without a key: there is no stored response to
+// protect, and a copy of a large file would need its room twice.
+func TestInvokeFileIdempotentLarge(t *testing.T) {
+	t.Parallel()
+	a := transferApp(t, WithIdempotency(nil, 0))
+	for _, tc := range []struct {
+		size  int
+		ended bool
+	}{{maxIdempotentResponseBytes, true}, {maxIdempotentResponseBytes + 1, false}} {
+		data := make([]byte, tc.size)
+		a.reply = func(*http.Request) fileReply { return fileReply{file: File{ContentType: "text/csv", Data: data}} }
+		n, ended := 0, false
+		res, err := a.srv.Invoke(t.Context(), Call{Operation: "files.make", Header: http.Header{"Idempotency-Key": {fmt.Sprint("k", tc.size)}}, FileSink: func(_ http.Header, f File) error {
+			n += len(f.Data)
+			ended = a.seen.Load().Context().Err() != nil
+			return nil
+		}})
+		if err != nil || res.Status != 200 || n != tc.size || ended != tc.ended {
+			t.Errorf("%d bytes: %v %v, %d delivered, after the request %v (want %v)", tc.size, res, err, n, ended, tc.ended)
+		}
+	}
+}
+
+// A sink that panics does not leave a result that says the file was sent:
+// the result is a 500, inside the response and after it, and the room of the
+// file is given back.
+func TestInvokeFileSinkPanics(t *testing.T) {
+	var logs syncBuffer
+	a := transferApp(t, WithIdempotency(nil, 0), WithLogger(slog.New(slog.NewTextHandler(&logs, nil))), withMemory(memoryConfig{bodyMemory: 4000}))
+	before := Memory().Bodies
+	for name, header := range map[string]http.Header{"inside the response": nil, "after the request": {"Idempotency-Key": {"p1"}}} {
+		res, err := a.srv.Invoke(t.Context(), Call{Operation: "files.make", Header: header, FileSink: func(http.Header, File) error { panic("the stream broke") }})
+		if err != nil || res == nil {
+			t.Fatalf("%s: %v %v", name, res, err)
+		}
+		if p := res.Problem(); codeOf(res) != "500 internal_error" || p.RequestID == "" || res.Header.Get("Content-Disposition") != "" || res.OK() {
+			t.Errorf("%s: %s %v", name, codeOf(res), res.Header)
+		}
+		if bodyUsed(a.srv) != 0 || Memory().Bodies != before {
+			t.Errorf("%s: %d bytes taken, %d counted", name, bodyUsed(a.srv), Memory().Bodies-before)
+		}
+	}
+	if out := logs.String(); strings.Count(out, "dovela: panic") != 2 || strings.Count(out, "the stream broke") < 2 {
+		t.Errorf("logs: %s", out)
+	}
+	// http.ErrAbortHandler still passes through, as from a handler.
+	for name, header := range map[string]http.Header{"inside the response": nil, "after the request": {"Idempotency-Key": {"p2"}}} {
+		func() {
+			defer func() {
+				if v := recover(); v != http.ErrAbortHandler {
+					t.Errorf("%s: recovered %v", name, v)
+				}
+				if bodyUsed(a.srv) != 0 {
+					t.Errorf("%s: %d bytes taken after the abort", name, bodyUsed(a.srv))
+				}
+			}()
+			_, _ = a.srv.Invoke(t.Context(), Call{Operation: "files.make", Header: header, FileSink: func(http.Header, File) error { panic(http.ErrAbortHandler) }})
+		}()
+	}
+}
+
+// With a key, a file written in parts is never handed over, not even its
+// first part: it is kept until the request ends, and dropped.
+func TestInvokeFileIdempotentPartialWrite(t *testing.T) {
+	t.Parallel()
+	a := transferApp(t, WithIdempotency(nil, 0))
+	n := 0
+	res, err := a.srv.Invoke(t.Context(), Call{Operation: "files.rawmake", Header: http.Header{"Idempotency-Key": {"raw"}}, FileSink: func(http.Header, File) error {
+		n++
+		return nil
+	}})
+	if err != nil || codeOf(res) != "500 internal_error" || n != 0 {
+		t.Errorf("a file in parts with a key: %v %v, %d deliveries", res, err, n)
 	}
 }
 
