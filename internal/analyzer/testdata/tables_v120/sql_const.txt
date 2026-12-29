@@ -1,0 +1,277 @@
+simulation safe=true reasons=[]
+port ports.NoteStore.Find tables -
+port ports.Notes.Note tables -
+port ports.RunStore.QCall tables -
+port ports.RunStore.QComma tables notes: SELECT; tags: SELECT
+port ports.RunStore.QConflict tables notes: INSERT
+port ports.RunStore.QCount tables tags: SELECT
+port ports.RunStore.QCreateAs tables -
+port ports.RunStore.QCreateTable tables -
+port ports.RunStore.QDatabase tables shop.dbo.notes: SELECT
+port ports.RunStore.QDelete tables notes: DELETE
+port ports.RunStore.QDeleteAlias tables notes: DELETE; tags: DELETE
+port ports.RunStore.QDeleteSelf tables notes: DELETE
+port ports.RunStore.QDeleteSub tables notes: DELETE; tags: DELETE
+port ports.RunStore.QDeleteUsing tables notes: DELETE; tags: DELETE
+port ports.RunStore.QDistinct tables notes: SELECT
+port ports.RunStore.QDuplicate tables notes: INSERT
+port ports.RunStore.QEscaped tables -
+port ports.RunStore.QEvent tables -
+port ports.RunStore.QExists tables notes: SELECT
+port ports.RunStore.QExplain tables -
+port ports.RunStore.QExtract tables -
+port ports.RunStore.QExtractFrom tables notes: SELECT
+port ports.RunStore.QForUpdate tables notes: SELECT
+port ports.RunStore.QFunction tables -
+port ports.RunStore.QHashOperator tables -
+port ports.RunStore.QHint tables -
+port ports.RunStore.QInComment tables notes: SELECT
+port ports.RunStore.QInString tables notes: UPDATE
+port ports.RunStore.QInsert tables notes: INSERT
+port ports.RunStore.QInsertNoInto tables notes: INSERT
+port ports.RunStore.QInsertSelect tables archive: INSERT; notes: INSERT
+port ports.RunStore.QInsertSelf tables notes: INSERT
+port ports.RunStore.QJoinUsing tables notes: SELECT; tags: SELECT
+port ports.RunStore.QMerge tables incoming: MERGE; stock: MERGE
+port ports.RunStore.QMulti tables notes: DELETE; tags: DELETE
+port ports.RunStore.QNamed tables notes: SELECT
+port ports.RunStore.QNoCount tables -
+port ports.RunStore.QQuery tables notes: SELECT; tags: SELECT
+port ports.RunStore.QQuoted tables Notes: SELECT; tags: SELECT
+port ports.RunStore.QRecursive tables nodes: SELECT
+port ports.RunStore.QReplace tables -
+port ports.RunStore.QRow tables notes: SELECT
+port ports.RunStore.QSchema tables dbo.Authors: SELECT; dbo.Books: SELECT
+port ports.RunStore.QSelect tables notes: SELECT
+port ports.RunStore.QSelectInto tables backup: SELECT; notes: SELECT
+port ports.RunStore.QShow tables -
+port ports.RunStore.QStatistics tables -
+port ports.RunStore.QSubquery tables notes: SELECT
+port ports.RunStore.QTemp tables #temp: SELECT
+port ports.RunStore.QTop tables notes: DELETE; tags: DELETE
+port ports.RunStore.QTruncate tables -
+port ports.RunStore.QUnion tables notes: SELECT; tags: SELECT
+port ports.RunStore.QUpdate tables notes: UPDATE
+port ports.RunStore.QUpdateAlias tables authors: UPDATE; b: UPDATE; books: UPDATE
+port ports.RunStore.QUpdateAs tables notes: UPDATE
+port ports.RunStore.QUpdateSelf tables notes: UPDATE; tags: UPDATE
+port ports.RunStore.QUpdateShadow tables b: UPDATE; other: UPDATE
+port ports.RunStore.QUpdateSub tables notes: UPDATE; tags: UPDATE
+port ports.RunStore.QWith tables notes: SELECT
+port ports.RunStore.QWithDelete tables notes: DELETE; tags: DELETE
+port ports.RunStore.QWithShadow tables -
+port ports.RunStore.QWithTarget tables notes: DELETE
+port ports.RunStore.QWithWrites tables archive: INSERT; notes: INSERT
+port ports.Runs.QCall tables -
+port ports.Runs.QComma tables -
+port ports.Runs.QConflict tables -
+port ports.Runs.QCount tables -
+port ports.Runs.QCreateAs tables -
+port ports.Runs.QCreateTable tables -
+port ports.Runs.QDatabase tables -
+port ports.Runs.QDelete tables -
+port ports.Runs.QDeleteAlias tables -
+port ports.Runs.QDeleteSelf tables -
+port ports.Runs.QDeleteSub tables -
+port ports.Runs.QDeleteUsing tables -
+port ports.Runs.QDistinct tables -
+port ports.Runs.QDuplicate tables -
+port ports.Runs.QEscaped tables -
+port ports.Runs.QEvent tables -
+port ports.Runs.QExists tables -
+port ports.Runs.QExplain tables -
+port ports.Runs.QExtract tables -
+port ports.Runs.QExtractFrom tables -
+port ports.Runs.QForUpdate tables -
+port ports.Runs.QFunction tables -
+port ports.Runs.QHashOperator tables -
+port ports.Runs.QHint tables -
+port ports.Runs.QInComment tables -
+port ports.Runs.QInString tables -
+port ports.Runs.QInsert tables -
+port ports.Runs.QInsertNoInto tables -
+port ports.Runs.QInsertSelect tables -
+port ports.Runs.QInsertSelf tables -
+port ports.Runs.QJoinUsing tables -
+port ports.Runs.QMerge tables -
+port ports.Runs.QMulti tables -
+port ports.Runs.QNamed tables -
+port ports.Runs.QNoCount tables -
+port ports.Runs.QQuery tables -
+port ports.Runs.QQuoted tables -
+port ports.Runs.QRecursive tables -
+port ports.Runs.QReplace tables -
+port ports.Runs.QRow tables -
+port ports.Runs.QSchema tables -
+port ports.Runs.QSelect tables -
+port ports.Runs.QSelectInto tables -
+port ports.Runs.QShow tables -
+port ports.Runs.QStatistics tables -
+port ports.Runs.QSubquery tables -
+port ports.Runs.QTemp tables -
+port ports.Runs.QTop tables -
+port ports.Runs.QTruncate tables -
+port ports.Runs.QUnion tables -
+port ports.Runs.QUpdate tables -
+port ports.Runs.QUpdateAlias tables -
+port ports.Runs.QUpdateAs tables -
+port ports.Runs.QUpdateSelf tables -
+port ports.Runs.QUpdateShadow tables -
+port ports.Runs.QUpdateSub tables -
+port ports.Runs.QWith tables -
+port ports.Runs.QWithDelete tables -
+port ports.Runs.QWithShadow tables -
+port ports.Runs.QWithTarget tables -
+port ports.Runs.QWithWrites tables -
+usecase Runs.QComma step 0 call RunStore.QComma tables notes: SELECT; tags: SELECT
+usecase Runs.QConflict step 0 call RunStore.QConflict tables notes: INSERT
+usecase Runs.QCount step 0 call RunStore.QCount tables tags: SELECT
+usecase Runs.QDatabase step 0 call RunStore.QDatabase tables shop.dbo.notes: SELECT
+usecase Runs.QDelete step 0 call RunStore.QDelete tables notes: DELETE
+usecase Runs.QDeleteAlias step 0 call RunStore.QDeleteAlias tables notes: DELETE; tags: DELETE
+usecase Runs.QDeleteSelf step 0 call RunStore.QDeleteSelf tables notes: DELETE
+usecase Runs.QDeleteSub step 0 call RunStore.QDeleteSub tables notes: DELETE; tags: DELETE
+usecase Runs.QDeleteUsing step 0 call RunStore.QDeleteUsing tables notes: DELETE; tags: DELETE
+usecase Runs.QDistinct step 0 call RunStore.QDistinct tables notes: SELECT
+usecase Runs.QDuplicate step 0 call RunStore.QDuplicate tables notes: INSERT
+usecase Runs.QExists step 0 call RunStore.QExists tables notes: SELECT
+usecase Runs.QExtractFrom step 0 call RunStore.QExtractFrom tables notes: SELECT
+usecase Runs.QForUpdate step 0 call RunStore.QForUpdate tables notes: SELECT
+usecase Runs.QInComment step 0 call RunStore.QInComment tables notes: SELECT
+usecase Runs.QInString step 0 call RunStore.QInString tables notes: UPDATE
+usecase Runs.QInsert step 0 call RunStore.QInsert tables notes: INSERT
+usecase Runs.QInsertNoInto step 0 call RunStore.QInsertNoInto tables notes: INSERT
+usecase Runs.QInsertSelect step 0 call RunStore.QInsertSelect tables archive: INSERT; notes: INSERT
+usecase Runs.QInsertSelf step 0 call RunStore.QInsertSelf tables notes: INSERT
+usecase Runs.QJoinUsing step 0 call RunStore.QJoinUsing tables notes: SELECT; tags: SELECT
+usecase Runs.QMerge step 0 call RunStore.QMerge tables incoming: MERGE; stock: MERGE
+usecase Runs.QMulti step 0 call RunStore.QMulti tables notes: DELETE; tags: DELETE
+usecase Runs.QNamed step 0 call RunStore.QNamed tables notes: SELECT
+usecase Runs.QQuery step 0 call RunStore.QQuery tables notes: SELECT; tags: SELECT
+usecase Runs.QQuoted step 0 call RunStore.QQuoted tables Notes: SELECT; tags: SELECT
+usecase Runs.QRecursive step 0 call RunStore.QRecursive tables nodes: SELECT
+usecase Runs.QRow step 0 call RunStore.QRow tables notes: SELECT
+usecase Runs.QSchema step 0 call RunStore.QSchema tables dbo.Authors: SELECT; dbo.Books: SELECT
+usecase Runs.QSelect step 0 call RunStore.QSelect tables notes: SELECT
+usecase Runs.QSelectInto step 0 call RunStore.QSelectInto tables backup: SELECT; notes: SELECT
+usecase Runs.QSubquery step 0 call RunStore.QSubquery tables notes: SELECT
+usecase Runs.QTemp step 0 call RunStore.QTemp tables #temp: SELECT
+usecase Runs.QTop step 0 call RunStore.QTop tables notes: DELETE; tags: DELETE
+usecase Runs.QUnion step 0 call RunStore.QUnion tables notes: SELECT; tags: SELECT
+usecase Runs.QUpdate step 0 call RunStore.QUpdate tables notes: UPDATE
+usecase Runs.QUpdateAlias step 0 call RunStore.QUpdateAlias tables authors: UPDATE; b: UPDATE; books: UPDATE
+usecase Runs.QUpdateAs step 0 call RunStore.QUpdateAs tables notes: UPDATE
+usecase Runs.QUpdateSelf step 0 call RunStore.QUpdateSelf tables notes: UPDATE; tags: UPDATE
+usecase Runs.QUpdateShadow step 0 call RunStore.QUpdateShadow tables b: UPDATE; other: UPDATE
+usecase Runs.QUpdateSub step 0 call RunStore.QUpdateSub tables notes: UPDATE; tags: UPDATE
+usecase Runs.QWith step 0 call RunStore.QWith tables notes: SELECT
+usecase Runs.QWithDelete step 0 call RunStore.QWithDelete tables notes: DELETE; tags: DELETE
+usecase Runs.QWithTarget step 0 call RunStore.QWithTarget tables notes: DELETE
+usecase Runs.QWithWrites step 0 call RunStore.QWithWrites tables archive: INSERT; notes: INSERT
+endpoint NoteHandler.GetNote simulable=true responses 200[] 400[invalid_input] 401[invalid_api_key] 404[note_not_found] 429[rate_limited] 500[internal_error] 503[timeout]
+endpoint RunHandler.QSelect simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSelect step 2 call RunStore.QSelect tables notes: SELECT
+endpoint RunHandler.QInsert simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInsert step 2 call RunStore.QInsert tables notes: INSERT
+endpoint RunHandler.QUpdate simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdate step 2 call RunStore.QUpdate tables notes: UPDATE
+endpoint RunHandler.QDelete simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDelete step 2 call RunStore.QDelete tables notes: DELETE
+endpoint RunHandler.QExists simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QExists step 2 call RunStore.QExists tables notes: SELECT
+endpoint RunHandler.QCount simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QCount step 2 call RunStore.QCount tables tags: SELECT
+endpoint RunHandler.QNamed simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QNamed step 2 call RunStore.QNamed tables notes: SELECT
+endpoint RunHandler.QCreateTable simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSchema simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSchema step 2 call RunStore.QSchema tables dbo.Authors: SELECT; dbo.Books: SELECT
+endpoint RunHandler.QQuoted simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QQuoted step 2 call RunStore.QQuoted tables Notes: SELECT; tags: SELECT
+endpoint RunHandler.QDatabase simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDatabase step 2 call RunStore.QDatabase tables shop.dbo.notes: SELECT
+endpoint RunHandler.QTemp simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QTemp step 2 call RunStore.QTemp tables #temp: SELECT
+endpoint RunHandler.QUpdateAlias simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdateAlias step 2 call RunStore.QUpdateAlias tables authors: UPDATE; b: UPDATE; books: UPDATE
+endpoint RunHandler.QUpdateAs simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdateAs step 2 call RunStore.QUpdateAs tables notes: UPDATE
+endpoint RunHandler.QDeleteAlias simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDeleteAlias step 2 call RunStore.QDeleteAlias tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QDeleteUsing simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDeleteUsing step 2 call RunStore.QDeleteUsing tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QUpdateShadow simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdateShadow step 2 call RunStore.QUpdateShadow tables b: UPDATE; other: UPDATE
+endpoint RunHandler.QUpdateSelf simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdateSelf step 2 call RunStore.QUpdateSelf tables notes: UPDATE; tags: UPDATE
+endpoint RunHandler.QInsertSelect simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInsertSelect step 2 call RunStore.QInsertSelect tables archive: INSERT; notes: INSERT
+endpoint RunHandler.QInsertSelf simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInsertSelf step 2 call RunStore.QInsertSelf tables notes: INSERT
+endpoint RunHandler.QDeleteSub simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDeleteSub step 2 call RunStore.QDeleteSub tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QDeleteSelf simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDeleteSelf step 2 call RunStore.QDeleteSelf tables notes: DELETE
+endpoint RunHandler.QUpdateSub simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUpdateSub step 2 call RunStore.QUpdateSub tables notes: UPDATE; tags: UPDATE
+endpoint RunHandler.QMerge simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QMerge step 2 call RunStore.QMerge tables incoming: MERGE; stock: MERGE
+endpoint RunHandler.QSelectInto simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSelectInto step 2 call RunStore.QSelectInto tables backup: SELECT; notes: SELECT
+endpoint RunHandler.QReplace simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QMulti simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QMulti step 2 call RunStore.QMulti tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QConflict simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QConflict step 2 call RunStore.QConflict tables notes: INSERT
+endpoint RunHandler.QDuplicate simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDuplicate step 2 call RunStore.QDuplicate tables notes: INSERT
+endpoint RunHandler.QWith simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWith step 2 call RunStore.QWith tables notes: SELECT
+endpoint RunHandler.QWithDelete simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWithDelete step 2 call RunStore.QWithDelete tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QWithWrites simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWithWrites step 2 call RunStore.QWithWrites tables archive: INSERT; notes: INSERT
+endpoint RunHandler.QWithShadow simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWithTarget simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWithTarget step 2 call RunStore.QWithTarget tables notes: DELETE
+endpoint RunHandler.QRecursive simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QRecursive step 2 call RunStore.QRecursive tables nodes: SELECT
+endpoint RunHandler.QComma simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QComma step 2 call RunStore.QComma tables notes: SELECT; tags: SELECT
+endpoint RunHandler.QSubquery simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSubquery step 2 call RunStore.QSubquery tables notes: SELECT
+endpoint RunHandler.QUnion simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QUnion step 2 call RunStore.QUnion tables notes: SELECT; tags: SELECT
+endpoint RunHandler.QJoinUsing simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QJoinUsing step 2 call RunStore.QJoinUsing tables notes: SELECT; tags: SELECT
+endpoint RunHandler.QExtract simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QExtractFrom simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QExtractFrom step 2 call RunStore.QExtractFrom tables notes: SELECT
+endpoint RunHandler.QDistinct simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QDistinct step 2 call RunStore.QDistinct tables notes: SELECT
+endpoint RunHandler.QForUpdate simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QForUpdate step 2 call RunStore.QForUpdate tables notes: SELECT
+endpoint RunHandler.QFunction simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInString simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInString step 2 call RunStore.QInString tables notes: UPDATE
+endpoint RunHandler.QInComment simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInComment step 2 call RunStore.QInComment tables notes: SELECT
+endpoint RunHandler.QExplain simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QShow simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QCreateAs simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QCall simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QTruncate simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QHint simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QStatistics simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QNoCount simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QEvent simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QEscaped simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QHashOperator simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QTop simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QTop step 2 call RunStore.QTop tables notes: DELETE; tags: DELETE
+endpoint RunHandler.QInsertNoInto simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QInsertNoInto step 2 call RunStore.QInsertNoInto tables notes: INSERT
+endpoint RunHandler.QQuery simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QQuery step 2 call RunStore.QQuery tables notes: SELECT; tags: SELECT
+endpoint RunHandler.QRow simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QRow step 2 call RunStore.QRow tables notes: SELECT
