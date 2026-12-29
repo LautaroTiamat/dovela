@@ -449,6 +449,12 @@ func addConstraints(o *obj, s *model.Schema) {
 	if s.Maximum != nil {
 		o.set("maximum", *s.Maximum)
 	}
+	if s.ExclusiveMinimum != nil {
+		o.set("exclusiveMinimum", *s.ExclusiveMinimum)
+	}
+	if s.ExclusiveMaximum != nil {
+		o.set("exclusiveMaximum", *s.ExclusiveMaximum)
+	}
 	if s.MinLength != nil {
 		o.set("minLength", *s.MinLength)
 	}
@@ -460,6 +466,9 @@ func addConstraints(o *obj, s *model.Schema) {
 	}
 	if s.MaxItems != nil {
 		o.set("maxItems", *s.MaxItems)
+	}
+	if s.UniqueItems {
+		o.set("uniqueItems", true)
 	}
 	if s.MinProperties != nil {
 		o.set("minProperties", *s.MinProperties)

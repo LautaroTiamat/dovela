@@ -24,6 +24,8 @@ type Order struct {
 	ID int64 ~json:"id" validate:"min=1"~
 	// Lines of the order.
 	Lines []Line ~json:"lines" validate:"max=2"~
+	// Tags of the order, with rules of v1.3.0 for the list and its elements.
+	Tags []string ~json:"tags" validate:"max=3,unique,each,alnum"~
 }
 
 // Line is a line of an order.
@@ -126,6 +128,9 @@ func TestSocket(t *testing.T) {
 		{"/desk", ~{"id":"1","data":{"id":1}}~, ~{"re":"1","event":"dovela.ok"}~},
 		{"/desk", ~{"id":"1","data":{"id":0}}~, ~"field":"id"~},
 		{"/desk", ~{"id":"1","data":{"id":1,"lines":[{"text":"a"},{}]}}~, ~"field":"lines[1].text"~},
+		{"/desk", ~{"id":"1","data":{"id":1,"tags":["a","b-"]}}~, ~"field":"tags[1]"~},
+		{"/desk", ~{"id":"1","data":{"id":1,"tags":["a","a"]}}~, ~"rule":"unique"~},
+		{"/desk", ~{"id":"1","data":{"id":9,"tags":["a","b2"]}}~, "note_not_found"},
 		{"/desk", ~{"id":"1","data":{"id":9}}~, "note_not_found"},
 		{"/desk", ~{"id":"1","data":{"x":9}}~, "invalid_json"},
 		{"/desk?after=123456789012345678901", "", "invalid_input"},
@@ -140,6 +145,14 @@ func TestSocket(t *testing.T) {
 	dir, m, _ := analyzed(t, f)
 	goRun(t, dir, "vet", "./...")
 	goRun(t, dir, "test", "./...")
+
+	// A message is read from the client, so the rules of v1.3.0 count in its
+	// schema as they do in a body.
+	for _, p := range schemaNamed(t, m, "Order").Properties {
+		if p.Name == "tags" && (!p.Schema.UniqueItems || p.Schema.Items == nil || p.Schema.Items.Pattern != "^[A-Za-z0-9]+$") {
+			t.Errorf("Order.tags: %+v", p.Schema)
+		}
+	}
 
 	doc, err := openapi.Generate(m)
 	if err != nil {

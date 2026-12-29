@@ -90,6 +90,7 @@ func TestInvalidSockets(t *testing.T) {
 		"pointer":    {"//dovela:route GET /desk\n", "*Order", "Note", "", "DOV101", "exported struct type"},
 		"message":    {"//dovela:route GET /desk\n", "Bad", "Note", "\n// Bad is a message.\ntype Bad struct {\n\tC chan int\n}\n", "DOV106", "cannot be decoded"},
 		"rule":       {"//dovela:route GET /desk\n", "Bad", "Note", "\n// Bad is a message.\ntype Bad struct {\n\tN int `validate:\"email\"`\n}\n", "DOV107", "Bad.N"},
+		"new rule":   {"//dovela:route GET /desk\n", "Bad", "Note", "\n// Bad is a message.\ntype Bad struct {\n\tL []int `validate:\"each,uuid\"`\n}\n", "DOV107", "Bad.L: rule uuid applies to strings"},
 		"data":       {"//dovela:route GET /desk\n", "Order", "chan int", "", "DOV111", "not JSON-encodable"},
 		"secret":     {"//dovela:route GET /desk\n", "Order", "Login", "\n// Login is an event.\ntype Login struct {\n\t// Password of the user.\n\tPassword string `json:\"password\"`\n}\n", "DOV702", "password"},
 	} {

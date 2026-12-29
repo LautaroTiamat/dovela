@@ -67,6 +67,18 @@ const (
 	TypeTime     = "type.time"
 	TypeText     = "type.text"
 	TypeDate     = "type.date"
+	GtNumber     = "gt.number"
+	LtNumber     = "lt.number"
+	UUID         = "uuid"
+	Date         = "date"
+	IP           = "ip"
+	IPv4         = "ipv4"
+	IPv6         = "ipv6"
+	Hostname     = "hostname"
+	Alpha        = "alpha"
+	Alnum        = "alnum"
+	Unique       = "unique"
+	MaxUTF16     = "max.utf16"
 	JSONType     = "json.type"
 	JSONUnknown  = "json.unknown"
 	JSONSyntax   = "json.syntax"
@@ -103,6 +115,18 @@ var messages = map[string]map[string]string{
 		TypeTime:      "must be an RFC 3339 date-time (2006-01-02T15:04:05Z)",
 		TypeText:      "is not a valid value",
 		TypeDate:      "must be an RFC 3339 date (2006-01-02)",
+		GtNumber:      "must be greater than %v",
+		LtNumber:      "must be less than %v",
+		UUID:          "must be a UUID",
+		Date:          "must be a date (2006-01-02)",
+		IP:            "must be an IP address",
+		IPv4:          "must be an IPv4 address",
+		IPv6:          "must be an IPv6 address",
+		Hostname:      "must be a host name",
+		Alpha:         "must contain only letters (A-Z, a-z)",
+		Alnum:         "must contain only letters and digits (A-Z, a-z, 0-9)",
+		Unique:        "must not contain repeated items",
+		MaxUTF16:      "must be at most %d characters long, counting each character outside the Basic Multilingual Plane (such as an emoji) as two",
 		JSONType:      "must be of type %s",
 		JSONUnknown:   "is not a known field",
 		JSONSyntax:    "syntax error at byte %d",
@@ -133,6 +157,18 @@ var messages = map[string]map[string]string{
 		TypeTime:      "debe ser una fecha y hora RFC 3339 (2006-01-02T15:04:05Z)",
 		TypeText:      "no es un valor válido",
 		TypeDate:      "debe ser una fecha RFC 3339 (2006-01-02)",
+		GtNumber:      "debe ser mayor que %v",
+		LtNumber:      "debe ser menor que %v",
+		UUID:          "debe ser un UUID",
+		Date:          "debe ser una fecha (2006-01-02)",
+		IP:            "debe ser una dirección IP",
+		IPv4:          "debe ser una dirección IPv4",
+		IPv6:          "debe ser una dirección IPv6",
+		Hostname:      "debe ser un nombre de host",
+		Alpha:         "debe contener solo letras (A-Z, a-z)",
+		Alnum:         "debe contener solo letras y dígitos (A-Z, a-z, 0-9)",
+		Unique:        "no debe contener elementos repetidos",
+		MaxUTF16:      "debe tener como máximo %d caracteres, contando como dos cada carácter fuera del plano multilingüe básico (como un emoji)",
 		JSONType:      "debe ser de tipo %s",
 		JSONUnknown:   "no es un campo conocido",
 		JSONSyntax:    "error de sintaxis en el byte %d",

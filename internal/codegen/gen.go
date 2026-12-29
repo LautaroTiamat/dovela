@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,12 +78,19 @@ func (g *generator) settled(render func() ([]byte, error)) ([]byte, error) {
 	}
 }
 
+// elemLocal matches the locals that came with the rules of the elements of
+// lists and maps: the collectors c1, c2… and the flags ok1, ok2…. They are not
+// reserved names (see isReserved): a package named c1 keeps its name in every
+// file that has no such local, which is every file that v1.2.0 generated.
+var elemLocal = regexp.MustCompile(`^(c|ok)\d+$`)
+
 // shadowedNames returns the names of the imports of src, a rendered file,
-// that are predeclared identifiers which src also uses on their own, sorted.
+// that src also uses on their own, sorted: a predeclared identifier, or a
+// local of the checks of elements (elemLocal).
 func shadowedNames(name string, src []byte, im *imports) []string {
 	cand := map[string]bool{}
 	for _, n := range im.byPath {
-		if types.Universe.Lookup(n) != nil {
+		if types.Universe.Lookup(n) != nil || elemLocal.MatchString(n) {
 			cand[n] = true
 		}
 	}

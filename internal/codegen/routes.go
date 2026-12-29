@@ -80,14 +80,10 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 				hasQuery = true
 			}
 			vg.bind(&bind, f, "q")
-			if f.Text {
-				vg.textValue(&check, f)
-			} else {
-				vg.value(&check, f.Type, "in."+f.GoPath, strconv.Quote(f.Param), f.Rules, true)
-			}
+			vg.param(&check, f)
 		}
 		if bodyField != nil && !bodyField.Upload {
-			vg.value(&check, bodyField.Type, "in."+bodyField.GoPath, `""`, bodyField.Rules, true)
+			vg.check(&check, bodyField.Type, "in."+bodyField.GoPath, `""`, oneLevel(bodyField.Levels()), true, elemScope{})
 		}
 		needV := bind.Len() > 0 || check.Len() > 0
 		if needV {
@@ -153,6 +149,9 @@ type validation struct {
 	memo     map[string]bool // has, by type
 	loops    int
 	err      error
+	// flags holds, for a list parameter with rules for its elements or the
+	// rule unique, the variable that says whether every element was converted.
+	flags map[*analyzer.InputField]string
 }
 
 // ───────────────────────────── binding ─────────────────────────────
@@ -201,13 +200,14 @@ func (vg *validation) bind(b *strings.Builder, f *analyzer.InputField, values st
 	case analyzer.InQuery, analyzer.InForm:
 		if s, ok := t.(*types.Slice); ok {
 			elem := s.Elem()
+			failed := vg.flag(b, f, elem)
 			b.WriteString("{\n")
 			fmt.Fprintf(b, "vals := %s.Values(%s, %s)\n", vg.rt, values, name)
 			if f.Default != "" {
 				fmt.Fprintf(b, "if len(vals) == 0 {\nvals = []string{%s}\n}\n", strconv.Quote(f.Default))
 			}
-			fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}\n}\n}\n",
-				vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target)
+			fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}%s\n}\n}\n",
+				vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target, failed)
 			return
 		}
 		fmt.Fprintf(b, "if raw, ok := %s.Lookup(%s, %s); ok {\n", vg.rt, values, name)
@@ -252,6 +252,7 @@ func (vg *validation) bindCounted(b *strings.Builder, f *analyzer.InputField, el
 		}
 		return
 	}
+	failed := vg.flag(b, f, elem)
 	// n1 is a name that no imported package gets (see isReserved).
 	b.WriteString("{\n")
 	if f.Source == analyzer.InHeader {
@@ -271,8 +272,38 @@ func (vg *validation) bindCounted(b *strings.Builder, f *analyzer.InputField, el
 		over = "LenItems"
 	}
 	fmt.Fprintf(b, "if n1 > %d {\n%s.%s(v, %s, n1, %d)\n} else if n1 > 0 {\n%s = make([]%s, 0, n1)\n", n, vg.rt, over, name, n, target, vg.im.typ(elem))
-	fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}\n}\n}\n}\n",
-		vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target)
+	fmt.Fprintf(b, "for i, raw := range vals {\nvar x %s\nif %s(v, %s.Index(%s, i), raw, &x) {\n%s = append(%s, x)\n}%s\n}\n}\n}\n",
+		vg.im.typ(elem), vg.parseFunc(f, elem), vg.rt, name, target, target, failed)
+}
+
+// flag declares, for a list parameter f with rules for its elements or the
+// rule unique, the variable that says whether every element was converted,
+// and returns the else branch that clears it. When an element is refused, the
+// list that is bound is shorter than the one that was sent: its indexes are
+// not those of the client, so those rules are not checked (see param). A list
+// whose elements always convert needs no variable.
+func (vg *validation) flag(b *strings.Builder, f *analyzer.InputField, elem types.Type) string {
+	if len(f.ElemRules) == 0 && !hasRule(f.Rules, "unique") || vg.parseFunc(f, elem) == vg.rt+".ParseString" {
+		return ""
+	}
+	vg.loops++
+	name := "ok" + strconv.Itoa(vg.loops)
+	if vg.flags == nil {
+		vg.flags = map[*analyzer.InputField]string{}
+	}
+	vg.flags[f] = name
+	fmt.Fprintf(b, "%s := true\n", name)
+	return " else {\n" + name + " = false\n}"
+}
+
+// param emits the checks of the parameter f, which bind has read: its rules
+// and, for a list, the rules of its elements.
+func (vg *validation) param(b *strings.Builder, f *analyzer.InputField) {
+	if f.Text {
+		vg.textValue(b, f)
+		return
+	}
+	vg.check(b, f.Type, "in."+f.GoPath, strconv.Quote(f.Param), oneLevel(f.Levels()), true, elemScope{guard: vg.flags[f]})
 }
 
 // textValue emits the checks of the parameter f, whose values are read with
@@ -304,9 +335,22 @@ func (vg *validation) textValue(b *strings.Builder, f *analyzer.InputField) {
 		if guarded.Len() > 0 {
 			fmt.Fprintf(b, "if len(%s) > 0 {\n%s}\n", x, guarded.String())
 		}
+		if len(f.ElemRules) == 1 && hasRule(f.ElemRules[0], "required") {
+			// each,required: no element is the zero value of its type.
+			vg.loops++
+			n := strconv.Itoa(vg.loops)
+			var zero strings.Builder
+			vg.nonZero(&zero, t.Elem(), x+"[i"+n+"]", "c"+n, `""`)
+			loop := fmt.Sprintf("c%s := v.Elem()\nfor i%s := range %s {\nif v.Full() {\nbreak\n}\n%sif c%s.Len() > 0 {\nv.Take(c%s, %s.Index(%s, i%s))\n}\n}\n",
+				n, n, x, zero.String(), n, n, vg.rt, name, n)
+			if ok := vg.flags[f]; ok != "" {
+				loop = "if " + ok + " {\n" + loop + "}\n"
+			}
+			b.WriteString(loop)
+		}
 	default:
 		if required {
-			vg.nonZero(b, t, x, name)
+			vg.nonZero(b, t, x, "v", name)
 		}
 	}
 }
@@ -340,12 +384,51 @@ func addr(x string) string {
 // field f (a Go expression), then descends into the value's structure.
 // skipEmpty skips non-required rules on empty strings, lists and maps.
 func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules []analyzer.ValidationRule, skipEmpty bool) {
+	vg.check(b, t, x, f, [][]analyzer.ValidationRule{rules}, skipEmpty, elemScope{})
+}
+
+// elemScope is where the checks of a value report, and what its elements use.
+type elemScope struct {
+	// col is the collector that the checks of an element report to, with the
+	// field "": the path of an element is built only when it has a problem.
+	// It is empty for a field, whose checks report to v with their path.
+	col string
+	// ids are the numbers of the loops of the levels below this value, which
+	// name their index and their collector. They are chosen once for a field.
+	ids []string
+	// guard is the condition under which unique and the checks of the
+	// elements of a list parameter run: no element failed to convert.
+	guard string
+}
+
+// oneLevel returns levels, or the one empty level of a field without rules.
+func oneLevel(levels [][]analyzer.ValidationRule) [][]analyzer.ValidationRule {
+	if len(levels) == 0 {
+		return [][]analyzer.ValidationRule{nil}
+	}
+	return levels
+}
+
+// check emits the checks of the first of levels on the value x (of type t),
+// reported as field f (a Go expression), then descends into the value's
+// structure, where each level after the first applies to the elements of the
+// one before. skipEmpty skips non-required rules on empty strings, lists and
+// maps: it holds for a field, and never for an element, which is present.
+func (vg *validation) check(b *strings.Builder, t types.Type, x, f string, levels [][]analyzer.ValidationRule, skipEmpty bool, sc elemScope) {
 	t = types.Unalias(t)
 	rt := vg.rt
+	rules := levels[0]
+	// v and name are what a check reports to and as; take moves the problem
+	// of an element from its collector to v, under its path.
+	v, name, take := "v", f, ""
+	if sc.col != "" {
+		v, name = sc.col, `""`
+		take = fmt.Sprintf("if %s.Len() > 0 {\nv.Take(%s, %s)\n}\n", sc.col, sc.col, f)
+	}
 	required := hasRule(rules, "required")
 	if p, ok := t.(*types.Pointer); ok {
 		if required {
-			fmt.Fprintf(b, "%s.Required(v, %s, %s)\n", rt, f, x)
+			fmt.Fprintf(b, "%s.Required(%s, %s, %s)\n%s", rt, v, name, x, take)
 		}
 		var inner strings.Builder
 		var rest []analyzer.ValidationRule
@@ -354,14 +437,16 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 				rest = append(rest, r)
 			}
 		}
-		vg.value(&inner, p.Elem(), "(*"+x+")", f, rest, false)
+		vg.check(&inner, p.Elem(), "(*"+x+")", f, append([][]analyzer.ValidationRule{rest}, levels[1:]...), false, sc)
 		if inner.Len() > 0 {
 			fmt.Fprintf(b, "if %s != nil {\n%s}\n", x, inner.String())
 		}
 		return
 	}
+	mark := b.Len()
 	kind := analyzer.RuleKind(t)
 	var guarded strings.Builder // rules skipped for empty values
+	var unique strings.Builder  // the rule unique, which runs after the others
 	switch kind {
 	case "string":
 		conv := x
@@ -371,25 +456,31 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 		for _, r := range rules {
 			switch r.Name {
 			case "required":
-				fmt.Fprintf(b, "%s.RequiredLen(v, %s, len(%s))\n", rt, f, x)
+				fmt.Fprintf(b, "%s.RequiredLen(%s, %s, len(%s))\n", rt, v, name, x)
 			case "min":
-				fmt.Fprintf(&guarded, "%s.MinLen(v, %s, %s, %s)\n", rt, f, conv, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.MinLen(%s, %s, %s, %s)\n", rt, v, name, conv, number(r.Arg))
 			case "max":
-				fmt.Fprintf(&guarded, "%s.MaxLen(v, %s, %s, %s)\n", rt, f, conv, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.MaxLen(%s, %s, %s, %s)\n", rt, v, name, conv, number(r.Arg))
 			case "len":
-				fmt.Fprintf(&guarded, "%s.Len(v, %s, %s, %s)\n", rt, f, conv, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.Len(%s, %s, %s, %s)\n", rt, v, name, conv, number(r.Arg))
 			case "oneof":
 				var vals []string
 				for _, s := range strings.Fields(r.Arg) {
 					vals = append(vals, strconv.Quote(s))
 				}
-				fmt.Fprintf(&guarded, "%s.OneOf(v, %s, %s, %s)\n", rt, f, x, strings.Join(vals, ", "))
+				fmt.Fprintf(&guarded, "%s.OneOf(%s, %s, %s, %s)\n", rt, v, name, x, strings.Join(vals, ", "))
 			case "email":
-				fmt.Fprintf(&guarded, "%s.Email(v, %s, %s)\n", rt, f, conv)
+				fmt.Fprintf(&guarded, "%s.Email(%s, %s, %s)\n", rt, v, name, conv)
 			case "url":
-				fmt.Fprintf(&guarded, "%s.URL(v, %s, %s)\n", rt, f, conv)
+				fmt.Fprintf(&guarded, "%s.URL(%s, %s, %s)\n", rt, v, name, conv)
 			case "pattern":
-				fmt.Fprintf(&guarded, "%s.Pattern(v, %s, %s, %s)\n", rt, f, conv, vg.pattern(r.Arg))
+				fmt.Fprintf(&guarded, "%s.Pattern(%s, %s, %s, %s)\n", rt, v, name, conv, vg.pattern(r.Arg))
+			case "maxutf16":
+				fmt.Fprintf(&guarded, "%s.MaxUTF16(%s, %s, %s, %s)\n", rt, v, name, conv, number(r.Arg))
+			default:
+				if fn := stringRules[r.Name]; fn != "" {
+					fmt.Fprintf(&guarded, "%s.%s(%s, %s, %s)\n", rt, fn, v, name, conv)
+				}
 			}
 		}
 	case "number":
@@ -397,17 +488,21 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 		for _, r := range rules {
 			switch r.Name {
 			case "required":
-				fmt.Fprintf(b, "%s.Required(v, %s, %s)\n", rt, f, x)
+				fmt.Fprintf(b, "%s.Required(%s, %s, %s)\n", rt, v, name, x)
 			case "min":
-				fmt.Fprintf(&checks, "%s.Min(v, %s, %s, %s)\n", rt, f, x, number(r.Arg))
+				fmt.Fprintf(&checks, "%s.Min(%s, %s, %s, %s)\n", rt, v, name, x, number(r.Arg))
 			case "max":
-				fmt.Fprintf(&checks, "%s.Max(v, %s, %s, %s)\n", rt, f, x, number(r.Arg))
+				fmt.Fprintf(&checks, "%s.Max(%s, %s, %s, %s)\n", rt, v, name, x, number(r.Arg))
+			case "gt":
+				fmt.Fprintf(&checks, "%s.Gt(%s, %s, %s, %s)\n", rt, v, name, x, number(r.Arg))
+			case "lt":
+				fmt.Fprintf(&checks, "%s.Lt(%s, %s, %s, %s)\n", rt, v, name, x, number(r.Arg))
 			case "oneof":
 				vals := strings.Fields(r.Arg)
 				for i := range vals {
 					vals[i] = number(vals[i])
 				}
-				fmt.Fprintf(&checks, "%s.OneOf(v, %s, %s, %s)\n", rt, f, x, strings.Join(vals, ", "))
+				fmt.Fprintf(&checks, "%s.OneOf(%s, %s, %s, %s)\n", rt, v, name, x, strings.Join(vals, ", "))
 			}
 		}
 		if required && checks.Len() > 0 {
@@ -418,31 +513,42 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 		}
 	case "bool":
 		if required {
-			fmt.Fprintf(b, "%s.Required(v, %s, %s)\n", rt, f, x)
+			fmt.Fprintf(b, "%s.Required(%s, %s, %s)\n", rt, v, name, x)
 		}
 	case "time":
 		if required {
-			fmt.Fprintf(b, "%s.Required(v, %s, !%s.IsZero())\n", rt, f, x)
+			fmt.Fprintf(b, "%s.Required(%s, %s, !%s.IsZero())\n", rt, v, name, x)
 		}
 	case "struct", "": // "" is an interface
 		if required {
-			vg.nonZero(b, t, x, f)
+			vg.nonZero(b, t, x, v, name)
 		}
 	case "list", "map":
+		_, array := t.Underlying().(*types.Array)
 		for _, r := range rules {
 			switch r.Name {
 			case "required":
-				if _, ok := t.Underlying().(*types.Array); ok { // its length says nothing
-					vg.nonZero(b, t, x, f)
+				if array { // its length says nothing
+					vg.nonZero(b, t, x, v, name)
 					continue
 				}
-				fmt.Fprintf(b, "%s.RequiredLen(v, %s, len(%s))\n", rt, f, x)
+				fmt.Fprintf(b, "%s.RequiredLen(%s, %s, len(%s))\n", rt, v, name, x)
 			case "min":
-				fmt.Fprintf(&guarded, "%s.MinItems(v, %s, len(%s), %s)\n", rt, f, x, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.MinItems(%s, %s, len(%s), %s)\n", rt, v, name, x, number(r.Arg))
 			case "max":
-				fmt.Fprintf(&guarded, "%s.MaxItems(v, %s, len(%s), %s)\n", rt, f, x, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.MaxItems(%s, %s, len(%s), %s)\n", rt, v, name, x, number(r.Arg))
 			case "len":
-				fmt.Fprintf(&guarded, "%s.LenItems(v, %s, len(%s), %s)\n", rt, f, x, number(r.Arg))
+				fmt.Fprintf(&guarded, "%s.LenItems(%s, %s, len(%s), %s)\n", rt, v, name, x, number(r.Arg))
+			case "unique":
+				// Within the bound that the rule requires next to it: a
+				// longer list is reported by that rule, and is not compared.
+				if n, ok := analyzer.UniqueBound(rules); array {
+					fmt.Fprintf(&unique, "%s.Unique(%s, %s, %s[:])\n", rt, v, name, x)
+				} else if ok {
+					fmt.Fprintf(&unique, "if len(%s) <= %d {\n%s.Unique(%s, %s, %s)\n}\n", x, n, rt, v, name, x)
+				} else if vg.err == nil {
+					vg.err = fmt.Errorf("the rule unique of %s needs max or len", f)
+				}
 			}
 		}
 	}
@@ -453,8 +559,40 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 			b.WriteString(guarded.String())
 		}
 	}
+	if sc.guard == "" {
+		b.WriteString(unique.String())
+	}
+	if b.Len() > mark {
+		b.WriteString(take)
+	}
 
 	// Descend into the structure.
+	if sc.guard == "" {
+		vg.descend(b, t, x, f, levels, sc)
+		return
+	}
+	// A list parameter: when an element could not be converted, the list
+	// that was bound is not the one that was sent, and its indexes differ.
+	var inner strings.Builder
+	inner.WriteString(unique.String())
+	vg.descend(&inner, t, x, f, levels, sc)
+	if inner.Len() > 0 {
+		fmt.Fprintf(b, "if %s {\n%s}\n", sc.guard, inner.String())
+	}
+}
+
+// stringRules are the rules of strings without an argument that came with
+// v1.3.0, and the function of rt that checks each.
+var stringRules = map[string]string{
+	"uuid": "UUID", "date": "Date", "ip": "IP", "ipv4": "IPv4", "ipv6": "IPv6", "hostname": "Hostname", "alpha": "Alpha", "alnum": "Alnum",
+}
+
+// descend emits the checks of what the value x (of type t) holds: the fields
+// of a struct, and the elements of a list or the values of a map. Elements
+// are checked when a struct with rules is reachable from them, or when levels
+// has rules for them.
+func (vg *validation) descend(b *strings.Builder, t types.Type, x, f string, levels [][]analyzer.ValidationRule, sc elemScope) {
+	rt := vg.rt
 	if isTimeType(t) {
 		return
 	}
@@ -466,6 +604,13 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 		} else {
 			elem = u.(*types.Array).Elem()
 		}
+		if len(levels) > 1 {
+			vg.elements(b, elem, x, levels, sc, func(n string) (head, value, path string) {
+				i := "i" + n
+				return fmt.Sprintf("for %s := range %s {\n", i, x), x + "[" + i + "]", fmt.Sprintf("%s.Index(%s, %s)", rt, f, i)
+			})
+			return
+		}
 		if !vg.has(elem) {
 			return
 		}
@@ -476,6 +621,13 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 		fmt.Fprintf(b, "for %s := range %s {\n%s}\n", i, x, inner.String())
 	case *types.Map:
 		// Map values are not addressable: each is checked through a copy.
+		if len(levels) > 1 {
+			vg.elements(b, u.Elem(), x, levels, sc, func(n string) (head, value, path string) {
+				k, e := "k"+n, "e"+n
+				return fmt.Sprintf("for %s, %s := range %s {\n", k, e, x), e, fmt.Sprintf("%s.Key(%s, %s)", rt, f, k)
+			})
+			return
+		}
 		if !vg.has(u.Elem()) {
 			return
 		}
@@ -496,14 +648,53 @@ func (vg *validation) value(b *strings.Builder, t types.Type, x, f string, rules
 	}
 }
 
-// nonZero emits the check that x, of a type t that has no length, is not the
-// zero value.
-func (vg *validation) nonZero(b *strings.Builder, t types.Type, x, f string) {
-	if types.Comparable(t) {
-		fmt.Fprintf(b, "%s.Required(v, %s, %s)\n", vg.rt, f, x)
+// elements emits the loop over the elements of a list or a map that has a
+// level of rules for them. loop gives, for the number of the loop, its head,
+// the expression of an element and the expression of its path.
+//
+// The rules of an element report to a collector with the field "", and the
+// problem is moved to v with the path only when there is one: a valid element
+// builds no string. The loop stops when v is full, since no later problem
+// would be recorded. The collectors of all the levels of a field are declared
+// once, before its outermost loop.
+func (vg *validation) elements(b *strings.Builder, elem types.Type, x string, levels [][]analyzer.ValidationRule, sc elemScope, loop func(n string) (head, value, path string)) {
+	outermost := sc.col == ""
+	ids := sc.ids
+	if outermost {
+		ids = nil
+		for range levels[1:] {
+			vg.loops++
+			ids = append(ids, strconv.Itoa(vg.loops))
+		}
+	}
+	if len(ids) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "%s.Required(v, %s, !%s.ValueOf(%s).Elem().IsZero())\n", vg.rt, f, vg.im.add("reflect", "reflect"), addr(x))
+	head, value, path := loop(ids[0])
+	var inner strings.Builder
+	vg.check(&inner, elem, value, path, levels[1:], false, elemScope{col: "c" + ids[0], ids: ids[1:]})
+	if inner.Len() == 0 {
+		return
+	}
+	if outermost {
+		for _, n := range ids {
+			// A level without rules of its own has no collector.
+			if strings.Contains(inner.String(), "if c"+n+".Len() > 0 {\n") {
+				fmt.Fprintf(b, "c%s := v.Elem()\n", n)
+			}
+		}
+	}
+	fmt.Fprintf(b, "%sif v.Full() {\nbreak\n}\n%s}\n", head, inner.String())
+}
+
+// nonZero emits the check that x, of a type t that has no length, is not the
+// zero value. It reports to v as the field f.
+func (vg *validation) nonZero(b *strings.Builder, t types.Type, x, v, f string) {
+	if types.Comparable(t) {
+		fmt.Fprintf(b, "%s.Required(%s, %s, %s)\n", vg.rt, v, f, x)
+		return
+	}
+	fmt.Fprintf(b, "%s.Required(%s, %s, !%s.ValueOf(%s).Elem().IsZero())\n", vg.rt, v, f, vg.im.add("reflect", "reflect"), addr(x))
 }
 
 // number is the argument of a numeric rule as a Go literal. Leading zeros are
@@ -534,10 +725,25 @@ func (vg *validation) fields(b *strings.Builder, st *types.Struct, self types.Ty
 		if name == "-" && opts == "" {
 			continue
 		}
-		rules, err := analyzer.ParseRules(tag.Get("validate"))
+		levels, err := analyzer.ParseRuleLevels(tag.Get("validate"))
 		if err != nil {
 			vg.err = fmt.Errorf("field %s: %v", fld.Name(), err)
 			return
+		}
+		rules := levels0(levels)
+		// The analysis stops at the first rule that it only warns about under
+		// a named list type, so it may not have seen this field. A v1.3.0 tag
+		// is never generated unchecked: its rules must fit.
+		fits := func() bool {
+			if analyzer.V130Tag(levels) {
+				if err := analyzer.CheckRuleLevels(fld.Type(), levels); err != nil {
+					if vg.err == nil {
+						vg.err = fmt.Errorf("field %s: %v", fld.Name(), err)
+					}
+					return false
+				}
+			}
+			return true
 		}
 		if fld.Embedded() && name == "" {
 			if es, ok := fld.Type().Underlying().(*types.Struct); ok && !fld.Exported() {
@@ -547,11 +753,17 @@ func (vg *validation) fields(b *strings.Builder, st *types.Struct, self types.Ty
 				continue
 			}
 			if embeddedStruct(fld.Type()) && fld.Exported() && under(shadowed, at+fld.Name()+".") {
+				if !fits() {
+					return
+				}
 				// Its validator would also check the shadowed fields.
 				vg.embedded(b, fld.Type(), x+"."+fld.Name(), p, rules, shadowed, at+fld.Name()+".")
 				continue
 			}
 			if embeddedStruct(fld.Type()) && fld.Exported() {
+				if !fits() {
+					return
+				}
 				vg.value(b, fld.Type(), x+"."+fld.Name(), p, rules, true)
 				continue
 			}
@@ -567,8 +779,19 @@ func (vg *validation) fields(b *strings.Builder, st *types.Struct, self types.Ty
 		if name == "" {
 			name = fld.Name()
 		}
-		vg.value(b, fld.Type(), x+"."+fld.Name(), fmt.Sprintf("%s.Field(%s, %s)", vg.rt, p, strconv.Quote(name)), rules, true)
+		if !fits() {
+			return
+		}
+		vg.check(b, fld.Type(), x+"."+fld.Name(), fmt.Sprintf("%s.Field(%s, %s)", vg.rt, p, strconv.Quote(name)), oneLevel(levels), true, elemScope{})
 	}
+}
+
+// levels0 returns the rules of the field itself.
+func levels0(levels [][]analyzer.ValidationRule) []analyzer.ValidationRule {
+	if len(levels) == 0 {
+		return nil
+	}
+	return levels[0]
 }
 
 // embedded emits the checks of x, an embedded struct or a pointer to one, in

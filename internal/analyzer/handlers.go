@@ -86,6 +86,10 @@ type InputField struct {
 	// Split is the separator of a list that arrives in one value: "," with
 	// the option comma, and empty otherwise.
 	Split string
+	// ElemRules are the levels of the validate tag after the first rule each:
+	// the rules of the elements of the list or the map, then those of their
+	// elements, and so on. Rules is the first level, the rules of the field.
+	ElemRules [][]ValidationRule
 }
 
 // ValidationRule is one rule of a validate tag.
@@ -805,12 +809,13 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 			if field.Doc == "" && docs != nil {
 				field.Doc = docs[f.Name()]
 			}
-			rules, err := ParseRules(tag.Get("validate"))
+			levels, err := ParseRuleLevels(tag.Get("validate"))
 			if err != nil {
 				a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%s.%s: %v", n.Obj().Name(), f.Name(), err)
 				continue
 			}
-			field.Rules = rules
+			rules := firstLevel(levels)
+			field.Rules, field.ElemRules = rules, elemLevels(levels)
 			switch src {
 			case InBody:
 				if ep.Method == "GET" || ep.Method == "HEAD" || ep.Method == "DELETE" {
@@ -819,7 +824,8 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				}
 				if isUpload(f.Type()) || isUploadPointer(f.Type()) {
 					// The bytes of a file, not JSON: no schema.
-					if !a.checkUploadField(f, n.Obj().Name(), rules) {
+					// A file takes no rule at any level.
+					if !a.checkUploadField(f, n.Obj().Name(), slices.Concat(levels...)) {
 						continue
 					}
 					if slices.ContainsFunc(in.Fields, func(o *InputField) bool { return o.Source == InBody }) {
@@ -838,14 +844,14 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 						a.d.errorf(f.Pos(), "DOV106", "group the body in one struct", "input %s has more than one body field", n.Obj().Name())
 					}
 				}
-				if err := checkRules(f.Type(), rules); err != nil {
+				if err := checkTag(f.Type(), levels); err != nil {
 					report, bad := a.d.errorf, errMisfit("")
 					if errors.As(err, &bad) {
 						report = a.d.warnf // accepted before, and never checked
 					}
 					report(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%s.%s: %v", n.Obj().Name(), f.Name(), err)
 				}
-				ep.Body = a.schemas.bodyRef(f.Type(), rules)
+				ep.Body = a.schemas.readBodyRef(f.Type(), levels)
 				if err := a.checkBodyRules(f.Type(), map[types.Type]bool{}); err != nil {
 					a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%v", err)
 				}
@@ -944,6 +950,7 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 					p.Separator = field.Split
 				}
 				p.Schema = a.schemas.paramSchemaOf(field)
+				applyElemRules(&p.Schema, field.Type, levels)
 				ep.Params = append(ep.Params, p)
 				// DOV703: cookies usually carry credentials, and the whole
 				// Cookie header carries every cookie of the host.
@@ -1085,44 +1092,13 @@ func hasMarshal(n *types.Named) bool {
 	return false
 }
 
-// ParseRules parses a validate tag ("required,min=1,max=100"). A pattern
+// ParseRules parses a validate tag ("required,min=1,max=100") and returns the
+// rules of the field itself: the ones before the first rule each (see
+// ParseRuleLevels, which also returns the rules of the elements). A pattern
 // rule must come last: everything after "pattern=" is the expression.
 func ParseRules(tag string) ([]ValidationRule, error) {
-	tag = strings.TrimSpace(tag)
-	if tag == "" {
-		return nil, nil
-	}
-	var out []ValidationRule
-	for tag != "" {
-		var part string
-		if strings.HasPrefix(tag, "pattern=") {
-			part, tag = tag, ""
-		} else {
-			part, tag, _ = strings.Cut(tag, ",")
-		}
-		name, arg, hasArg := strings.Cut(strings.TrimSpace(part), "=")
-		switch name {
-		case "required", "email", "url":
-			if hasArg {
-				return nil, fmt.Errorf("rule %q takes no argument", name)
-			}
-		case "min", "max", "len", "oneof", "pattern":
-			if !hasArg || arg == "" {
-				return nil, fmt.Errorf("rule %q needs an argument (%s=...)", name, name)
-			}
-			if name == "pattern" {
-				if _, err := regexp.Compile(arg); err != nil {
-					return nil, fmt.Errorf("invalid pattern: %v", err)
-				}
-			}
-		case "":
-			return nil, fmt.Errorf("empty rule in %q", tag)
-		default:
-			return nil, fmt.Errorf("unknown validation rule %q", name)
-		}
-		out = append(out, ValidationRule{Name: name, Arg: arg})
-	}
-	return out, nil
+	levels, err := ParseRuleLevels(tag)
+	return firstLevel(levels), err
 }
 
 // RuleKind classifies a type for validation: "string", "number", "bool",
@@ -1264,7 +1240,7 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 		if name == "-" && opts == "" {
 			continue
 		}
-		rules, err := ParseRules(tag.Get("validate"))
+		levels, err := ParseRuleLevels(tag.Get("validate"))
 		if err != nil {
 			return fmt.Errorf("%s.%s: %w", owner, f.Name(), err)
 		}
@@ -1275,7 +1251,7 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 				}
 			}
 			if es, ok := f.Type().Underlying().(*types.Struct); ok {
-				if len(rules) > 0 {
+				if len(levels) > 0 {
 					return fmt.Errorf("%s.%s: rules on an unexported embedded struct are never checked; put them on its fields", owner, f.Name())
 				}
 				if err := a.structRules(es, self, true, owner, seen, shadowed, at+f.Name()+"."); err != nil {
@@ -1294,14 +1270,14 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 			}
 			if obj != f {
 				// In JSON both fields exist unless their names are equal too.
-				if !shadowed[at+f.Name()] && (len(rules) > 0 || HasRules(f.Type())) {
+				if !shadowed[at+f.Name()] && (len(levels) > 0 || HasRules(f.Type())) {
 					a.warnRule(f.Pos(), "rename the Go field; its json name can stay", fmt.Sprintf(
 						"%s: the rules of the embedded field %s are never checked, because %s.%s is something else in Go", owner, f.Name(), owner, f.Name()))
 				}
 				continue
 			}
 		}
-		if err := checkRules(f.Type(), rules); err != nil {
+		if err := checkTag(f.Type(), levels); err != nil {
 			return fmt.Errorf("%s.%s: %w", owner, f.Name(), err)
 		}
 		if err := a.bodyRules(f.Type(), owner+"."+f.Name(), seen); err != nil {

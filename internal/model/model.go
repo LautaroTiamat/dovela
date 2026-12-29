@@ -395,6 +395,11 @@ type Schema struct {
 	Example              any        `json:"example,omitempty"`
 	Default              any        `json:"default,omitempty"`
 	GoType               string     `json:"go_type,omitempty"`
+	// ExclusiveMinimum and ExclusiveMaximum are the bounds of the rules gt
+	// and lt, and UniqueItems is the rule unique.
+	ExclusiveMinimum *float64 `json:"exclusive_minimum,omitempty"`
+	ExclusiveMaximum *float64 `json:"exclusive_maximum,omitempty"`
+	UniqueItems      bool     `json:"unique_items,omitempty"`
 }
 
 // Property is a named property of an object schema.

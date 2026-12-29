@@ -347,12 +347,34 @@ func (f *InputField) checkTagValue(s string) error {
 // based on a list or a struct. On a list of text values the rules of a list
 // apply to the list.
 func checkParamRules(f *InputField) error {
-	if !f.Text || f.isList() {
-		return checkRules(f.Type, f.Rules)
+	if !f.Text {
+		return checkTag(f.Type, f.Levels())
 	}
-	for _, r := range f.Rules {
-		if r.Name != "required" {
-			return fmt.Errorf("rule %s does not apply to %s, which is read with UnmarshalText; only required applies", r.Name, typeName(scalarOf(f.Type)))
+	onlyRequired := func(rules []ValidationRule) error {
+		for _, r := range rules {
+			if r.Name != "required" {
+				return fmt.Errorf("rule %s does not apply to %s, which is read with UnmarshalText; only required applies", r.Name, typeName(scalarOf(f.Type)))
+			}
+		}
+		return nil
+	}
+	if !f.isList() {
+		if len(f.ElemRules) > 0 {
+			return fmt.Errorf("rule each applies to lists and maps, not to %s", typeName(f.Type))
+		}
+		return onlyRequired(f.Rules)
+	}
+	// The list takes the rules of a list. Its elements are text values:
+	// each,required is all that applies to them.
+	if err := checkTag(f.Type, [][]ValidationRule{f.Rules}); err != nil {
+		return err
+	}
+	if len(f.ElemRules) > 1 {
+		return fmt.Errorf("rule each applies to lists and maps, not to %s", typeName(scalarOf(f.Type)))
+	}
+	for _, rules := range f.ElemRules {
+		if err := onlyRequired(rules); err != nil {
+			return err
 		}
 	}
 	return nil

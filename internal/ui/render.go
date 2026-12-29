@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -738,6 +739,12 @@ func rulesText(s model.Schema, l string) []string {
 	if s.Maximum != nil {
 		out = append(out, tr(l, "rule.max", num(*s.Maximum)))
 	}
+	if s.ExclusiveMinimum != nil {
+		out = append(out, tr(l, "rule.gt", num(*s.ExclusiveMinimum)))
+	}
+	if s.ExclusiveMaximum != nil {
+		out = append(out, tr(l, "rule.lt", num(*s.ExclusiveMaximum)))
+	}
 	switch {
 	case s.MinLength != nil && s.MaxLength != nil && *s.MinLength == *s.MaxLength:
 		out = append(out, tr(l, "rule.exactChars", *s.MinLength))
@@ -761,6 +768,9 @@ func rulesText(s model.Schema, l string) []string {
 	if s.MaxProperties != nil {
 		out = append(out, tr(l, "rule.maxItems", *s.MaxProperties))
 	}
+	if s.UniqueItems {
+		out = append(out, tr(l, "rule.unique"))
+	}
 	if s.Pattern != "" {
 		out = append(out, tr(l, "rule.pattern", s.Pattern))
 	}
@@ -769,6 +779,15 @@ func rulesText(s model.Schema, l string) []string {
 	}
 	if s.Default != nil {
 		out = append(out, tr(l, "rule.default", valueText(s.Default)))
+	}
+	// The rules of the elements of a list and of the values of a map.
+	for _, elem := range []*model.Schema{s.Items, s.AdditionalProperties} {
+		if elem == nil {
+			continue
+		}
+		for _, rule := range rulesText(*elem, l) {
+			out = append(out, tr(l, "rule.each", rule))
+		}
 	}
 	return out
 }
@@ -980,12 +999,24 @@ func (d *docs) writeExample(b *bytes.Buffer, s model.Schema, indent string, seen
 			b.WriteString(`"user@example.com"`)
 		case "uri":
 			b.WriteString(`"https://example.com"`)
+		case "uuid":
+			b.WriteString(`"123e4567-e89b-12d3-a456-426614174000"`)
+		case "date":
+			b.WriteString(`"2026-01-01"`)
+		case "ipv4":
+			b.WriteString(`"192.0.2.1"`)
+		case "ipv6":
+			b.WriteString(`"2001:db8::1"`)
+		case "hostname":
+			b.WriteString(`"example.com"`)
 		default:
 			b.WriteString(`"string"`)
 		}
 	case "integer":
 		if r.Minimum != nil && *r.Minimum > 0 {
 			b.WriteString(strconv.FormatFloat(*r.Minimum, 'f', 0, 64))
+		} else if r.ExclusiveMinimum != nil && *r.ExclusiveMinimum >= 0 { // the next integer
+			b.WriteString(strconv.FormatFloat(math.Floor(*r.ExclusiveMinimum)+1, 'f', 0, 64))
 		} else {
 			b.WriteString("0")
 		}

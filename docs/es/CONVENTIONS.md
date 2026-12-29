@@ -337,7 +337,7 @@ También hay otras etiquetas:
 - `default:"v"` fija un valor para un parámetro de query, una cabecera o una cookie que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
 - `example:"v"` aporta un ejemplo para la documentación y la consola de prueba.
 - `doc:"…"` fija la documentación del campo. Un comentario en el campo también sirve.
-- `validate:"…"` agrega reglas de validación. Consulta [VALIDATION.md](VALIDATION.md).
+- `validate:"…"` agrega reglas de validación. Una lista admite reglas para sí misma y, después de `each`, para sus elementos, como en `validate:"max=20,unique,each,uuid"`. Consulta [VALIDATION.md](VALIDATION.md).
 
 Cada `{param}` de la ruta necesita exactamente un campo `path`, y cada campo `path` necesita un `{param}` en la ruta (DOV105). Los parámetros de path siempre son obligatorios. Los endpoints `GET`, `HEAD` y `DELETE` no pueden tener cuerpo (DOV109).
 

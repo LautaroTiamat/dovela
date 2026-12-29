@@ -337,7 +337,7 @@ Other tags are available:
 - `default:"v"` sets a value for a missing query parameter, header or cookie. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
 - `example:"v"` provides an example for the documentation and the try-it console.
 - `doc:"…"` sets the documentation of the field. A comment on the field also works.
-- `validate:"…"` adds validation rules. See [VALIDATION.md](VALIDATION.md).
+- `validate:"…"` adds validation rules. A list takes rules for itself and, after `each`, for its elements, as in `validate:"max=20,unique,each,uuid"`. See [VALIDATION.md](VALIDATION.md).
 
 Each `{param}` in the path needs exactly one `path` field, and each `path` field needs a `{param}` in the path (DOV105). Path parameters are always required. `GET`, `HEAD` and `DELETE` endpoints cannot have a body (DOV109).
 
