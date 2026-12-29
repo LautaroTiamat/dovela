@@ -288,6 +288,14 @@ func TestCompressionRules(t *testing.T) {
 		"endpoint that reads a cookie, with it":    {"/session?" + sized(size), with("Cookie", "sid=abc"), false, ""},
 		"endpoint that reads a cookie, without it": {"/session?" + sized(size), gz, false, ""},
 		"another cookie on another endpoint":       {target, with("Cookie", "theme=dark"), true, ""},
+		"a strong ETag":                            {target + "&etag=%22v1%22", gz, false, ""},
+		"a weak ETag":                              {target + "&etag=W/%22v1%22", gz, true, ""},
+		"Content-Digest":                           {target + "&cd=sha-256%3D:abc%3D:", gz, false, ""},
+		"Repr-Digest":                              {target + "&rd=sha-256%3D:abc%3D:", gz, false, ""},
+		"Digest":                                   {target + "&dg=sha-256%3Dabc%3D", gz, false, ""},
+		"Content-MD5":                              {target + "&md5=abc%3D%3D", gz, false, ""},
+		"no-transform":                             {target + "&cc=public,+no-transform", gz, false, ""},
+		"another Cache-Control":                    {target + "&cc=public,+max-age%3D60", gz, true, ""},
 	} {
 		w := s.get(c.target, c.header...)
 		if c.gzip {
@@ -350,51 +358,87 @@ func TestCompressionRules(t *testing.T) {
 	s.inner(t, size)
 }
 
-// A compressed body is not the bytes that a strong ETag named, so the ETag
-// becomes weak. Conditional requests compare weakly and work with both.
+// A strong ETag names the bytes of the body, and the client sends it back in
+// If-Match: a response that has one is never compressed. One with a weak
+// ETag is, and the 304 that answers in its place has the same Vary.
 func TestCompressionETag(t *testing.T) {
 	s := compressing(t)
 	const size = 5000
 	gz := []string{"Accept-Encoding", "gzip"}
 	strong, weak := "/shelf?"+sized(size)+"&etag=%22v1%22", "/shelf?"+sized(size)+"&etag=W/%22v1%22"
-	if w := s.get(strong, gz...); w.Header().Get("ETag") != `W/"v1"` {
-		t.Errorf("compressed: ETag %s", w.Header().Get("ETag"))
-	} else {
-		wantGzip(t, "strong", w, size)
+	for name, header := range map[string][]string{"gzip": gz, "no Accept-Encoding": nil, "gzip refused": {"Accept-Encoding", "gzip;q=0"}} {
+		w := s.get(strong, header...)
+		wantPlain(t, "strong, "+name, w, size, "")
+		if w.Header().Get("ETag") != `"v1"` {
+			t.Errorf("strong, %s: ETag %s", name, w.Header().Get("ETag"))
+		}
+	}
+	if w := s.get("/shelf?"+sized(size)+"&etag=+%22v1%22", gz...); w.Header().Get("Content-Encoding") != "" {
+		t.Errorf("a strong ETag after a space: %v", w.Header())
 	}
 	if w := s.get(weak, gz...); w.Header().Get("ETag") != `W/"v1"` {
-		t.Errorf("compressed, weak: ETag %s", w.Header().Get("ETag"))
+		t.Errorf("weak: ETag %s", w.Header().Get("ETag"))
+	} else {
+		wantGzip(t, "weak", w, size)
 	}
-	for name, header := range map[string][]string{"no Accept-Encoding": nil, "gzip refused": {"Accept-Encoding", "gzip;q=0"}, "a range": {"Accept-Encoding", "gzip", "Range", "bytes=0-1"}} {
-		if w := s.get(strong, header...); w.Header().Get("ETag") != `"v1"` || w.Header().Get("Content-Encoding") != "" {
-			t.Errorf("%s: ETag %s", name, w.Header().Get("ETag"))
-		}
-	}
-	if w := s.get("/shelf?"+sized(1000)+"&etag=%22v1%22", gz...); w.Header().Get("ETag") != `"v1"` {
-		t.Errorf("under the minimum: ETag %s", w.Header().Get("ETag"))
-	}
+	wantPlain(t, "weak, no Accept-Encoding", s.get(weak), size, "Accept-Encoding")
+
+	// The 304 of a response that depends on Accept-Encoding says so, like
+	// its 200, whatever the request accepts; nothing else of it changes.
 	for _, sent := range []string{`"v1"`, `W/"v1"`, `"v0", W/"v1"`, `*`} {
+		for _, header := range [][]string{{"Accept-Encoding", "gzip"}, nil} {
+			w := s.get(weak, append([]string{"If-None-Match", sent}, header...)...)
+			if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != `W/"v1"` || w.Header().Get("Content-Encoding") != "" || w.Header().Get("Content-Length") != "" ||
+				w.Header().Get("Vary") != "Accept-Encoding" {
+				t.Errorf("weak, If-None-Match %s, %v: %d, %d bytes, %v", sent, header, w.Code, w.Body.Len(), w.Header())
+			}
+		}
+		// A response with a strong ETag is the same for every client.
 		w := s.get(strong, "Accept-Encoding", "gzip", "If-None-Match", sent)
-		if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != `"v1"` || w.Header().Get("Content-Encoding") != "" || w.Header().Get("Content-Length") != "" {
-			t.Errorf("If-None-Match %s: %d, %d bytes, %v", sent, w.Code, w.Body.Len(), w.Header())
+		if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != `"v1"` || w.Header().Get("Content-Encoding") != "" || w.Header().Get("Vary") != "" {
+			t.Errorf("strong, If-None-Match %s: %d, %d bytes, %v", sent, w.Code, w.Body.Len(), w.Header())
 		}
 	}
-	if w := s.get(strong, "Accept-Encoding", "gzip", "If-None-Match", `"v2"`); w.Code != 200 || w.Header().Get("ETag") != `W/"v1"` {
+	if w := s.get(weak, "Accept-Encoding", "gzip", "If-None-Match", `"v2"`); w.Code != 200 || w.Header().Get("ETag") != `W/"v1"` || w.Header().Get("Content-Encoding") != "gzip" {
 		t.Errorf("If-None-Match of another version: %d %v", w.Code, w.Header())
 	}
+	// A Vary that the handler set stays, and is not repeated.
+	if w := s.get(weak+"&vary=Accept-Encoding,+Origin", "If-None-Match", `W/"v1"`); w.Code != 304 || strings.Join(w.Header().Values("Vary"), "|") != "Accept-Encoding, Origin" {
+		t.Errorf("a 304 with its own Vary: %d %v", w.Code, w.Header().Values("Vary"))
+	}
+	// Under the minimum nothing is compressed for anybody: no Vary.
+	if w := s.get("/shelf?"+sized(1000)+"&etag=W/%22v1%22", "Accept-Encoding", "gzip", "If-None-Match", `W/"v1"`); w.Code != 304 || w.Header().Get("Vary") != "" {
+		t.Errorf("a 304 under the minimum: %d %v", w.Code, w.Header())
+	}
+}
 
-	// The slice of the handler is not written to.
-	h := http.Header{"Etag": {`"a"`, `W/"b"`, `"c"`}}
-	mine := h["Etag"]
-	weakenETag(h)
-	if fmt.Sprint(h["Etag"]) != `[W/"a" W/"b" W/"c"]` || fmt.Sprint(mine) != `["a" W/"b" "c"]` {
-		t.Errorf("weakened %v, the original is %v", h["Etag"], mine)
+func TestSentAsItIs(t *testing.T) {
+	for _, c := range []struct {
+		h    http.Header
+		want bool
+	}{
+		{http.Header{}, false},
+		{http.Header{"Etag": {`W/"a"`}}, false},
+		{http.Header{"Etag": {`"a"`}}, true},
+		{http.Header{"Etag": {`W/"a"`, `"b"`}}, true},
+		{http.Header{"Etag": {`w/"a"`}}, true}, // not a weak tag: the prefix is W/
+		{http.Header{"Etag": {""}}, true},
+		{http.Header{"Content-Encoding": {"identity"}}, true},
+		{http.Header{"Content-Range": {"bytes 0-1/2"}}, true},
+		{http.Header{"Content-Digest": {"sha-256=:abc=:"}}, true},
+		{http.Header{"Repr-Digest": {"sha-256=:abc=:"}}, true},
+		{http.Header{"Digest": {"sha-256=abc="}}, true},
+		{http.Header{"Content-Md5": {"abc=="}}, true},
+		{http.Header{"Cache-Control": {"no-transform"}}, true},
+		{http.Header{"Cache-Control": {"public, No-Transform"}}, true},
+		{http.Header{"Cache-Control": {"public"}, "X": {"no-transform"}}, false},
+		{http.Header{"Cache-Control": {"public", "max-age=3,no-transform "}}, true},
+		{http.Header{"Cache-Control": {"no-transformer"}}, false},
+	} {
+		if got := sentAsItIs(c.h); got != c.want {
+			t.Errorf("%v: %t", c.h, got)
+		}
 	}
-	h = http.Header{"Etag": {`W/"b"`}}
-	if weakenETag(h); h.Get("ETag") != `W/"b"` {
-		t.Errorf("weak: %v", h)
-	}
-	weakenETag(http.Header{})
 }
 
 // Two responses with the same body differ in length, by less than 64 bytes,
@@ -428,7 +472,7 @@ func TestCompressionOnTheWire(t *testing.T) {
 	addr := serveOn(t, s.srv)
 	c := rawDial(t, addr)
 	const size = 20000
-	resp, body := c.get(t, "/shelf?"+sized(size)+"&etag=%22v1%22", "Accept-Encoding", "gzip", "X-Request-Id", "wire-1")
+	resp, body := c.get(t, "/shelf?"+sized(size)+"&etag=W/%22v1%22", "Accept-Encoding", "gzip", "X-Request-Id", "wire-1")
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "gzip" || resp.ContentLength != int64(len(body)) || len(resp.TransferEncoding) != 0 ||
 		resp.Header.Get("ETag") != `W/"v1"` || resp.Header.Get("Vary") != "Accept-Encoding" {
 		t.Fatalf("%d %v, %d bytes, Content-Length %d, %v", resp.StatusCode, resp.Header, len(body), resp.ContentLength, resp.TransferEncoding)
@@ -475,7 +519,7 @@ func TestCompressionOnTheWire(t *testing.T) {
 func TestCompressionOfReplays(t *testing.T) {
 	s := compressing(t, WithIdempotency(nil, 0))
 	const size = 5000
-	target := "/shelf?" + sized(size) + "&etag=%22v1%22&location=/shelf/7"
+	target := "/shelf?" + sized(size) + "&etag=W/%22v1%22&location=/shelf/7"
 	first := s.do("POST", target, "Idempotency-Key", "k1", "Accept-Encoding", "gzip")
 	if first.Code != 201 || first.Header().Get("ETag") != `W/"v1"` || first.Header().Get("Idempotent-Replayed") != "" {
 		t.Fatalf("first: %d %v", first.Code, first.Header())
@@ -483,7 +527,7 @@ func TestCompressionOfReplays(t *testing.T) {
 	want := wantGzip(t, "first", first, size)
 
 	plain := s.do("POST", target, "Idempotency-Key", "k1")
-	if plain.Code != 201 || plain.Header().Get("Idempotent-Replayed") != "true" || plain.Header().Get("ETag") != `"v1"` || plain.Header().Get("Location") != "/shelf/7" ||
+	if plain.Code != 201 || plain.Header().Get("Idempotent-Replayed") != "true" || plain.Header().Get("ETag") != `W/"v1"` || plain.Header().Get("Location") != "/shelf/7" ||
 		!bytes.Equal(plain.Body.Bytes(), want) {
 		t.Fatalf("replay without gzip: %d %v", plain.Code, plain.Header())
 	}
@@ -546,15 +590,15 @@ func TestCompressionBounds(t *testing.T) {
 	}
 	const size = 5000
 	gz := []string{"Accept-Encoding", "gzip"}
-	target := "/shelf?" + sized(size) + "&etag=%22v1%22"
+	target := "/shelf?" + sized(size) + "&etag=W/%22v1%22"
 
 	// Random bytes do not shrink.
 	noise := make([]byte, 4096)
 	_, _ = rand.Read(noise)
 	if z := s.srv.compress(noise); z != nil {
-		t.Errorf("random bytes compressed to %d", z.buf.Len())
+		t.Errorf("random bytes compressed to %d", len(z.b))
 	}
-	if z := s.srv.compress(bytes.Repeat([]byte("a"), 4096)); z == nil || z.buf.Len() >= 200 {
+	if z := s.srv.compress(bytes.Repeat([]byte("a"), 4096)); z == nil || len(z.b) >= 200 {
 		t.Error("a run of one letter was not compressed")
 	} else {
 		z.release()
@@ -570,7 +614,7 @@ func TestCompressionBounds(t *testing.T) {
 	}
 	w := s.get(target, gz...)
 	wantPlain(t, "compressors busy", w, size, "Accept-Encoding")
-	if w.Header().Get("ETag") != `"v1"` {
+	if w.Header().Get("ETag") != `W/"v1"` {
 		t.Errorf("compressors busy: ETag %s", w.Header().Get("ETag"))
 	}
 	for _, zw := range taken {
@@ -609,44 +653,51 @@ func TestCompressionBounds(t *testing.T) {
 	}
 }
 
-// A compressed copy over 64 KiB is counted in the body budget while it is
-// written, and is not made when the budget has no room for it.
+// A compressed copy whose buffer is over 64 KiB is counted in the body
+// budget while it is written, and is not made when the budget has no room
+// for it.
 func TestCompressionAndTheBodyBudget(t *testing.T) {
 	base := Memory().Bodies
-	const size = 300 * kib
+	const size, budget = 300 * kib, 2 * mib
 	gz := []string{"Accept-Encoding", "gzip"}
 	// A body of random letters: its compressed copy is about half of it.
 	target := "/shelf?as=noise&" + sized(size)
 	for _, budgeted := range []bool{false, true} {
-		opts := []Option{withMemory(memoryConfig{bodyMemory: mib})}
+		opts := []Option{withMemory(memoryConfig{bodyMemory: budget})}
 		if budgeted {
-			opts = append(opts, withResponseBudget())
+			opts = append(opts, withResponseBudget(0))
 		}
 		s := compressing(t, opts...)
 		slow := newSlowWriter()
 		done := s.serve(slow, s.request("GET", target, gz...))
 		<-slow.started
-		during := s.used()
+		during, copies := s.used(), s.srv.gzipHeld.Load()
 		close(slow.release)
 		<-done
 		sent := int64(slow.n)
 		if slow.header.Get("Content-Encoding") != "gzip" || slow.header.Get("Content-Length") != strconv.FormatInt(sent, 10) || sent <= 64*kib || sent >= size {
 			t.Fatalf("budgeted %t: %v, %d bytes sent of %d", budgeted, slow.header, sent, size)
 		}
-		want := sent
+		// The whole buffer of the copy is counted, not only what it holds;
+		// it never grows to the size of the body.
+		if copies < sent || copies >= size {
+			t.Errorf("budgeted %t: %d bytes counted for a copy of %d", budgeted, copies, sent)
+		}
+		want := copies
 		if budgeted {
 			want += size // the body and its copy are both in memory
 		}
 		if during != want {
 			t.Errorf("budgeted %t: %d bytes of the budget taken while %d compressed bytes are written, want %d", budgeted, during, sent, want)
 		}
-		if s.used() != 0 || Memory().Bodies != base {
-			t.Errorf("budgeted %t: %d bytes are still taken", budgeted, s.used())
+		if s.used() != 0 || s.srv.gzipHeld.Load() != 0 || Memory().Bodies != base {
+			t.Errorf("budgeted %t: %d bytes are still taken (%d by copies)", budgeted, s.used(), s.srv.gzipHeld.Load())
 		}
 
-		// Without room for the copy, the body goes as it is. The room left
-		// is 100 bytes short of the copy, whose length varies by 64.
-		hold := mib - sent + 100
+		// Without room for the copy, the body goes as it is: the room left
+		// is that of a buffer of 64 KiB, which is not counted, and less
+		// than the next size.
+		hold := int64(budget - 100*kib)
 		if budgeted {
 			hold -= size
 		}
@@ -655,7 +706,7 @@ func TestCompressionAndTheBodyBudget(t *testing.T) {
 		}
 		w := s.get(target, gz...)
 		wantPlain(t, fmt.Sprintf("budgeted %t, no room for the copy", budgeted), w, size, "Accept-Encoding")
-		if w.Code != 200 || s.used() != hold {
+		if w.Code != 200 || s.used() != hold || s.srv.gzipHeld.Load() != 0 {
 			t.Errorf("budgeted %t: %d, %d bytes taken, want %d", budgeted, w.Code, s.used(), hold)
 		}
 		// A copy under 64 KiB takes nothing, so it is still made.
@@ -664,9 +715,106 @@ func TestCompressionAndTheBodyBudget(t *testing.T) {
 		}
 		s.srv.bodies.give(hold)
 		wantGzip(t, "with room again", s.get(target, gz...), size)
-		if s.used() != 0 || Memory().Bodies != base {
+		if s.used() != 0 || s.srv.gzipHeld.Load() != 0 || Memory().Bodies != base {
 			t.Errorf("budgeted %t: %d bytes are still taken", budgeted, s.used())
 		}
+	}
+}
+
+// The compressed copies of large bodies take at most a quarter of the body
+// budget together: slow readers of compressed responses leave the rest to
+// the bodies of requests, and the next response goes as it is.
+func TestCompressionSharesTheBodyBudget(t *testing.T) {
+	const size, budget = 300 * kib, 2 * mib
+	gz := []string{"Accept-Encoding", "gzip"}
+	target := "/shelf?as=noise&" + sized(size)
+	s := compressing(t, withMemory(memoryConfig{bodyMemory: budget}))
+	var finish []func()
+	read := func() *slowWriter {
+		slow := newSlowWriter()
+		done := s.serve(slow, s.request("GET", target, gz...))
+		<-slow.started
+		finish = append(finish, func() { close(slow.release); <-done })
+		return slow
+	}
+	if first := read(); first.header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("the first slow reader: %v", first.header)
+	}
+	one := s.used()
+	if one <= 64*kib || one > budget/gzipBudgetShare {
+		t.Fatalf("one copy takes %d bytes", one)
+	}
+	fit := int(budget / gzipBudgetShare / one)
+	for i := 1; i < fit; i++ {
+		if r := read(); r.header.Get("Content-Encoding") != "gzip" {
+			t.Fatalf("slow reader %d of %d that fit: %v", i+1, fit, r.header)
+		}
+	}
+	// As many slow readers as anybody opens: the copies stay within their
+	// share, and the others get the body as it is.
+	for range 4 {
+		if r := read(); r.header.Get("Content-Encoding") != "" || r.header.Get("Vary") != "Accept-Encoding" || r.header.Get("Content-Length") != strconv.Itoa(size) {
+			t.Fatalf("a slow reader beyond the share: %v", r.header)
+		}
+	}
+	if used := s.used(); used != int64(fit)*one || used > budget/gzipBudgetShare || s.srv.gzipHeld.Load() != used {
+		t.Errorf("%d bytes of the budget taken by %d copies of %d (counted %d)", used, fit, one, s.srv.gzipHeld.Load())
+	}
+	// The rest of the budget is there for a request body.
+	if err := s.srv.bodies.take(context.Background(), budget-budget/gzipBudgetShare, 0); err != nil {
+		t.Errorf("three quarters of the budget: %v", err)
+	} else {
+		s.srv.bodies.give(budget - budget/gzipBudgetShare)
+	}
+	for _, f := range finish {
+		f()
+	}
+	if s.used() != 0 || s.srv.gzipHeld.Load() != 0 {
+		t.Errorf("%d bytes are still taken (%d by copies)", s.used(), s.srv.gzipHeld.Load())
+	}
+	wantGzip(t, "afterwards", s.get(target, gz...), size)
+}
+
+// The buffer of a compressed body is counted whole, from 64 KiB on, before
+// it is made.
+func TestGzipBodyCountsItsBuffer(t *testing.T) {
+	s := compressing(t, withMemory(memoryConfig{bodyMemory: 4 * mib}))
+	g := &gzipBody{max: 600 * kib, srv: s.srv}
+	chunk := bytes.Repeat([]byte("x"), 10*kib)
+	for len(g.b)+len(chunk) <= g.max {
+		if _, err := g.Write(chunk); err != nil {
+			t.Fatalf("at %d bytes: %v", len(g.b), err)
+		}
+		want := int64(cap(g.b))
+		if want <= budgetedResponse {
+			want = 0
+		}
+		if g.held != want || s.used() != want || s.srv.gzipHeld.Load() != want {
+			t.Fatalf("%d bytes in a buffer of %d: %d counted (%d in the budget), want %d", len(g.b), cap(g.b), g.held, s.used(), want)
+		}
+		if cap(g.b) > g.max {
+			t.Fatalf("a buffer of %d bytes for at most %d", cap(g.b), g.max)
+		}
+	}
+	if _, err := g.Write(chunk); err != errNotSmaller {
+		t.Errorf("past the size of the body: %v", err)
+	}
+	g.release()
+	if s.used() != 0 || s.srv.gzipHeld.Load() != 0 {
+		t.Errorf("%d bytes are still taken", s.used())
+	}
+	// A buffer that would pass the share of the copies is not made.
+	g = &gzipBody{max: 2 * mib, srv: s.srv}
+	var err error
+	for err == nil {
+		_, err = g.Write(chunk)
+	}
+	if err != errNoGzipRoom || cap(g.b) > mib || g.held != int64(cap(g.b)) || s.used() != g.held {
+		t.Errorf("%v with a buffer of %d, %d counted", err, cap(g.b), g.held)
+	}
+	g.release()
+	if s.used() != 0 || s.srv.gzipHeld.Load() != 0 {
+		t.Errorf("%d bytes are still taken", s.used())
 	}
 }
 

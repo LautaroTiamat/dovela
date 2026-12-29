@@ -164,6 +164,8 @@ type Server struct {
 	// routes that read cookies; nil without HTTP_COMPRESSION.
 	gzip         *gzipPool
 	cookieRoutes map[string]bool
+	// gzipHeld is the room that compressed copies hold in the body budget.
+	gzipHeld atomic.Int64
 
 	// The operations catalog (Operations), built on first use.
 	opsOnce sync.Once

@@ -190,6 +190,10 @@ var builtin = map[string]map[string]string{
 
 	// Client certificates (HTTP_TLS_CLIENT_CA_FILE).
 	"client_certificate_required": {English: "A client certificate is required.", Spanish: "Se requiere un certificado de cliente."},
+
+	// A response that was refused (HTTP_MAX_RESPONSE_BYTES, HTTP_RESPONSE_BUDGET)
+	// and is too large to store under its Idempotency-Key.
+	"idempotency_response_unavailable": {English: "The request with this Idempotency-Key was completed, but its response could not be sent and is too large to keep. The request was not run again.", Spanish: "La solicitud con esta Idempotency-Key se completó, pero su respuesta no se pudo enviar y es demasiado grande para guardarla. La solicitud no se ejecutó de nuevo."},
 }
 
 // Builtin returns the message of one of Dovela's own errors in language tag.

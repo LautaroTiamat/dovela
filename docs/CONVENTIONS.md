@@ -546,6 +546,8 @@ Each endpoint documents its success response and the errors of your code. It als
 
 With [client certificates](CONFIGURATION.md#client-certificates), every endpoint can also answer `403 client_certificate_required`, and a request that changes something can answer `403 cors_origin_not_allowed`. The docs and OpenAPI do not list them, because they depend on a setting of the deployment.
 
+With idempotency keys and `HTTP_MAX_RESPONSE_BYTES` or `HTTP_RESPONSE_BUDGET`, a `POST` or `PATCH` endpoint can also answer `409 idempotency_response_unavailable` (see [Idempotency](IDEMPOTENCY.md#limits)). The docs and OpenAPI do not list it either.
+
 An endpoint that answers with a [file](#files) documents the same errors. Its success response lists the media types that `//dovela:file` declares. An endpoint that takes an [upload](#uploads) documents `invalid_input`, `body_required`, `body_timeout`, `body_too_large` and `unsupported_upload_type`, but not `invalid_json` or `unsupported_media_type`.
 
 ### Conditional requests (ETag)
@@ -578,7 +580,7 @@ versions, conditional := etag.Versions[domain.Version](in.IfMatch)
 - **Tags.** `etag.Version(v)` writes a strong tag of 16 hexadecimal digits in quotes, such as `"00000000000007d1"`. It accepts any type whose underlying type is `uint64`.
 - **Reads.** The framework handles conditional requests for a `GET` endpoint that documents `//dovela:header ETag`. When `If-None-Match` names the ETag that the handler returns, the client receives `304 Not Modified` without a body. The `304` response is documented automatically. Endpoints that do not document an ETag are not affected.
 - **Writes.** `etag.Versions` reads the `If-Match` header. An empty value or `*` sets no condition. A list of tags names the versions that the client accepts. Weak or malformed tags never match. When no tag is valid, the list is empty and the write must be refused. The outbound adapter applies the change only if the row still has one of those versions. It checks this in the same statement (`WHERE version = ?`). Otherwise, it returns a `fault.PreconditionFailed` error (412). To make the condition mandatory, return a `fault.PreconditionRequired` error (428) when `conditional` is false.
-- **Compression.** With `HTTP_COMPRESSION`, a compressed response carries its tag as a weak one (`W/"00000000000007d1"`), because the compressed bytes are not the ones that the strong tag named. Reads work with both forms. Writes do not: `etag.Versions` refuses a weak tag, so a client that copies the tag of a compressed response into `If-Match` gets `412`. See [Compression](CONFIGURATION.md#compression) before you turn it on for an API whose clients send `If-Match`.
+- **Compression.** With `HTTP_COMPRESSION`, a response with a strong tag, such as the tags of this package, is never compressed. The tag that the client reads is therefore the tag that `If-Match` accepts. See [Compression](CONFIGURATION.md#compression).
 
 ### Pagination
 

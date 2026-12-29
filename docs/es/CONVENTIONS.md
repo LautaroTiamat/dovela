@@ -546,6 +546,8 @@ Cada endpoint documenta su respuesta de éxito y los errores de tu código. Tamb
 
 Con [certificados de cliente](CONFIGURATION.md#certificados-de-cliente), cada endpoint también puede responder `403 client_certificate_required`, y una solicitud que cambia algo puede responder `403 cors_origin_not_allowed`. La documentación y OpenAPI no los listan, porque dependen de un ajuste del despliegue.
 
+Con claves de idempotencia y `HTTP_MAX_RESPONSE_BYTES` o `HTTP_RESPONSE_BUDGET`, un endpoint `POST` o `PATCH` también puede responder `409 idempotency_response_unavailable` (consulta [Idempotencia](IDEMPOTENCY.md#límites)). La documentación y OpenAPI tampoco lo listan.
+
 Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`. Un endpoint que recibe una [subida de archivo](#subidas-de-archivos) documenta `invalid_input`, `body_required`, `body_timeout`, `body_too_large` y `unsupported_upload_type`, pero no `invalid_json` ni `unsupported_media_type`.
 
 ### Solicitudes condicionales (ETag)
@@ -578,7 +580,7 @@ versions, conditional := etag.Versions[domain.Version](in.IfMatch)
 - **Etiquetas.** `etag.Version(v)` escribe una etiqueta fuerte de 16 dígitos hexadecimales entre comillas, como `"00000000000007d1"`. Acepta cualquier tipo cuyo tipo subyacente sea `uint64`.
 - **Lecturas.** El framework atiende las solicitudes condicionales de un endpoint `GET` que documenta `//dovela:header ETag`. Cuando `If-None-Match` nombra el ETag que devuelve el handler, el cliente recibe `304 Not Modified` sin cuerpo. La respuesta `304` se documenta de forma automática. Los endpoints que no documentan un ETag no cambian.
 - **Escrituras.** `etag.Versions` lee la cabecera `If-Match`. Un valor vacío o `*` no fija ninguna condición. Una lista de etiquetas nombra las versiones que acepta el cliente. Las etiquetas débiles o mal formadas nunca coinciden. Cuando ninguna etiqueta es válida, la lista queda vacía y la escritura se debe rechazar. El adaptador de salida aplica el cambio solo si la fila sigue teniendo una de esas versiones. Lo comprueba en la misma sentencia (`WHERE version = ?`). Si no, devuelve un error `fault.PreconditionFailed` (412). Para que la condición sea obligatoria, devuelve un error `fault.PreconditionRequired` (428) cuando `conditional` es false.
-- **Compresión.** Con `HTTP_COMPRESSION`, una respuesta comprimida lleva su etiqueta como débil (`W/"00000000000007d1"`), porque los bytes comprimidos no son los que nombraba la etiqueta fuerte. Las lecturas funcionan con las dos formas. Las escrituras no: `etag.Versions` rechaza una etiqueta débil, así que un cliente que copia la etiqueta de una respuesta comprimida en `If-Match` recibe `412`. Consulta [Compresión](CONFIGURATION.md#compresión) antes de activarla en una API cuyos clientes envían `If-Match`.
+- **Compresión.** Con `HTTP_COMPRESSION`, una respuesta con una etiqueta fuerte, como las de este paquete, nunca se comprime. Por lo tanto, la etiqueta que lee el cliente es la que `If-Match` acepta. Consulta [Compresión](CONFIGURATION.md#compresión).
 
 ### Paginación
 

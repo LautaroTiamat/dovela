@@ -1,12 +1,14 @@
 package dovela
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/respond"
@@ -52,9 +54,17 @@ func withMaxResponseBytes(n int64) Option {
 }
 
 // withResponseBudget makes large JSON bodies take room in the body budget
-// while they are written.
-func withResponseBudget() Option {
-	return func(s *settings) { s.responseBudget = true }
+// while they are written, waiting up to wait for it (HTTP_QUEUE_TIMEOUT,
+// with or without HTTP_MAX_IN_FLIGHT: the handler has run, and a short wait
+// costs less than a refusal).
+func withResponseBudget(wait time.Duration) Option {
+	return func(s *settings) {
+		if wait < 0 {
+			s.errs = append(s.errs, errors.New("dovela: HTTP_QUEUE_TIMEOUT must not be negative"))
+			return
+		}
+		s.responseBudget, s.responseWait = true, wait
+	}
 }
 
 // responseOptions are the options of the settings of this file, of
@@ -63,7 +73,7 @@ func withResponseBudget() Option {
 func (h HTTPSettings) responseOptions() []Option {
 	opts := []Option{withConnectionsDrainAt(h.ConnectionsDrainAt), withMaxResponseBytes(h.MaxResponseBytes)}
 	if h.ResponseBudget {
-		opts = append(opts, withResponseBudget())
+		opts = append(opts, withResponseBudget(max(h.QueueTimeout, 0)))
 	}
 	if h.Compression {
 		opts = append(opts, withCompression(h.CompressionMinBytes))
@@ -228,10 +238,72 @@ func (w *statusWriter) finish() {
 }
 
 // reserveResponse takes room in the body budget for a JSON body of n bytes
-// while it is written, with the rules of reserveFile: its bytes stay in
-// memory until the client has them.
+// while it is written: its bytes stay in memory until the client has them.
+// It waits up to HTTP_QUEUE_TIMEOUT for room; a body larger than the whole
+// budget waits for all of it. The function it returns gives the room back.
+// With no room in time, the error is ErrOverloaded, a refusal for memory;
+// when ctx ends first, it is the error of ctx.
+//
+// The body of the request holds room of its own until the request ends. Once
+// that body was read to its end, the handler is done with it, and its room
+// passes to the response: only what the response needs beyond it is taken,
+// or what it does not need is given back. When that much is not free at
+// once, the room of the body is given back first, and the response waits for
+// its whole size holding nothing. Requests that waited for more room while
+// they held some would wait for each other, and all be refused after their
+// handlers ran. A body that can still be read keeps its room, and counts
+// toward the response as it does toward a file (reserveFile).
 func (s *Server) reserveResponse(ctx context.Context, n int64) (release func(), err error) {
-	return s.reserveFile(ctx, n)
+	b := s.bodies
+	if b == nil || n <= 0 {
+		return func() {}, nil
+	}
+	n = min(n, b.max)
+	held := func() func() {
+		return func() {
+			b.give(n)
+			memWatch.bodies.Add(-n)
+		}
+	}
+	need := n
+	if ri := info(ctx); ri != nil && ri.body != nil && ri.body.held > 0 {
+		g := ri.body
+		if !g.done() {
+			need -= g.held // still being read: it keeps its room
+			if need <= 0 {
+				return func() {}, nil
+			}
+		} else {
+			have := g.held
+			g.held = 0 // the response owns that room from here on
+			switch {
+			case have >= n:
+				b.give(have - n)
+				memWatch.bodies.Add(n - have)
+				return held(), nil
+			case b.take(ctx, n-have, 0) == nil:
+				memWatch.bodies.Add(n - have)
+				return held(), nil
+			}
+			b.give(have)
+			memWatch.bodies.Add(-have)
+		}
+	}
+	if err := b.take(ctx, need, s.settings.responseWait); err != nil {
+		if errors.Is(err, errNoRoom) {
+			memWatch.refused.Add(1)
+			return nil, ErrOverloaded
+		}
+		return nil, err
+	}
+	memWatch.bodies.Add(need)
+	if need == n {
+		return held(), nil
+	}
+	return func() {
+		b.give(need)
+		memWatch.bodies.Add(-need)
+	}, nil
 }
 
 // bodyStatus reports whether a response with the status carries a body that
@@ -297,10 +369,18 @@ func (rw *idempotencyRecorder) KeepRefused(status int, contentType string, heade
 	}
 	kept["Content-Type"] = []string{contentType}
 	rw.status, rw.header, rw.kept = status, kept, true
-	if !rw.room(len(body)) {
+	limit := int64(maxIdempotentResponseBytes)
+	if rw.srv != nil {
+		limit = rw.srv.settings.idempotencyCap()
+	}
+	if int64(len(body)) > limit {
+		// Too large to store: the key gets a record that the operation
+		// ran instead (recordUnsent).
 		rw.overflow = true
-		rw.release()
 		return
 	}
-	rw.body.Write(body)
+	// No copy, and so no room to ask for where the server has just found
+	// none: the encoded body exists already, and internal/respond leaves it
+	// to the Keeper.
+	rw.body = *bytes.NewBuffer(body)
 }

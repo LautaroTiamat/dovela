@@ -226,10 +226,13 @@ type HTTPSettings struct {
 	ReadyCache   time.Duration `env:"HTTP_READY_CACHE" default:"1s" min:"100ms" max:"1m"`
 	// ConnectionsDrainAt is a percentage of the cap on connections
 	// (MaxConnections, or the automatic one), from 50 to 99. From that many
-	// open connections on, the server closes the ones idle for over a
-	// second and, if that is not enough, ends connections after a response
-	// (Connection: close; GOAWAY over HTTP/2), so that the cap is reached
-	// less often and no client meets a reset. 0, the default, turns it off.
+	// open connections on, the server closes the ones that nobody has used
+	// for over a second and, if that is not enough, ends HTTP/1.1
+	// connections after a response (Connection: close), so that the cap,
+	// where a connection is closed whatever its client is about to do, is
+	// reached less often. HTTP/2 connections are never told to end, and
+	// connections that carry event streams or WebSockets are not counted.
+	// 0, the default, turns it off.
 	ConnectionsDrainAt int `env:"HTTP_CONNECTIONS_DRAIN_AT" default:"0" min:"0" max:"99"`
 	// MaxResponseBytes caps the JSON body of a response, at least 65536. A
 	// larger one is not sent: the client gets 500 internal_error, after the
@@ -238,14 +241,16 @@ type HTTPSettings struct {
 	// default, is no cap.
 	MaxResponseBytes int64 `env:"HTTP_MAX_RESPONSE_BYTES" default:"0" min:"0"`
 	// ResponseBudget makes a JSON body over 64 KiB take room in the budget of
-	// BodyMemory while it is written, like a file: with no room within
-	// QueueTimeout the client gets 503 overloaded, after the handler ran.
-	// Without a body budget it has no effect.
+	// BodyMemory while it is written: with no room within QueueTimeout
+	// (which applies here also without MaxInFlight) the client gets 503
+	// overloaded, after the handler ran. Without a body budget it has no
+	// effect.
 	ResponseBudget bool `env:"HTTP_RESPONSE_BUDGET"`
 	// Compression sends JSON bodies and problem documents compressed with
 	// gzip to the clients that accept it, except in answer to requests with
 	// a credential that a browser attaches by itself (see docs/SECURITY.md).
-	// A compressed response has a weak ETag.
+	// A response with a strong ETag, a digest of its bytes or Cache-Control:
+	// no-transform is sent as it is.
 	Compression bool `env:"HTTP_COMPRESSION"`
 	// CompressionMinBytes is the smallest body that is compressed, from 256
 	// to 1048576. It is read only with Compression. 0, in Settings built by

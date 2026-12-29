@@ -23,17 +23,64 @@ const (
 
 // reservedLogAttrs are the keys that LogAttrs refuses: the attributes that
 // Dovela writes in the line of a request, the ones that log/slog writes in
-// every line, and the ones that Settings.Logger adds to them. A handler
+// every line, the ones that Settings.Logger adds to them, and the names that
+// log collectors give to the time, the level and the message. A handler
 // cannot repeat one, so a line never says twice, with two values, who called,
-// from where or with what result. They are compared without regard to case:
-// some log stores fold the case of field names.
+// from where or with what result.
+//
+// They are in the form of logKeyForm, in which keys are compared: log
+// stores fold the case of field names, and take request_id, request-id,
+// request.id and requestId for one field.
 var reservedLogAttrs = map[string]bool{
-	"method": true, "path": true, "route": true, "status": true, "bytes": true, "duration_ms": true, "ip": true,
-	"request_id": true, "auth": true, "subject": true, "auth_error": true, "limit": true, "events": true,
-	"stream_end": true, "messages": true, "transport": true, "client_cert": true,
+	"method": true, "path": true, "route": true, "status": true, "bytes": true, "durationms": true, "ip": true,
+	"requestid": true, "auth": true, "subject": true, "autherror": true, "limit": true, "events": true,
+	"streamend": true, "messages": true, "transport": true, "clientcert": true,
 	"time": true, "level": true, "msg": true, "source": true,
-	"error": true, "code": true, "trace_id": true, "span_id": true,
+	"error": true, "code": true, "traceid": true, "spanid": true,
 	"service": true, "version": true, "env": true,
+	"timestamp": true, "severity": true, "message": true,
+}
+
+// logKeyForm is key as log stores compare field names: in lower case and
+// without the separators "_", "-" and ".".
+func logKeyForm(key string) string {
+	plain := true
+	for i := 0; i < len(key); i++ {
+		if c := key[i]; c == '_' || c == '-' || c == '.' || c >= 'A' && c <= 'Z' {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return key
+	}
+	b := make([]byte, 0, len(key))
+	for i := 0; i < len(key); i++ {
+		switch c := key[i]; {
+		case c == '_' || c == '-' || c == '.':
+		case c >= 'A' && c <= 'Z':
+			b = append(b, c+'a'-'A')
+		default:
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+// reservedLogKey reports whether key is a reserved one, in any spelling, or
+// a field of one: a store that reads "status.code" as the field "code" of an
+// object "status" cannot keep it next to the status of the request, and may
+// drop the whole line.
+func reservedLogKey(key string) bool {
+	if reservedLogAttrs[logKeyForm(key)] {
+		return true
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] == '.' && reservedLogAttrs[logKeyForm(key[:i])] {
+			return true
+		}
+	}
+	return false
 }
 
 // logAttrDropped is set once the process has reported an attribute that
@@ -46,13 +93,17 @@ var logAttrDropped atomic.Bool
 //	dovela.LogAttrs(ctx, slog.String("tenant", tenant.ID))
 //
 // A request holds at most 16 of them, in the order in which their keys were
-// first added; a key added again replaces its value. A key has 1 to 64 of
-// the characters A-Z, a-z, 0-9, "_", "." and "-", and is not one that Dovela,
-// log/slog or Settings.Logger write (method, path, status, subject, ip,
-// request_id, time, level, service and so on). A value is a string, cut to
-// 256 bytes, an integer, a float, a boolean, a duration or a time; a
-// slog.LogValuer is resolved first. Anything else is left out: the first time
-// in the process, a DEBUG line names the key and the reason.
+// first added; a key added again, in any letter case, replaces its value. A
+// key has 1 to 64 of the characters A-Z, a-z, 0-9, "_", "." and "-", and is
+// not one that Dovela, log/slog or Settings.Logger write (method, path,
+// status, subject, ip, request_id, time, level, service and so on), nor
+// timestamp, severity or message. Those are refused in every spelling that
+// log stores take for the same field (requestId, Request-ID, request.id),
+// and so is a key that starts with one of them and a dot (status.code). A
+// value is a string, cut to 256 bytes, an integer, a float, a boolean, a
+// duration or a time; a slog.LogValuer is resolved first. Anything else is
+// left out: the first time in the process, a DEBUG line names the key and the
+// reason.
 //
 // It is safe to call from several goroutines of the request, and does
 // nothing outside a request. Each message of a WebSocket is a request of its
@@ -78,7 +129,7 @@ func (ri *requestInfo) addLogAttr(a slog.Attr, reason string) {
 	ri.logMu.Lock()
 	defer ri.logMu.Unlock()
 	if reason == "" {
-		if i := slices.IndexFunc(ri.logAttrs, func(have slog.Attr) bool { return have.Key == a.Key }); i >= 0 {
+		if i := slices.IndexFunc(ri.logAttrs, func(have slog.Attr) bool { return strings.EqualFold(have.Key, a.Key) }); i >= 0 {
 			ri.logAttrs[i].Value = a.Value
 			return
 		}
@@ -104,7 +155,7 @@ func cleanLogAttr(a slog.Attr) (slog.Attr, string) {
 			return a, "the key may hold letters, digits, _, . and - only"
 		}
 	}
-	if reservedLogAttrs[strings.ToLower(a.Key)] {
+	if reservedLogKey(a.Key) {
 		return a, "the key is one that Dovela or the logger writes"
 	}
 	a.Value = a.Value.Resolve()

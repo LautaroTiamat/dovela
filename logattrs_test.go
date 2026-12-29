@@ -153,25 +153,47 @@ func TestLogAttrsBounds(t *testing.T) {
 }
 
 // A handler cannot write, a second time or for the first, an attribute that
-// Dovela, log/slog or Settings.Logger write: a line never says two things
-// about who called or what happened.
+// Dovela, log/slog or Settings.Logger write, in any spelling that a log store
+// takes for the same field: a line never says two things about who called or
+// what happened.
 func TestLogAttrsReservedKeys(t *testing.T) {
-	// The list of the specification, and the three of Settings.Logger.
+	// The list of the specification, the three of Settings.Logger, and the
+	// names that collectors give to the time, the level and the message.
 	reserved := []string{"method", "path", "route", "status", "bytes", "duration_ms", "ip", "request_id", "auth", "subject", "auth_error",
 		"limit", "events", "stream_end", "messages", "transport", "client_cert", "time", "level", "msg", "source", "error", "code",
-		"trace_id", "span_id", "service", "version", "env"}
+		"trace_id", "span_id", "service", "version", "env", "timestamp", "severity", "message"}
 	if len(reserved) != len(reservedLogAttrs) {
 		t.Errorf("%d reserved keys, the test knows %d", len(reservedLogAttrs), len(reserved))
 	}
 	var keys []string
 	for _, k := range reserved {
-		keys = append(keys, k, strings.ToUpper(k), strings.ToUpper(k[:1])+k[1:])
+		if !reservedLogAttrs[logKeyForm(k)] {
+			t.Errorf("%q is not reserved", k)
+		}
+		keys = append(keys, k, strings.ToUpper(k), strings.ToUpper(k[:1])+k[1:], k+".code", k+".a.b", strings.ToUpper(k)+".id")
+		if words := strings.Split(k, "_"); len(words) > 1 {
+			camel := words[0]
+			for _, w := range words[1:] {
+				camel += strings.ToUpper(w[:1]) + w[1:]
+			}
+			keys = append(keys, strings.Join(words, "-"), strings.Join(words, "."), strings.Join(words, ""), camel,
+				strings.ToUpper(strings.Join(words, "-")), words[0]+"_-."+words[1], camel+".x")
+		}
+	}
+	keys = append(keys, "status.code", "request-id", "requestId", "Request_ID", "REQUEST.ID", "subject.id", "_status", "status_", "s.t.a.t.u.s", "-ip-", "i_p")
+	fine := []string{"statuses", "my_subject", "tenant", "orders", "ip_v6", "time_zone", "status_code", "code2", "a.status", "order.code", "x.request_id", "messages_sent", "Env2"}
+	for _, k := range fine {
+		if reservedLogKey(k) {
+			t.Errorf("%q is taken for a reserved key", k)
+		}
 	}
 	srv, rec := attrServer(t, slog.LevelInfo, func(ctx context.Context, _ *http.Request) {
 		for _, k := range keys {
 			LogAttrs(ctx, slog.String(k, "forged"))
 		}
-		LogAttrs(ctx, slog.String("statuses", "fine"), slog.String("my_subject", "fine"))
+		for _, k := range fine {
+			LogAttrs(ctx, slog.String(k, "fine"))
+		}
 	})
 	r := httptest.NewRequest("GET", "/items/1", nil)
 	r.Header.Set("X-API-Key", testKey)
@@ -190,8 +212,35 @@ func TestLogAttrsReservedKeys(t *testing.T) {
 			t.Errorf("%q appears %d times", k, n)
 		}
 	}
-	if m["status"] != float64(200) || m["auth"] != "apikey" || m["statuses"] != "fine" || m["my_subject"] != "fine" {
+	if m["status"] != float64(200) || m["auth"] != "apikey" {
 		t.Errorf("line %s", line)
+	}
+	for _, k := range fine {
+		if m[k] != "fine" {
+			t.Errorf("%q was left out: %s", k, line)
+		}
+	}
+}
+
+// A key added again in another letter case is the same key: the line has it
+// once, as it was first written, with the last value. A store that folds the
+// case of field names would otherwise see two values for one field.
+func TestLogAttrsKeyCase(t *testing.T) {
+	srv, rec := attrServer(t, slog.LevelInfo, func(ctx context.Context, _ *http.Request) {
+		LogAttrs(ctx, slog.String("Tenant", "a"), slog.Int("orders", 1))
+		LogAttrs(ctx, slog.String("tenant", "b"), slog.String("TENANT", "c"), slog.Int("Orders", 2))
+		// Another key, not another spelling: only the case is folded.
+		LogAttrs(ctx, slog.String("tenant_id", "t1"), slog.String("tenantid", "t2"))
+	})
+	line, m := lineOf(t, srv, rec)
+	if m["Tenant"] != "c" || m["orders"] != float64(2) || m["tenant_id"] != "t1" || m["tenantid"] != "t2" {
+		t.Errorf("line %s", line)
+	}
+	if n := strings.Count(strings.ToLower(line), `"tenant":`) + strings.Count(strings.ToLower(line), `"orders":`); n != 2 {
+		t.Errorf("%d fields tenant and orders, want one of each: %s", n, line)
+	}
+	if strings.Contains(line, `"a"`) || strings.Contains(line, `"b"`) {
+		t.Errorf("a replaced value is in the line: %s", line)
 	}
 }
 

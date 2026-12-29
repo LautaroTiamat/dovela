@@ -261,3 +261,50 @@ func TestAdmissionAllocations(t *testing.T) {
 		}
 	}
 }
+
+// holder is a recorder that keeps a refused body without a copy.
+type holder struct {
+	http.ResponseWriter
+	body []byte
+}
+
+func (h *holder) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+func (h *holder) KeepRefused(_ int, _ string, _ http.Header, body []byte) { h.body = body }
+
+// A refused body is the Keeper's from then on: the buffer that held it is
+// not used for the next response. Without a Keeper the buffer is used again.
+func TestRefusedBodyIsHandedOver(t *testing.T) {
+	admitting(t, true)
+	no := errors.New("no room")
+	for _, write := range []bool{false, true} {
+		h := &holder{ResponseWriter: &gate{ResponseWriter: httptest.NewRecorder(), refuse: no}}
+		b, err := Encode("the result of the operation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if write {
+			err = b.Write(h, 201, jsonType)
+		} else {
+			err = b.Admit(h, 201, jsonType, nil)
+		}
+		if !errors.Is(err, no) || string(h.body) != "\"the result of the operation\"\n" {
+			t.Fatalf("error %v, kept %q", err, h.body)
+		}
+		// b is free for the next response by now: whatever is encoded
+		// into it must not reach the bytes that the Keeper holds.
+		b.buf.Reset()
+		b.buf.WriteString("another response, of somebody else")
+		if string(h.body) != "\"the result of the operation\"\n" {
+			t.Errorf("the kept body changed: %q", h.body)
+		}
+	}
+	// Without a Keeper nobody holds the bytes, and the buffer stays.
+	b, err := Encode("the result of the operation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Admit(&gate{ResponseWriter: httptest.NewRecorder(), refuse: no}, 201, jsonType, nil); !errors.Is(err, no) || b.buf.Cap() == 0 {
+		t.Errorf("error %v, a buffer of %d bytes", err, b.buf.Cap())
+	}
+}

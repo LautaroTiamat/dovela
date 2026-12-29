@@ -1,6 +1,7 @@
 package dovela
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LautaroTiamat/dovela/internal/membody"
 	"github.com/LautaroTiamat/dovela/internal/respond"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/rt"
@@ -54,9 +56,13 @@ const shelfExtra = len(`{"text":""}`) + 1
 //
 //	n       bytes of the text of the body
 //	status  the status, instead of 200 (GET) or 201 (POST)
-//	etag, ce, cr, cc, vary, location
+//	etag, ce, cr, cc, vary, location, cd, rd, dg, md5
 //	        the headers ETag, Content-Encoding, Content-Range, Cache-Control,
-//	        Vary and Location
+//	        Vary, Location, Content-Digest, Repr-Digest, Digest and
+//	        Content-MD5
+//	gate    the handler waits, once it has read the body of the request,
+//	        until the test closes the gate of the shelf
+//	unread  the handler does not read the body of the request
 //	direct  a Link header that the handler sets on the response by itself
 //	as      vendor: a vendor media type; raw: the handler writes the JSON by
 //	        itself; nobody: a body with a status that carries none (304);
@@ -75,20 +81,31 @@ type shelf struct {
 	srv  *Server
 	log  *records
 	runs atomic.Int64
+	// entered receives when a request with "gate" has read its body, and
+	// gate lets those requests go on.
+	entered chan struct{}
+	gate    chan struct{}
 }
 
 // otherBody is what the shelf writes in place of the body it announced.
 var otherBody = strings.Repeat("another body ", 200)
 
-var shelfHeaders = map[string]string{"etag": "ETag", "ce": "Content-Encoding", "cr": "Content-Range", "cc": "Cache-Control", "vary": "Vary", "location": "Location"}
+var shelfHeaders = map[string]string{"etag": "ETag", "ce": "Content-Encoding", "cr": "Content-Range", "cc": "Cache-Control", "vary": "Vary", "location": "Location",
+	"cd": "Content-Digest", "rd": "Repr-Digest", "dg": "Digest", "md5": "Content-MD5"}
 
 func newShelf(t *testing.T, opts ...Option) *shelf {
 	t.Helper()
-	s := &shelf{log: &records{}}
+	s := &shelf{log: &records{}, entered: make(chan struct{}, 100), gate: make(chan struct{})}
 	reply := func(w http.ResponseWriter, r *http.Request) error {
 		s.runs.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
 		q := r.URL.Query()
+		if q.Get("unread") == "" {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+		if q.Get("gate") != "" {
+			s.entered <- struct{}{}
+			<-s.gate
+		}
 		n, _ := strconv.Atoi(q.Get("n"))
 		status, _ := strconv.Atoi(q.Get("status"))
 		h := http.Header{}
@@ -434,7 +451,7 @@ func TestMaxResponseBytes(t *testing.T) {
 
 func TestResponseBudget(t *testing.T) {
 	base := Memory().Bodies
-	s := newShelf(t, withMemory(memoryConfig{bodyMemory: mib}), withResponseBudget(), withMaxInFlight(100, 200*time.Millisecond))
+	s := newShelf(t, withMemory(memoryConfig{bodyMemory: mib}), withResponseBudget(200*time.Millisecond))
 	idle := func(when string) {
 		t.Helper()
 		if s.used() != 0 || Memory().Bodies != base {
@@ -554,14 +571,14 @@ func TestResponseBudget(t *testing.T) {
 // Without a budget of bodies the setting does nothing, and says so once.
 func TestResponseBudgetWithoutABudget(t *testing.T) {
 	const warning = "HTTP_RESPONSE_BUDGET has no effect"
-	s := newShelf(t, withResponseBudget())
+	s := newShelf(t, withResponseBudget(0))
 	if !strings.Contains(s.log.logged(), warning) {
 		t.Errorf("no warning: %s", s.log.logged())
 	}
 	if w := s.get("/shelf?" + sized(2*mib)); w.Code != 200 || w.Body.Len() != 2*mib {
 		t.Errorf("%d, %d bytes", w.Code, w.Body.Len())
 	}
-	for name, opts := range map[string][]Option{"with a budget": {withResponseBudget(), withMemory(memoryConfig{bodyMemory: mib})}, "off": nil} {
+	for name, opts := range map[string][]Option{"with a budget": {withResponseBudget(0), withMemory(memoryConfig{bodyMemory: mib})}, "off": nil} {
 		if s := newShelf(t, opts...); strings.Contains(s.log.logged(), warning) {
 			t.Errorf("%s: %s", name, s.log.logged())
 		}
@@ -571,13 +588,13 @@ func TestResponseBudgetWithoutABudget(t *testing.T) {
 // A response that the server refuses to send is still the result of its
 // operation: with an idempotency key, a retry gets it and nothing runs twice.
 func TestRefusedResponseKeepsItsKey(t *testing.T) {
-	post := func(s *shelf, key, target string) *httptest.ResponseRecorder {
-		return s.do("POST", target, "Idempotency-Key", key)
+	post := func(s *shelf, key, target string, header ...string) *httptest.ResponseRecorder {
+		return s.do("POST", target, append([]string{"Idempotency-Key", key}, header...)...)
 	}
 	replayed := func(w *httptest.ResponseRecorder) bool { return w.Header().Get("Idempotent-Replayed") == "true" }
 
 	t.Run("budget", func(t *testing.T) {
-		s := newShelf(t, WithIdempotency(nil, 0), withMemory(memoryConfig{bodyMemory: mib}), withResponseBudget(), withMaxInFlight(100, 50*time.Millisecond))
+		s := newShelf(t, WithIdempotency(nil, 0), withMemory(memoryConfig{bodyMemory: mib}), withResponseBudget(50*time.Millisecond))
 		target := "/shelf?" + sized(200*kib) + "&etag=%22v1%22&location=/shelf/7&direct=%3C/shelf/8%3E"
 		finish := s.hold(t, 900*kib)
 		runs := s.runs.Load()
@@ -638,12 +655,89 @@ func TestRefusedResponseKeepsItsKey(t *testing.T) {
 			t.Errorf("%d runs", got)
 		}
 	})
-	// A response that idempotency would not store anyway frees its key, as
-	// every response over HTTP_IDEMPOTENCY_MAX_BYTES does.
-	t.Run("over the idempotency cap", func(t *testing.T) {
+	// A response over 1 MiB, with a raised HTTP_IDEMPOTENCY_MAX_BYTES, is
+	// kept without a copy: the budget that has just refused it is not asked
+	// for more.
+	t.Run("budget, over 1 MiB", func(t *testing.T) {
+		s := newShelf(t, WithIdempotency(nil, 0), idemSize(8*mib), withMemory(memoryConfig{bodyMemory: 16 * mib}), withResponseBudget(20*time.Millisecond))
+		target := "/shelf?" + sized(2*mib)
+		finish := s.hold(t, 15*mib+512*kib)
+		taken := s.used()
+		if w := post(s, "order-6", target); w.Code != 503 || replayed(w) {
+			t.Fatalf("first attempt: %d", w.Code)
+		}
+		if w := post(s, "order-6", target); w.Code != 503 || s.runs.Load() != 2 { // with the slow one
+			t.Fatalf("retry without room: %d, %d runs", w.Code, s.runs.Load())
+		}
+		if s.used() != taken {
+			t.Errorf("%d bytes of the budget taken, %d before", s.used(), taken)
+		}
+		finish()
+		if w := post(s, "order-6", target); w.Code != 201 || !replayed(w) || w.Body.Len() != 2*mib {
+			t.Fatalf("retry: %d, replayed %t, %d bytes", w.Code, replayed(w), w.Body.Len())
+		}
+		if got := s.runs.Load(); got != 2 || s.used() != 0 {
+			t.Errorf("%d runs, %d bytes taken", got, s.used())
+		}
+	})
+	// A refused response that is too large to store leaves a record under
+	// its key: the retry is told that the operation ran, and does not run
+	// it again.
+	for name, opts := range map[string][]Option{
+		"cap, over the idempotency cap":    {idemSize(32 * kib), withMaxResponseBytes(64 * kib)},
+		"budget, over the idempotency cap": {idemSize(32 * kib), withMemory(memoryConfig{bodyMemory: mib}), withResponseBudget(0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newShelf(t, append([]Option{WithIdempotency(nil, 0)}, opts...)...)
+			first, runs := 500, int64(1)
+			if s.srv.bodies != nil {
+				finish := s.hold(t, mib)
+				defer finish()
+				first, runs = 503, 2
+			}
+			target := "/shelf?" + sized(70*kib) + "&location=/shelf/7"
+			if w := post(s, "order-4", target); w.Code != first || replayed(w) {
+				t.Fatalf("first attempt: %d", w.Code)
+			}
+			for i := range 2 {
+				w := post(s, "order-4", target)
+				p := problemOf(t, w)
+				if w.Code != 409 || !replayed(w) || p.Code != "idempotency_response_unavailable" || p.Status != 409 || w.Header().Get("Location") != "" ||
+					w.Header().Get("Retry-After") != "" || !strings.Contains(p.Detail, "was not run again") {
+					t.Fatalf("retry %d: %d, replayed %t, %+v, %v", i, w.Code, replayed(w), p, w.Header())
+				}
+			}
+			if got := s.runs.Load(); got != runs {
+				t.Errorf("the operation ran %d times, want %d", got, runs)
+			}
+			if log := s.log.logged(); strings.Count(log, "too large to store under its Idempotency-Key") != 1 || !strings.Contains(log, `"route":"shelf.make"`) {
+				t.Errorf("the log does not say it once: %s", log)
+			}
+			// Another request with the key is still told apart.
+			if w := post(s, "order-4", "/shelf?"+sized(100)); w.Code != 422 {
+				t.Errorf("another request with the key: %d", w.Code)
+			}
+		})
+	}
+	// A refused response that is not a success is not replaced: over 64 KiB
+	// it is not stored, as when it is sent, and the retry runs.
+	t.Run("cap, an error over 64 KiB", func(t *testing.T) {
 		s := newShelf(t, WithIdempotency(nil, 0), idemSize(32*kib), withMaxResponseBytes(64*kib))
 		for i := range 2 {
-			if w := post(s, "order-4", "/shelf?"+sized(70*kib)); w.Code != 500 || replayed(w) {
+			if w := post(s, "order-8", "/shelf?status=404&"+sized(70*kib)); w.Code != 500 || replayed(w) {
+				t.Fatalf("attempt %d: %d", i, w.Code)
+			}
+		}
+		if got := s.runs.Load(); got != 2 || strings.Contains(s.log.logged(), "too large to store") {
+			t.Errorf("the operation ran %d times, want 2: %s", got, s.log.logged())
+		}
+	})
+	// A response that is too large to store and that the server sends is
+	// not stored, as always: nothing was refused.
+	t.Run("sent, over the idempotency cap", func(t *testing.T) {
+		s := newShelf(t, WithIdempotency(nil, 0), idemSize(32*kib), withMaxResponseBytes(mib))
+		for i := range 2 {
+			if w := post(s, "order-7", "/shelf?"+sized(70*kib)); w.Code != 201 || replayed(w) {
 				t.Fatalf("attempt %d: %d", i, w.Code)
 			}
 		}
@@ -663,6 +757,271 @@ func TestRefusedResponseKeepsItsKey(t *testing.T) {
 			t.Errorf("the operation ran %d times, want 2", got)
 		}
 	})
+}
+
+// stored hands the store a body of its own, without a copy when the recorder
+// kept a refused body that nobody else holds.
+func TestStoredBody(t *testing.T) {
+	sameArray := func(a, b []byte) bool { return &a[0] == &b[0] }
+	written := &idempotencyRecorder{}
+	written.body.Write(bytes.Repeat([]byte("w"), 100*kib))
+	if got := written.stored(); sameArray(got, written.body.Bytes()) || len(got) != 100*kib {
+		t.Error("a response that was written is stored without a copy")
+	}
+	// A refused body of 1 MiB in a buffer of its size: no copy.
+	exact := bytes.Repeat([]byte("k"), mib)
+	kept := &idempotencyRecorder{ResponseWriter: httptest.NewRecorder()}
+	kept.KeepRefused(201, "application/json", nil, exact)
+	if got := kept.stored(); !kept.kept || kept.overflow || !sameArray(got, exact) || len(got) != mib {
+		t.Errorf("a refused body in a buffer of its size was copied (kept %t, overflow %t)", kept.kept, kept.overflow)
+	}
+	// One of 70 KiB in a buffer of 128 KiB: the store would hold 58 KiB
+	// that it does not count.
+	roomy := append(make([]byte, 0, 128*kib), bytes.Repeat([]byte("k"), 70*kib)...)
+	kept = &idempotencyRecorder{ResponseWriter: httptest.NewRecorder()}
+	kept.KeepRefused(201, "application/json", nil, roomy)
+	if got := kept.stored(); sameArray(got, roomy) || len(got) != 70*kib || cap(got) > 80*kib {
+		t.Errorf("a refused body in a larger buffer is stored with it: %d bytes in %d", len(got), cap(got))
+	}
+	// Over the limit of stored responses nothing is kept.
+	kept = &idempotencyRecorder{ResponseWriter: httptest.NewRecorder()}
+	kept.KeepRefused(201, "application/json", nil, make([]byte, mib+1))
+	if !kept.overflow || kept.body.Len() != 0 {
+		t.Errorf("a body over the limit: overflow %t, %d bytes kept", kept.overflow, kept.body.Len())
+	}
+}
+
+// A request that sent a large body holds room for it until it ends. Its
+// response does not wait for more room on top of that: the room of a body
+// that was read to its end passes to the response. Requests that waited
+// while they held room would wait for each other, and all be refused after
+// their handlers ran.
+func TestResponseBudgetAfterALargeBody(t *testing.T) {
+	const budget = 4 * mib
+	s := newShelf(t, withMemory(memoryConfig{bodyMemory: budget}), withResponseBudget(300*time.Millisecond),
+		func(st *settings) { st.maxBodyBytes = mib })
+	body := bytes.Repeat([]byte("b"), 512*kib)
+	post := func(w http.ResponseWriter, target string) chan struct{} {
+		return s.serve(w, httptest.NewRequest("POST", target, bytes.NewReader(body)))
+	}
+
+	// Eight requests whose bodies fill the budget, each with a response
+	// larger than its body: one after another they all fit, and so they
+	// do at once.
+	target := "/shelf?gate=1&" + sized(600*kib)
+	var ws []*httptest.ResponseRecorder
+	var done []chan struct{}
+	for range 8 {
+		w := httptest.NewRecorder()
+		ws, done = append(ws, w), append(done, post(w, target))
+	}
+	for range 8 {
+		<-s.entered
+	}
+	if s.used() != budget {
+		t.Fatalf("%d bytes of the budget taken by eight bodies of 512 KiB", s.used())
+	}
+	refused := Memory().Refused
+	close(s.gate)
+	for i, d := range done {
+		<-d
+		if w := ws[i]; w.Code != 201 || w.Body.Len() != 600*kib {
+			t.Errorf("request %d: %d, %d bytes", i, w.Code, w.Body.Len())
+		}
+	}
+	if s.runs.Load() != 8 || Memory().Refused != refused || s.used() != 0 {
+		t.Errorf("%d runs, %d refused, %d bytes still taken", s.runs.Load(), Memory().Refused-refused, s.used())
+	}
+
+	// While the response is written, the request holds the room of the
+	// response, not that of its body as well, and not that of its body
+	// when the response is smaller.
+	for _, size := range []int{600 * kib, 100 * kib} {
+		slow := newSlowWriter()
+		d := post(slow, "/shelf?"+sized(size))
+		<-slow.started
+		if got := s.used(); got != int64(size) {
+			t.Errorf("a response of %d bytes after a body of 512 KiB: %d bytes taken", size, got)
+		}
+		close(slow.release)
+		<-d
+		if slow.status != 201 || s.used() != 0 {
+			t.Errorf("%d, %d bytes still taken", slow.status, s.used())
+		}
+	}
+	// A response under 64 KiB takes nothing, and the body keeps its room.
+	slow := newSlowWriter()
+	d := post(slow, "/shelf?"+sized(10*kib))
+	<-slow.started
+	if got := s.used(); got != 512*kib {
+		t.Errorf("a small response after a body of 512 KiB: %d bytes taken", got)
+	}
+	close(slow.release)
+	<-d
+
+	// With an Idempotency-Key the check reads the body, and the handler a
+	// copy of it in memory. The room passes to the response once the
+	// handler has read that copy, and not before: a handler that has not
+	// read it may still do so.
+	si := newShelf(t, WithIdempotency(nil, 0), withMemory(memoryConfig{bodyMemory: budget}), withResponseBudget(300*time.Millisecond),
+		func(st *settings) { st.maxBodyBytes = mib })
+	for i, c := range []struct {
+		query string
+		want  int64
+	}{{"", 100 * kib}, {"unread=1&", 512 * kib}} {
+		slow := newSlowWriter()
+		r := httptest.NewRequest("POST", "/shelf?"+c.query+sized(100*kib), bytes.NewReader(body))
+		r.Header.Set("Idempotency-Key", "order-"+strconv.Itoa(i))
+		d := si.serve(slow, r)
+		<-slow.started
+		if got := si.used(); got != c.want {
+			t.Errorf("with a key, %q: %d bytes taken, want %d", c.query, got, c.want)
+		}
+		close(slow.release)
+		<-d
+		if slow.status != 201 || si.used() != 0 {
+			t.Errorf("with a key, %q: %d, %d bytes still taken", c.query, slow.status, si.used())
+		}
+	}
+}
+
+// done tells a body that the handler can still read from one that it cannot.
+func TestBodyGuardDone(t *testing.T) {
+	s := newShelf(t, withMemory(memoryConfig{bodyMemory: mib}), func(st *settings) { st.maxBodyBytes = 1000 })
+	guard := func(body io.Reader) *bodyGuard {
+		return s.srv.guardBody(httptest.NewRecorder(), httptest.NewRequest("POST", "/shelf", body))
+	}
+	g := guard(strings.NewReader(strings.Repeat("b", 600)))
+	if g.done() {
+		t.Error("done before a byte was read")
+	}
+	if _, err := io.ReadFull(g, make([]byte, 600)); err != nil || g.done() {
+		t.Errorf("done with the end not seen yet: %v", err)
+	}
+	if n, err := g.Read(make([]byte, 10)); n != 0 || err != io.EOF || !g.done() {
+		t.Errorf("at the end: %d %v, done %t", n, err, g.done())
+	}
+	g.release()
+
+	// A body in memory, as an invocation has, is handed over whole.
+	g = guard(nil)
+	g.rc = membody.New(make([]byte, 600))
+	if g.done() {
+		t.Error("done before the body was handed over")
+	}
+	if b, ok, err := g.InMemory(); len(b) != 600 || !ok || err != nil || !g.done() {
+		t.Errorf("handed over: %d bytes, %t, %v, done %t", len(b), ok, err, g.done())
+	}
+	g.release()
+
+	// A body that failed gives nothing more.
+	g = guard(strings.NewReader(strings.Repeat("b", 2000)))
+	if _, err := io.ReadAll(g); err == nil || !g.done() {
+		t.Errorf("over the limit: %v, done %t", err, g.done())
+	}
+	g.release()
+	if s.used() != 0 {
+		t.Errorf("%d bytes taken", s.used())
+	}
+}
+
+// reserveResponse, case by case: the room of a body that was read to its
+// end passes to the response; a body that can still be read keeps its own.
+func TestReserveResponse(t *testing.T) {
+	const budget = mib
+	base := Memory().Bodies
+	s := newShelf(t, withMemory(memoryConfig{bodyMemory: budget}), withResponseBudget(30*time.Millisecond))
+	b := s.srv.bodies
+	request := func(held int64, spent bool) (context.Context, *bodyGuard) {
+		g := &bodyGuard{srv: s.srv, spent: spent}
+		if held > 0 {
+			if err := b.take(context.Background(), held, 0); err != nil {
+				t.Fatal(err)
+			}
+			memWatch.bodies.Add(held)
+			g.held = held
+		}
+		return context.WithValue(context.Background(), infoKey, &requestInfo{body: g}), g
+	}
+	for name, c := range map[string]struct {
+		body   int64 // room that the body holds
+		spent  bool
+		others int64 // room that other requests hold
+		n      int64 // size of the response
+		ok     bool
+		during int64 // room that the request holds while the response is written
+		guard  int64 // of which the body still holds
+	}{
+		"no body":                                {0, false, 0, 300 * kib, true, 300 * kib, 0},
+		"body read, larger response":             {200 * kib, true, 0, 300 * kib, true, 300 * kib, 0},
+		"body read, smaller response":            {200 * kib, true, 0, 100 * kib, true, 100 * kib, 0},
+		"body read, response of the same size":   {200 * kib, true, 0, 200 * kib, true, 200 * kib, 0},
+		"body read, room for the rest only":      {200 * kib, true, 700 * kib, 300 * kib, true, 300 * kib, 0},
+		"body read, no room: the body gives way": {200 * kib, true, 800 * kib, 300 * kib, false, 0, 0},
+		"body read, response over the budget":    {200 * kib, true, 0, 2 * mib, true, mib, 0},
+		"body being read":                        {200 * kib, false, 0, 300 * kib, true, 300 * kib, 200 * kib},
+		"body being read, smaller response":      {200 * kib, false, 0, 100 * kib, true, 200 * kib, 200 * kib},
+		"body being read, no room":               {200 * kib, false, 750 * kib, 300 * kib, false, 200 * kib, 200 * kib},
+		"body that failed":                       {200 * kib, false, 0, 300 * kib, true, 300 * kib, 0},
+		// The idempotency check read the body and the handler reads its copy.
+		"copy not read yet": {200 * kib, true, 0, 300 * kib, true, 300 * kib, 200 * kib},
+		"copy read":         {200 * kib, true, 0, 300 * kib, true, 300 * kib, 0},
+	} {
+		ctx, g := request(c.body, c.spent)
+		switch name {
+		case "body that failed":
+			g.err = errors.New("cut")
+		case "copy not read yet", "copy read":
+			g.again = membody.New(make([]byte, 100))
+			if _, err := g.again.Read(make([]byte, 60)); err != nil {
+				t.Fatal(err)
+			}
+			if name == "copy read" {
+				g.again.Take()
+			}
+		}
+		if err := b.take(context.Background(), c.others, 0); err != nil {
+			t.Fatal(name, err)
+		}
+		release, err := s.srv.reserveResponse(ctx, c.n)
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, ErrOverloaded) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := s.used() - c.others; got != c.during || g.held != c.guard || Memory().Bodies-base != c.during {
+			t.Errorf("%s: the request holds %d bytes (%d by its body, %d in Memory), want %d and %d", name, got, g.held, Memory().Bodies-base, c.during, c.guard)
+		}
+		if release != nil {
+			release()
+		}
+		g.release()
+		b.give(c.others)
+		if s.used() != 0 || Memory().Bodies != base {
+			t.Fatalf("%s: %d bytes are still taken (%d in Memory)", name, s.used(), Memory().Bodies-base)
+		}
+	}
+
+	// A response that needs more than its body held takes the rest and
+	// gives nothing back on the way: a request that waits for room is not
+	// woken, and cannot take what this one holds.
+	ctx, g := request(200*kib, true)
+	waiting := make(chan struct{})
+	b.mu.Lock()
+	b.freed = waiting
+	b.mu.Unlock()
+	release, err := s.srv.reserveResponse(ctx, 300*kib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-waiting:
+		t.Error("the room of the body was given back before the response took its own")
+	default:
+	}
+	release()
+	g.release()
+	if s.used() != 0 {
+		t.Errorf("%d bytes are still taken", s.used())
+	}
 }
 
 // With none of the settings, nothing looks at a response: the writer of a
@@ -748,6 +1107,25 @@ func TestResponseSettings(t *testing.T) {
 		if _, err := settingsServer(t, s); (err == nil) != c.ok {
 			t.Errorf("%s: New: %v", name, err)
 		}
+	}
+	// A response waits for room up to HTTP_QUEUE_TIMEOUT, with or without
+	// HTTP_MAX_IN_FLIGHT. Bodies and files wait only with it, as in v1.2.0.
+	waits := plainSettings()
+	waits.HTTP.ResponseBudget, waits.HTTP.QueueTimeout = true, 250*time.Millisecond
+	if st, err := resolve(waits); err != nil || st.responseWait != 250*time.Millisecond || st.queueTimeout != 0 {
+		t.Errorf("without HTTP_MAX_IN_FLIGHT: %v, a response waits %s, a body %s", err, st.responseWait, st.queueTimeout)
+	}
+	waits.HTTP.MaxInFlight = 10
+	if st, err := resolve(waits); err != nil || st.responseWait != 250*time.Millisecond || st.queueTimeout != 250*time.Millisecond {
+		t.Errorf("with HTTP_MAX_IN_FLIGHT: %v, a response waits %s, a body %s", err, st.responseWait, st.queueTimeout)
+	}
+	// A negative wait that nothing read in v1.2.0 is still not an error.
+	waits.HTTP.MaxInFlight, waits.HTTP.QueueTimeout = 0, -time.Second
+	if st, err := resolve(waits); err != nil || st.responseWait != 0 {
+		t.Errorf("a negative HTTP_QUEUE_TIMEOUT without HTTP_MAX_IN_FLIGHT: %v, %s", err, st.responseWait)
+	}
+	if st, err := resolve(plainSettings()); err != nil || st.responseWait != 0 {
+		t.Errorf("without HTTP_RESPONSE_BUDGET a response waits %s: %v", st.responseWait, err)
 	}
 	// The options refuse the same values when a server is built without Settings.
 	for name, opt := range map[string]Option{

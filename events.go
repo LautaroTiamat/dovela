@@ -212,6 +212,9 @@ func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route
 			return
 		}
 		defer s.streams.leave(client)
+		if c := streamConn(ctx); c != nil {
+			defer c.hold()() // a drain does not count this connection
+		}
 	}
 	st := &stream{s: s, auth: auth, some: make(chan struct{}, 1), room: make(chan struct{}, 1), end: make(chan struct{}), done: make(chan struct{})}
 	st.ctx, st.cancel = context.WithCancelCause(context.WithValue(ctx, streamKey{}, st))

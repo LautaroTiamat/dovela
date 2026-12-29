@@ -2,6 +2,8 @@ package dovela
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -286,9 +288,10 @@ func TestDrainLeavesFreshIdleConnections(t *testing.T) {
 	}
 }
 
-// Clients that reuse connections lose no request while every response ends
-// its connection: over HTTP/1.1 the client dials again after the response,
-// over HTTP/2 it gets GOAWAY and does the same. Each request runs once.
+// Clients that reuse connections lose no request while the server drains.
+// Over HTTP/1.1 every response ends its connection, and the client dials
+// again after it. Over HTTP/2 no response says so, and the client keeps its
+// connection. Each request runs once.
 func TestDrainLosesNoRequest(t *testing.T) {
 	t.Parallel()
 	for name, client := range map[string]func(*testing.T) *http.Client{"HTTP/1.1": http1Client, "HTTP/2": h2cClient} {
@@ -321,17 +324,74 @@ func TestDrainLosesNoRequest(t *testing.T) {
 					t.Fatalf("request %d ran %d times", i, ran)
 				}
 			}
-			// The connections did end: the client needed several.
-			if len(conns) < requests/4 {
+			switch {
+			case name == "HTTP/1.1" && len(conns) < requests/4:
+				// The connections did end: the client needed several.
 				t.Errorf("%d connections for %d requests", len(conns), requests)
+			case name == "HTTP/2" && len(conns) != 1:
+				t.Errorf("%d connections for %d requests: an HTTP/2 connection was told to end", len(conns), requests)
 			}
 		})
 	}
 }
 
-// Over HTTP/2, the connection that is told to end finishes the requests it
-// carries, and the client opens another one for the next.
-func TestDrainHTTP2FinishesStreams(t *testing.T) {
+// A request whose body the client cannot send again (a proxy that forwards
+// a body as it arrives) is lost when its connection goes away under it. With
+// draining on and every response at the threshold, no such request is lost:
+// over HTTP/1.1 a connection ends between two requests, and an HTTP/2
+// connection, which carries several at once, is not told to end at all.
+func TestDrainLosesNoStreamedRequest(t *testing.T) {
+	t.Parallel()
+	for name, client := range map[string]func(*testing.T) *http.Client{"HTTP/1.1": http1Client, "HTTP/2": h2cClient} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newDrainApp(t, withMaxConnections(40), withConnectionsDrainAt(50), withH2C())
+			a.busy(t, 19)
+			c := client(t)
+			c.Timeout = 30 * time.Second
+			const workers, each = 10, 40
+			before := a.total.Load()
+			errs := make(chan error, workers)
+			for range workers {
+				go func() {
+					for range each {
+						// A reader of no known type: the client has no way
+						// to send it twice.
+						req, err := http.NewRequest("GET", "http://"+a.addr+"/items", io.NopCloser(strings.NewReader("a body sent as it arrives")))
+						if err != nil {
+							errs <- err
+							return
+						}
+						resp, err := c.Do(req)
+						if err != nil {
+							errs <- err
+							return
+						}
+						body, err := io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+						if err != nil || resp.StatusCode != 200 || string(body) != "[]" {
+							errs <- fmt.Errorf("%d %q %v", resp.StatusCode, body, err)
+							return
+						}
+					}
+					errs <- nil
+				}()
+			}
+			for range workers {
+				if err := <-errs; err != nil {
+					t.Error(err)
+				}
+			}
+			if ran := a.total.Load() - before; ran != workers*each {
+				t.Errorf("%d requests ran, want %d", ran, workers*each)
+			}
+		})
+	}
+}
+
+// Over HTTP/2, a response at the threshold does not end its connection: the
+// requests in progress on it finish, and the next one uses it too.
+func TestDrainLeavesHTTP2Connections(t *testing.T) {
 	t.Parallel()
 	a := newDrainApp(t, withMaxConnections(10), withConnectionsDrainAt(50), withH2C())
 	a.busy(t, 4)
@@ -357,6 +417,9 @@ func TestDrainHTTP2FinishesStreams(t *testing.T) {
 			return 0, "", err
 		}
 		defer resp.Body.Close()
+		if resp.Header.Get("Connection") != "" || resp.Close {
+			return 0, "", fmt.Errorf("the response ends its connection: %v", resp.Header)
+		}
 		body, err := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body), err
 	}
@@ -373,8 +436,6 @@ func TestDrainHTTP2FinishesStreams(t *testing.T) {
 		}()
 		a.wait(t, name)
 	}
-	// The first response ends the connection while the second request is
-	// still in progress on it.
 	close(a.holds["a"])
 	if r := <-results["a"]; r.err != nil || r.status != 200 || r.body != "[]" {
 		t.Fatalf("first request: %+v", r)
@@ -389,7 +450,7 @@ func TestDrainHTTP2FinishesStreams(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if used["a"] != used["b"] || used["c"] == used["a"] {
+	if used["a"] != used["b"] || used["c"] != used["a"] {
 		t.Errorf("connections: %v", used)
 	}
 	a.mu.Lock()
@@ -398,6 +459,131 @@ func TestDrainHTTP2FinishesStreams(t *testing.T) {
 		t.Errorf("runs: %v", a.runs)
 	}
 }
+
+// net/http calls a connection idle until it has read the whole header of
+// its next request. A drain leaves a connection alone whose request is
+// arriving, however long it was idle before, and closes the next one.
+func TestDrainLeavesAConnectionThatIsSending(t *testing.T) {
+	t.Parallel()
+	a := newDrainApp(t, withMaxConnections(10), withConnectionsDrainAt(50))
+	var parked []*rawClient
+	for range 4 {
+		c := rawDial(t, a.addr)
+		if resp, _ := c.get(t, "/items"); resp.StatusCode != 200 || resp.Close {
+			t.Fatalf("%d, close %t", resp.StatusCode, resp.Close)
+		}
+		parked = append(parked, c)
+		time.Sleep(10 * time.Millisecond) // an order among them
+	}
+	time.Sleep(drainIdle + 300*time.Millisecond)
+	// The one idle the longest sends half of the header of a request.
+	sending := parked[0]
+	if _, err := io.WriteString(sending.c, "GET /items HTTP/1.1\r\nHost: api.test\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	// A fifth connection reaches the threshold: one of the others must go.
+	worker := rawDial(t, a.addr)
+	if resp, _ := worker.get(t, "/items"); resp.StatusCode != 200 || resp.Close {
+		t.Fatalf("the fifth connection: %d, close %t", resp.StatusCode, resp.Close)
+	}
+	if !parked[1].closed(5 * time.Second) {
+		t.Error("the connection idle the longest after the one that is sending is still open")
+	}
+	if _, err := io.WriteString(sending.c, "\r\n"); err != nil {
+		t.Fatalf("the rest of the header: %v", err)
+	}
+	if resp, body := sending.receive(t); resp.StatusCode != 200 || string(body) != "[]" {
+		t.Errorf("the request that was arriving: %d %q", resp.StatusCode, body)
+	}
+}
+
+// Event streams and WebSockets hold their connections for as long as their
+// clients want, and no drain can end them. They are not counted, so they do
+// not keep the server at the threshold, where every response would end its
+// connection for good.
+func TestDrainDoesNotCountStreams(t *testing.T) {
+	t.Parallel()
+	srv, _ := streamServer(t, forever(1), withMaxConnections(10), withConnectionsDrainAt(50))
+	addr := serveOn(t, srv)
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	for i := range 5 {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "http://"+addr+"/items/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("stream %d: %v %v", i, resp, err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		block(t, bufio.NewReader(resp.Body))
+	}
+	// Five of ten connections are streams. The threshold of the other five
+	// is two of them, and never fewer: seven in all.
+	worker := rawDial(t, addr)
+	for i := range 5 {
+		if resp, _ := worker.get(t, "/items"); resp.StatusCode != 200 || resp.Close {
+			t.Fatalf("request %d next to five streams: %d, close %t", i, resp.StatusCode, resp.Close)
+		}
+	}
+	second := rawDial(t, addr)
+	if resp, _ := second.get(t, "/items"); resp.StatusCode != 200 || !resp.Close {
+		t.Errorf("the seventh connection: %d, close %t", resp.StatusCode, resp.Close)
+	}
+}
+
+// Event streams that share an HTTP/2 connection hold one connection, not one
+// each: the connection is left out of the count once.
+func TestDrainCountsAConnectionWithStreamsOnce(t *testing.T) {
+	t.Parallel()
+	srv, _ := streamServer(t, forever(1), withMaxConnections(10), withConnectionsDrainAt(50), withH2C())
+	addr := serveOn(t, srv)
+	client := h2cClient(t)
+	var mu sync.Mutex
+	used := map[string]bool{}
+	for i := range 5 {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "http://"+addr+"/items/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			mu.Lock()
+			used[info.Conn.LocalAddr().String()] = true
+			mu.Unlock()
+		}}))
+		resp, err := client.Do(req)
+		if err != nil || resp.StatusCode != 200 || resp.ProtoMajor != 2 {
+			t.Fatalf("stream %d: %v %v", i, resp, err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		block(t, bufio.NewReader(resp.Body))
+	}
+	mu.Lock()
+	conns := len(used)
+	mu.Unlock()
+	if conns != 1 {
+		t.Fatalf("the five streams use %d connections, want one", conns)
+	}
+	// One connection of ten carries streams. The threshold of the other
+	// nine is four of them: five in all, and not the seven that five
+	// connections with a stream each would give.
+	for i := range 3 {
+		if resp, _ := rawDial(t, addr).get(t, "/items"); resp.StatusCode != 200 || resp.Close {
+			t.Fatalf("connection %d next to the one with streams: %d, close %t", i+2, resp.StatusCode, resp.Close)
+		}
+	}
+	if resp, _ := rawDial(t, addr).get(t, "/items"); resp.StatusCode != 200 || !resp.Close {
+		t.Errorf("the fifth connection: %d, close %t", resp.StatusCode, resp.Close)
+	}
+}
+
+// peers holds the other end of each connection of drainListener.
+var (
+	peersMu sync.Mutex
+	peers   = map[*limitConn]net.Conn{}
+)
 
 // drainListener is a listener of n slots that drains from percent on, with
 // conns connections that wait for their first request.
@@ -410,7 +596,16 @@ func drainListener(t *testing.T, n, percent, conns int) (*limitListener, []*limi
 		a, b := net.Pipe()
 		t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
 		l.sem <- struct{}{}
-		cs = append(cs, l.track(a))
+		c := l.track(a)
+		peersMu.Lock()
+		peers[c] = b
+		peersMu.Unlock()
+		t.Cleanup(func() {
+			peersMu.Lock()
+			delete(peers, c)
+			peersMu.Unlock()
+		})
+		cs = append(cs, c)
 	}
 	return l, cs
 }
@@ -517,6 +712,98 @@ func TestDrainLook(t *testing.T) {
 			t.Errorf("closed %v after the grace", closedOf(l, cs))
 		}
 	})
+	t.Run("receiving a request", func(t *testing.T) {
+		l, cs := drainListener(t, 10, 50, 6)
+		l.draining.idle = 50 * time.Millisecond
+		for _, c := range cs {
+			request(l, c)
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(80 * time.Millisecond)
+		// Bytes arrive on the one idle the longest, and on another.
+		for _, i := range []int{0, 2} {
+			go func() { _, _ = peers[cs[i]].Write([]byte("GET")) }()
+			if n, err := cs[i].Read(make([]byte, 3)); n != 3 || err != nil {
+				t.Fatal(n, err)
+			}
+		}
+		if l.drain(time.Now()) {
+			t.Error("the responses end their connections although idle ones could go")
+		}
+		// Six with a threshold of five: two go, the longest idle that are
+		// not receiving anything.
+		if got := closedOf(l, cs); fmt.Sprint(got) != "[1 3]" {
+			t.Errorf("closed %v", got)
+		}
+		// Once it has been silent for as long as an idle one must be, such
+		// a connection goes like the others.
+		time.Sleep(80 * time.Millisecond)
+		l.sem <- struct{}{}
+		l.sem <- struct{}{}
+		l.draining.scan.Store(0)
+		if l.drain(time.Now()); fmt.Sprint(closedOf(l, cs)) != "[0 1 2 3]" {
+			t.Errorf("closed %v after the silence", closedOf(l, cs))
+		}
+	})
+	t.Run("streams are not counted", func(t *testing.T) {
+		l, cs := drainListener(t, 10, 50, 6)
+		for _, c := range cs[:2] { // the streams: requests that do not end
+			l.connState(c, http.StateActive)
+			l.serving(c, 1)
+		}
+		for _, c := range cs[2:] {
+			request(l, c)
+			time.Sleep(time.Millisecond)
+		}
+		// A connection with two streams is one connection.
+		first, again, second := cs[0].hold(), cs[0].hold(), cs[1].hold()
+		if got := l.draining.long.Load(); got != 2 {
+			t.Fatalf("%d connections with streams, want 2", got)
+		}
+		// Two streams: the threshold of the other eight is four, so six
+		// in all, and one must go.
+		if l.threshold() != 6 {
+			t.Errorf("threshold %d", l.threshold())
+		}
+		if l.drain(later(time.Hour)) || fmt.Sprint(closedOf(l, cs)) != "[2]" {
+			t.Errorf("closed %v", closedOf(l, cs))
+		}
+		// Four streams: three of the other six, seven in all.
+		l.draining.long.Store(4)
+		l.draining.scan.Store(0)
+		if l.threshold() != 7 || l.drain(later(time.Hour)) || fmt.Sprint(closedOf(l, cs)) != "[2]" {
+			t.Errorf("threshold %d, closed %v", l.threshold(), closedOf(l, cs))
+		}
+		for want, n := range map[int]int{0: 5, 8: 10, 9: 10, 10: 10, 50: 10, -1: 5} {
+			l.draining.long.Store(int64(want))
+			if got := l.threshold(); got != n {
+				t.Errorf("%d streams: threshold %d, want %d", want, got, n)
+			}
+		}
+		// A connection counts until its last stream ends.
+		l.draining.long.Store(2)
+		for i, release := range []func(){first, second, again} {
+			release()
+			if got, want := l.draining.long.Load(), []int64{2, 1, 0}[i]; got != want {
+				t.Errorf("after the end of stream %d: %d connections with streams, want %d", i, got, want)
+			}
+		}
+		// The connection of a request is found behind TLS too.
+		with := func(nc net.Conn) context.Context { return context.WithValue(context.Background(), connKey{}, nc) }
+		other, _ := net.Pipe()
+		t.Cleanup(func() { _ = other.Close() })
+		if streamConn(with(cs[2])) != cs[2] || streamConn(with(tls.Server(cs[3], &tls.Config{MinVersion: tls.VersionTLS13}))) != cs[3] ||
+			streamConn(context.Background()) != nil || streamConn(with(other)) != nil {
+			t.Error("the connection of a request is not found")
+		}
+		// A listener that does not drain counts nothing.
+		plain, pcs := drainListener(t, 10, 0, 1)
+		pcs[0].hold()()
+		pcs[0].hold()
+		if plain.draining.long.Load() != 0 || pcs[0].streams.Load() != 0 {
+			t.Error("a listener that does not drain counts streams")
+		}
+	})
 	t.Run("in use", func(t *testing.T) {
 		l, cs := drainListener(t, 10, 50, 6)
 		// Two with a request in progress, two whose response is on its way,
@@ -558,6 +845,11 @@ func TestDrainMark(t *testing.T) {
 	if got := mark(httptest.NewRequest("GET", "/items", nil)); got != "close" {
 		t.Errorf("Connection %q", got)
 	}
+	h2 := httptest.NewRequest("GET", "/items", nil)
+	h2.Proto, h2.ProtoMajor, h2.ProtoMinor = "HTTP/2.0", 2, 0
+	if got := mark(h2); got != "" {
+		t.Errorf("HTTP/2: Connection %q", got)
+	}
 	if got := mark(upgradeRequest("/items/desk")); got != "" {
 		t.Errorf("WebSocket handshake: Connection %q", got)
 	}
@@ -573,7 +865,7 @@ func TestDrainMark(t *testing.T) {
 }
 
 func TestDrainThreshold(t *testing.T) {
-	for _, c := range []struct{ conns, percent, at int }{{10, 50, 5}, {10, 99, 9}, {1, 50, 1}, {1, 99, 1}, {3, 50, 1}, {200, 90, 180}, {10, 0, 0}} {
+	for _, c := range []struct{ conns, percent, at int }{{10, 50, 5}, {10, 99, 9}, {1, 50, 1}, {1, 99, 1}, {2, 50, 2}, {3, 50, 2}, {3, 99, 2}, {200, 90, 180}, {10, 0, 0}} {
 		l := newLimitListener(c.conns)
 		l.drainFrom(c.percent)
 		if l.draining.at != c.at {

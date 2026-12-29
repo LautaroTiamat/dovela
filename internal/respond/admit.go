@@ -1,6 +1,9 @@
 package respond
 
-import "net/http"
+import (
+	"bytes"
+	"net/http"
+)
 
 // Admission lets the server look at a body before it is written: its size is
 // known, and nothing of the response has been sent. The server uses it to
@@ -23,7 +26,8 @@ type Admitter interface {
 // Keeper is implemented by a writer that records responses. It receives a
 // body that an Admitter refused, with the headers that the handler chose for
 // it (nil without any) and that are not in the response yet, so that the
-// result of the handler is not lost.
+// result of the handler is not lost. The body is the Keeper's from then on:
+// it may hold it without a copy, and nobody else uses it again.
 type Keeper interface {
 	KeepRefused(status int, contentType string, header http.Header, body []byte)
 }
@@ -57,8 +61,12 @@ func (b *Body) Admit(w http.ResponseWriter, status int, contentType string, head
 }
 
 func (b *Body) admit(w http.ResponseWriter, status int, contentType string, header http.Header) error {
-	free, err := admit(w, status, contentType, header, b.buf.Bytes())
+	free, kept, err := admit(w, status, contentType, header, b.buf.Bytes())
 	if err != nil {
+		if kept {
+			// The Keeper holds the bytes: the buffer is not used again.
+			b.buf = bytes.Buffer{}
+		}
 		return err
 	}
 	b.admitted, b.free = true, free
@@ -75,16 +83,17 @@ func (b *Body) unadmit() {
 }
 
 // admit hands body to the Admitter of w, and to its Keeper when the body is
-// refused. Without an Admitter it does nothing.
-func admit(w http.ResponseWriter, status int, contentType string, header http.Header, body []byte) (free func(), err error) {
+// refused: kept reports that. Without an Admitter it does nothing.
+func admit(w http.ResponseWriter, status int, contentType string, header http.Header, body []byte) (free func(), kept bool, err error) {
 	a, k := find(w)
 	if a == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if free, err = a.AdmitBody(status, contentType, len(body)); err != nil && k != nil {
 		k.KeepRefused(status, contentType, header, body)
+		kept = true
 	}
-	return free, err
+	return free, kept, err
 }
 
 // find returns the Admitter of w and the Keeper that comes before it:

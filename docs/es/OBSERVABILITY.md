@@ -78,8 +78,8 @@ func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Or
 
 El registro de esa solicitud termina con `"tenant":"acme","orders":42`. Se aplican estas reglas:
 
-- Una solicitud conserva como máximo 16 campos, en el orden en que sus claves se agregaron por primera vez. La misma clave otra vez reemplaza su valor.
-- Una clave tiene de 1 a 64 caracteres, que son letras, dígitos, `_`, `.` o `-`. No puede ser un campo que escriben Dovela, `log/slog` o `Settings.Logger`: los campos de la tabla, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` y `env`, en mayúsculas o minúsculas. Por lo tanto, un handler no puede cambiar lo que el registro dice del estado, de quien llama ni de la dirección.
+- Una solicitud conserva como máximo 16 campos, en el orden en que sus claves se agregaron por primera vez. La misma clave otra vez, en mayúsculas o minúsculas, reemplaza su valor.
+- Una clave tiene de 1 a 64 caracteres, que son letras, dígitos, `_`, `.` o `-`. No puede ser un campo que escriben Dovela, `log/slog` o `Settings.Logger`: los campos de la tabla, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` y `env`. Tampoco puede ser `timestamp`, `severity` ni `message`, que son los nombres que los recolectores de logs dan a la hora, al nivel y al mensaje. Estos nombres se rechazan en todas las formas de escribirlos que los almacenes de logs tratan como el mismo campo: en mayúsculas o minúsculas, y con o sin `_`, `-` y `.` (`requestId`, `Request-ID`, `request.id`). También se rechaza una clave que empieza con uno de estos nombres y un punto (`status.code`). Por lo tanto, un handler no puede cambiar lo que el registro dice del estado, de quien llama ni de la dirección.
 - Un valor es un texto, un número, un booleano, una duración o una fecha y hora. Un texto se corta a 256 bytes. Un `slog.LogValuer` se resuelve primero. Los grupos y los demás valores se omiten.
 - Un campo que incumple una regla se omite. La primera vez que esto ocurre en un proceso, un registro `DEBUG` nombra la clave y el motivo, nunca el valor.
 

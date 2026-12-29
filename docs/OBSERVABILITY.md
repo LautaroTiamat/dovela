@@ -78,8 +78,8 @@ func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Or
 
 The record of that request ends with `"tenant":"acme","orders":42`. These rules apply:
 
-- A request keeps at most 16 fields, in the order in which their keys were first added. The same key again replaces its value.
-- A key has 1 to 64 characters, which are letters, digits, `_`, `.` or `-`. It cannot be a field that Dovela, `log/slog` or `Settings.Logger` write: the fields of the table, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` and `env`, in any letter case. A handler therefore cannot change what the record says about the status, the caller or the address.
+- A request keeps at most 16 fields, in the order in which their keys were first added. The same key again, in any letter case, replaces its value.
+- A key has 1 to 64 characters, which are letters, digits, `_`, `.` or `-`. It cannot be a field that Dovela, `log/slog` or `Settings.Logger` write: the fields of the table, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` and `env`. It cannot be `timestamp`, `severity` or `message` either, which are the names that log collectors give to the time, the level and the message. These names are refused in every spelling that log stores treat as the same field: in any letter case, and with or without `_`, `-` and `.` (`requestId`, `Request-ID`, `request.id`). A key that starts with one of these names and a dot (`status.code`) is refused too. A handler therefore cannot change what the record says about the status, the caller or the address.
 - A value is a string, a number, a boolean, a duration or a time. A string is cut to 256 bytes. A `slog.LogValuer` is resolved first. Groups and other values are left out.
 - A field that breaks a rule is left out. The first time this happens in a process, a `DEBUG` record names the key and the reason, never the value.
 

@@ -1,7 +1,6 @@
 package dovela
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -21,7 +20,7 @@ import (
 // accepts it and nothing in the request or the response forbids it. The
 // header of such a response is held back until its body comes, because the
 // body decides the headers: Content-Encoding and Content-Length when it is
-// compressed, a weak ETag, and Vary.
+// compressed, and Vary.
 //
 // Compressing a response that holds a secret next to text that an attacker
 // chose reveals the secret through the size of the response (BREACH), when
@@ -49,6 +48,12 @@ const (
 	maxAcceptCodings = 32
 	// maxGzipPadding is the longest comment added to the gzip header.
 	maxGzipPadding = 64
+	// gzipBudgetShare is the part of the body budget that the compressed
+	// copies of large bodies may take together: the rest stays for the
+	// bodies of requests, whatever slow readers of compressed responses do.
+	gzipBudgetShare = 4
+	// minGzipBuffer is the first size of the buffer of a compressed body.
+	minGzipBuffer = 4 << 10
 )
 
 // withCompression turns on the compression of JSON responses of at least
@@ -103,50 +108,86 @@ func newGzipPool(n int) *gzipPool {
 	return p
 }
 
-// gzipBuffers holds the buffers of compressed bodies, the small ones.
-var gzipBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+// gzipBodies holds the compressed bodies whose buffers are small.
+var gzipBodies = sync.Pool{New: func() any { return new(gzipBody) }}
 
 // errNotSmaller stops a compression whose output reaches the size of its
-// input.
-var errNotSmaller = errors.New("dovela: the compressed body is not smaller")
+// input, and errNoGzipRoom one whose output finds no room in the budget.
+var (
+	errNotSmaller = errors.New("dovela: the compressed body is not smaller")
+	errNoGzipRoom = errors.New("dovela: no room for the compressed body")
+)
 
-// cappedBuffer is a buffer that refuses to grow past max bytes.
-type cappedBuffer struct {
-	buf *bytes.Buffer
-	max int
+// gzipBody is a compressed body, held until it is written. Its buffer grows
+// by doubling, never past the size that the output must stay under. From
+// 64 KiB on, the whole buffer is counted in the body budget before it is
+// made, so the budget always covers what is held.
+type gzipBody struct {
+	b    []byte
+	max  int // the output must not be longer
+	srv  *Server
+	held int64 // room taken in the body budget: the capacity of b
 }
 
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if c.buf.Len()+len(p) > c.max {
+func (g *gzipBody) Write(p []byte) (int, error) {
+	need := len(g.b) + len(p)
+	if need > g.max {
 		return 0, errNotSmaller
 	}
-	return c.buf.Write(p)
+	if need > cap(g.b) {
+		size := min(max(2*cap(g.b), need, minGzipBuffer), g.max)
+		if !g.reserve(int64(size)) {
+			return 0, errNoGzipRoom
+		}
+		grown := make([]byte, len(g.b), size)
+		copy(grown, g.b)
+		g.b = grown
+	}
+	g.b = append(g.b, p...)
+	return len(p), nil
 }
 
-// gzipBody is a compressed body, held until it is written.
-type gzipBody struct {
-	buf  *bytes.Buffer
-	srv  *Server
-	held int64 // room taken in the body budget
+// reserve takes room in the body budget for a buffer of size bytes in all,
+// without waiting. Up to 64 KiB nothing is taken. The compressed copies of
+// a server take at most 1/gzipBudgetShare of the budget together.
+func (g *gzipBody) reserve(size int64) bool {
+	b := g.srv.bodies
+	if b == nil || size <= budgetedResponse {
+		return true
+	}
+	more := size - g.held
+	if g.srv.gzipHeld.Add(more) > b.max/gzipBudgetShare || b.take(context.Background(), more, 0) != nil {
+		g.srv.gzipHeld.Add(-more)
+		return false
+	}
+	memWatch.bodies.Add(more)
+	g.held = size
+	return true
 }
 
 // release gives back the buffer, and the room it took in the body budget.
 func (g *gzipBody) release() {
 	if g.held > 0 {
 		g.srv.bodies.give(g.held)
+		g.srv.gzipHeld.Add(-g.held)
 		memWatch.bodies.Add(-g.held)
+		g.held = 0
 	}
-	if g.buf.Cap() <= budgetedResponse {
-		gzipBuffers.Put(g.buf)
+	g.srv = nil
+	if cap(g.b) <= budgetedResponse {
+		g.b = g.b[:0]
+		gzipBodies.Put(g)
 	}
 }
 
 // compress returns b compressed with gzip, or nil when it is to be sent as
 // it is: the result is not smaller, every compressor is busy, or the result
-// is large and the body budget has no room for it. A compressed body over
-// 64 KiB takes room in the body budget, when there is one, until it is
-// written: it stays in memory next to the original for as long as the
-// client takes to read it.
+// is large and the body budget has no room for it. A compressed body whose
+// buffer is over 64 KiB takes room in the body budget, when there is one,
+// until it is written: it stays in memory next to the original for as long
+// as the client takes to read it. These copies take at most a quarter of the
+// budget together, so that slow readers of compressed responses cannot use
+// up the room of request bodies.
 //
 // The gzip header carries a comment of random length, so that the size of
 // the response does not tell the exact size of the compressed body. It adds
@@ -159,13 +200,12 @@ func (s *Server) compress(b []byte) *gzipBody {
 	default:
 		return nil
 	}
-	buf := gzipBuffers.Get().(*bytes.Buffer)
-	buf.Reset()
-	out := &cappedBuffer{buf: buf, max: len(b) - 1}
+	g := gzipBodies.Get().(*gzipBody)
+	g.b, g.max, g.srv = g.b[:0], len(b)-1, s
 	if zw == nil {
-		zw, _ = gzip.NewWriterLevel(out, gzip.BestSpeed) // the level is valid
+		zw, _ = gzip.NewWriterLevel(g, gzip.BestSpeed) // the level is valid
 	} else {
-		zw.Reset(out)
+		zw.Reset(g)
 	}
 	zw.Comment = gzipPadding()
 	_, err := zw.Write(b)
@@ -174,18 +214,9 @@ func (s *Server) compress(b []byte) *gzipBody {
 	}
 	zw.Reset(io.Discard) // keeps nothing of the response
 	s.gzip.free <- zw
-	g := &gzipBody{buf: buf, srv: s}
 	if err != nil {
 		g.release()
 		return nil
-	}
-	if n := int64(buf.Len()); n > budgetedResponse && s.bodies != nil {
-		if s.bodies.take(context.Background(), n, 0) != nil {
-			g.release()
-			return nil
-		}
-		memWatch.bodies.Add(n)
-		g.held = n
 	}
 	return g
 }
@@ -225,15 +256,50 @@ func (w *statusWriter) mayCompress(status int) bool {
 
 // hold keeps back the header of the body that AdmitBody noted, until its
 // Write. It reports false for any other header, which is written as it is:
-// a response that started already, or another status than the one announced
-// (the 304 of a conditional request, which is never touched).
+// a response that started already, or another status than the one announced.
+// The 304 of a conditional request, which answers in place of that body,
+// gets the Vary that the body would have had (RFC 9110, 15.4.5), and nothing
+// else of it is touched.
 func (w *statusWriter) hold(code int) bool {
 	w.announced = false
 	if w.wrote || code != w.bodyStatus {
+		if h := w.ResponseWriter.Header(); !w.wrote && code == http.StatusNotModified && !sentAsItIs(h) {
+			addVary(h, "Accept-Encoding")
+		}
 		return false
 	}
 	w.held, w.status, w.wrote = true, code, true
 	return true
+}
+
+// sentAsItIs reports whether a response with the headers h is never
+// compressed, whatever the client accepts, so that it does not depend on
+// Accept-Encoding:
+//
+//   - it has a coding already, or is a part of a body (Content-Range);
+//   - it has a strong ETag, which names these very bytes: a client sends it
+//     back in If-Match, and a compressed body would need another tag;
+//   - it carries a digest of its bytes (Content-Digest, Repr-Digest, and the
+//     older Digest and Content-MD5), which compression would make false;
+//   - its handler forbids changes with Cache-Control: no-transform.
+func sentAsItIs(h http.Header) bool {
+	if len(h["Content-Encoding"]) > 0 || len(h["Content-Range"]) > 0 || len(h["Content-Digest"]) > 0 ||
+		len(h["Repr-Digest"]) > 0 || len(h["Digest"]) > 0 || len(h["Content-Md5"]) > 0 {
+		return true
+	}
+	for _, t := range h["Etag"] {
+		if !strings.HasPrefix(strings.TrimLeft(t, " \t"), "W/") {
+			return true
+		}
+	}
+	for _, v := range h["Cache-Control"] {
+		for d := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(d), "no-transform") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // FlushError sends what the response has so far, for http.ResponseController
@@ -263,14 +329,13 @@ func (w *statusWriter) flushHeld() {
 
 // writeHeld writes the header that hold kept back and the body b, compressed
 // when the response allows it and the client accepts gzip. The response
-// allows it when it has no Content-Encoding and no Content-Range, and b is
-// the whole body that was announced. Such a response depends on
-// Accept-Encoding, compressed or not, and says so in Vary. A compressed one
-// has the length of the compressed bytes, and its strong ETag becomes weak:
-// the bytes are no longer the ones that the validator named.
+// allows it when b is the whole body that was announced and nothing in its
+// headers says that it goes as it is (sentAsItIs). Such a response depends
+// on Accept-Encoding, compressed or not, and says so in Vary. A compressed
+// one has the length of the compressed bytes.
 func (w *statusWriter) writeHeld(b []byte) (int, error) {
 	h := w.ResponseWriter.Header()
-	if len(b) != w.bodySize || len(h["Content-Encoding"]) > 0 || len(h["Content-Range"]) > 0 {
+	if len(b) != w.bodySize || sentAsItIs(h) {
 		w.flushHeld()
 		return w.Write(b)
 	}
@@ -285,10 +350,9 @@ func (w *statusWriter) writeHeld(b []byte) (int, error) {
 	}
 	defer z.release()
 	h["Content-Encoding"] = []string{"gzip"}
-	h["Content-Length"] = []string{strconv.Itoa(z.buf.Len())}
-	weakenETag(h)
+	h["Content-Length"] = []string{strconv.Itoa(len(z.b))}
 	w.flushHeld()
-	n, err := w.ResponseWriter.Write(z.buf.Bytes())
+	n, err := w.ResponseWriter.Write(z.b)
 	w.bytes += int64(n)
 	if err != nil {
 		return 0, err
@@ -307,24 +371,6 @@ func addVary(h http.Header, name string) {
 		}
 	}
 	h["Vary"] = append(slices.Clip(h["Vary"]), name)
-}
-
-// weakenETag makes a strong ETag of h weak ("abc" becomes W/"abc"). A weak
-// one stays as it is.
-func weakenETag(h http.Header) {
-	strong := func(t string) bool { return strings.HasPrefix(t, `"`) }
-	tags := h["Etag"]
-	if !slices.ContainsFunc(tags, strong) {
-		return
-	}
-	weak := make([]string, len(tags)) // a new slice: the old one may be the handler's
-	for i, t := range tags {
-		if strong(t) {
-			t = "W/" + t
-		}
-		weak[i] = t
-	}
-	h["Etag"] = weak
 }
 
 // acceptsGzip reports whether a request with these Accept-Encoding values

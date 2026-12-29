@@ -185,6 +185,7 @@ type settings struct {
 	// smallest body that it applies to.
 	maxResponseBytes int64
 	responseBudget   bool
+	responseWait     time.Duration
 	compression      bool
 	compressionMin   int
 }
