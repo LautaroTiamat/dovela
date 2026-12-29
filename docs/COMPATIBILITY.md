@@ -63,7 +63,7 @@ const (
 - `rt.Generation` increases when the generator starts to use runtime API that an earlier release does not have.
 - `rt.MinGeneration` increases only for a [security fix](#security-fixes) within a major version. Neither value ever decreases.
 
-In v1.0.0, both values are 1. In v1.1.0, `rt.Generation` is 2 and `rt.MinGeneration` is 1, because generated code calls `rt.Cookie` for [cookie inputs](CONVENTIONS.md#input) and `dovela.ServeFile` for [file responses](CONVENTIONS.md#files). In v1.2.0, `rt.Generation` is 3 and `rt.MinGeneration` is 1, because generated code calls `dovela.ReadUpload` for [uploads](CONVENTIONS.md#uploads).
+In v1.0.0, both values are 1. In v1.1.0, `rt.Generation` is 2 and `rt.MinGeneration` is 1, because generated code calls `rt.Cookie` for [cookie inputs](CONVENTIONS.md#input) and `dovela.ServeFile` for [file responses](CONVENTIONS.md#files). In v1.2.0, `rt.Generation` is 3 and `rt.MinGeneration` is 1, because generated code calls `dovela.ReadUpload` for [uploads](CONVENTIONS.md#uploads). In v1.3.0, `rt.Generation` is 4: the manifest carries the limits of one endpoint (`//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`), which an earlier runtime would ignore.
 
 ## Deprecation, not removal
 

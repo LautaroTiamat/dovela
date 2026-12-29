@@ -491,10 +491,18 @@ type bodyGuard struct {
 	read  int64 // bytes handed to the handler
 	held  int64 // bytes taken from the budget
 	err   error
+	// announced is the Content-Length of the request, -1 without one: a body
+	// that announces more than the limit is refused before it is read.
+	announced int64
+	// ended is set once the body was read to its end.
+	ended bool
+	// share is the budget that the routes with extended limits take their
+	// room from as well (bodyshare.go); nil for every other route.
+	share *bodyBudget
 }
 
 func (s *Server) guardBody(w http.ResponseWriter, r *http.Request) *bodyGuard {
-	return &bodyGuard{rc: r.Body, w: w, ctx: r.Context(), srv: s, limit: s.settings.maxBodyBytes}
+	return &bodyGuard{rc: r.Body, w: w, ctx: r.Context(), srv: s, limit: s.settings.maxBodyBytes, announced: r.ContentLength}
 }
 
 func (g *bodyGuard) Read(p []byte) (int, error) {
@@ -507,11 +515,18 @@ func (g *bodyGuard) Read(p []byte) (int, error) {
 	if g.srv.underPressure() {
 		return 0, g.overloaded()
 	}
+	if g.read == 0 && g.announced > g.limit {
+		// Too large by its own account: refused before a byte is read.
+		return 0, g.fail(&http.MaxBytesError{Limit: g.limit})
+	}
 	left := g.limit - g.read
 	if int64(len(p)) > left+1 {
 		p = p[:left+1]
 	}
 	n, err := g.rc.Read(p)
+	if err == io.EOF {
+		g.ended = true
+	}
 	if int64(n) > left {
 		g.read = g.limit
 		return int(left), g.fail(&http.MaxBytesError{Limit: g.limit})
@@ -539,7 +554,7 @@ func (g *bodyGuard) InMemory() ([]byte, bool, error) {
 	if err := g.reserve(n); err != nil {
 		return nil, false, g.refuse(err)
 	}
-	g.read = n
+	g.read, g.ended = n, true
 	return m.Take(), true, nil
 }
 
@@ -559,14 +574,15 @@ func (g *bodyGuard) countUnread() error {
 func (g *bodyGuard) Close() error { return g.rc.Close() }
 
 // reserve takes room in the budget for need bytes in all, a granule at a
-// time. Its error is that of take.
+// time, and in the share of the routes with extended limits when the route
+// is one. Its error is that of take.
 func (g *bodyGuard) reserve(need int64) error {
 	b := g.srv.bodies
 	if b == nil || need <= g.held {
 		return nil
 	}
-	want := min((need+bodyGranule-1)/bodyGranule*bodyGranule, max(need, b.max))
-	if err := b.take(g.ctx, want-g.held, g.srv.settings.queueTimeout); err != nil {
+	want := min((need+bodyGranule-1)/bodyGranule*bodyGranule, max(need, mostOf(g.share, b)))
+	if err := takeBoth(g.ctx, g.share, b, want-g.held, g.srv.settings.queueTimeout); err != nil {
 		return err
 	}
 	memWatch.bodies.Add(want - g.held)
@@ -577,7 +593,7 @@ func (g *bodyGuard) reserve(need int64) error {
 // release gives back the room of the body once the request is answered.
 func (g *bodyGuard) release() {
 	if g.held > 0 {
-		g.srv.bodies.give(g.held)
+		giveBoth(g.share, g.srv.bodies, g.held)
 		memWatch.bodies.Add(-g.held)
 		g.held = 0
 	}
@@ -586,7 +602,10 @@ func (g *bodyGuard) release() {
 // reserveFile takes room in the body budget for a file of n bytes that a
 // handler answers with (ServeFile), while it is written: its bytes stay in
 // memory until the client has them. It waits up to HTTP_QUEUE_TIMEOUT for
-// room; a file larger than the whole budget waits for all of it. The room
+// room; a file larger than the whole budget waits for all of it. On a route
+// with extended limits the file takes room in their share as well, and there
+// a file larger than the share takes all of it: the budget still counts the
+// file whole, as on any other route, so that it is never exceeded. The room
 // that the body of the same request still holds counts toward the file: the
 // handler has read its body, and that room is given back only when the
 // response ends, so a request that waited for both could wait forever for
@@ -600,14 +619,20 @@ func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), err 
 	if b == nil || n <= 0 {
 		return func() {}, nil
 	}
+	share := s.shareOf(ctx)
 	n = min(n, b.max)
+	fromShare := int64(0)
+	if share != nil {
+		fromShare = min(n, share.max)
+	}
 	if ri := info(ctx); ri != nil && ri.body != nil {
 		n -= ri.body.held
+		fromShare = max(fromShare-ri.body.held, 0)
 	}
 	if n <= 0 {
 		return func() {}, nil
 	}
-	if err := b.take(ctx, n, s.settings.queueTimeout); err != nil {
+	if err := takeEach(ctx, share, b, fromShare, n, s.settings.queueTimeout); err != nil {
 		if errors.Is(err, errNoRoom) {
 			memWatch.refused.Add(1)
 			return nil, ErrOverloaded
@@ -617,6 +642,9 @@ func (s *Server) reserveFile(ctx context.Context, n int64) (release func(), err 
 	memWatch.bodies.Add(n)
 	return func() {
 		b.give(n)
+		if fromShare > 0 {
+			share.give(fromShare)
+		}
 		memWatch.bodies.Add(-n)
 	}, nil
 }

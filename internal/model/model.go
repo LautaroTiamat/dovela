@@ -157,6 +157,9 @@ type Endpoint struct {
 	// POST or PATCH that is not NoIdempotency, a stream or a WebSocket. It
 	// only documents: HTTP_IDEMPOTENCY decides at run time.
 	IdempotencyKey bool `json:"idempotency_key,omitempty"`
+	// Limits are the limits that the endpoint declares in place of the
+	// server's (//dovela:timeout, //dovela:maxbody, //dovela:ratelimit).
+	Limits *Limits `json:"limits,omitempty"`
 }
 
 // Param is a path, query, header or cookie parameter.

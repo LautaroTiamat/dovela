@@ -419,6 +419,7 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.BodyMemory int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOrigins []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitBurst int
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitRPS float64
+github.com/LautaroTiamat/dovela: field HTTPSettings.EndpointRateLimits *bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.Idempotency bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyTTL time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdleTimeout time.Duration
@@ -426,11 +427,13 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.MaxBodyBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlightPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Port int
 github.com/LautaroTiamat/dovela: field HTTPSettings.QueueTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitBurst int
+github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitIPv6Prefix int
 github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitRPS float64
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadHeaderTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadTimeout time.Duration
@@ -616,6 +619,7 @@ github.com/LautaroTiamat/dovela: func UserAgent(context.Context) string
 github.com/LautaroTiamat/dovela: func WithAPIKeyRevocations(APIKeyRevocations, time.Duration) Option
 github.com/LautaroTiamat/dovela: func WithAuditSink(func(ctx context.Context, e AuditEvent)) Option
 github.com/LautaroTiamat/dovela: func WithBearer(TokenVerifier) Option
+github.com/LautaroTiamat/dovela: func WithCallerRateLimits(func(ctx context.Context, p Principal) (limit RateLimit, ok bool)) Option
 github.com/LautaroTiamat/dovela: func WithDeadLetters(DeadLetterAdmin) Option
 github.com/LautaroTiamat/dovela: func WithDocsSignIn(DocsSignIn) Option
 github.com/LautaroTiamat/dovela: func WithDocsStore(DocsStore) Option

@@ -71,7 +71,7 @@ Cada solicitud pasa por la cadena de middleware en este orden:
 7. El guardián de memoria y el descarte de carga (`HTTP_MAX_IN_FLIGHT`, `503 overloaded`).
 8. Las comprobaciones de `Content-Encoding` y del tamaño del cuerpo.
 
-Después se ejecuta la ruta. La autenticación, el límite de solicitudes por llamador, el timeout del handler, las solicitudes `GET` condicionales y las claves de idempotencia se ejecutan alrededor del adaptador generado. La recuperación de panics, el log de acceso y el log de auditoría envuelven la solicitud completa. Los health checks no tienen límite de solicitudes y no se registran en el log. Los observadores no ven los health checks ni la documentación, y el descarte de carga no los cuenta.
+Después se ejecuta la ruta. El límite de solicitudes del endpoint por dirección, la autenticación, los límites de solicitudes por llamador, el timeout del handler, las solicitudes `GET` condicionales y las claves de idempotencia se ejecutan alrededor del adaptador generado. La recuperación de panics, el log de acceso y el log de auditoría envuelven la solicitud completa. Los health checks no tienen límite de solicitudes y no se registran en el log. Los observadores no ven los health checks ni la documentación, y el descarte de carga no los cuenta.
 
 Los errores se convierten en documentos de problema RFC 9457 (`application/problem+json`). Un documento de problema contiene `type`, `title`, `status`, `detail`, `instance`, un `code` estable y el `request_id`. Para una entrada inválida, también contiene `errors`, con una entrada por campo. Un error con [extensiones](CONVENTIONS.md#extensiones-de-error) también contiene `extensions`, un objeto de valores de texto que define la aplicación. El framework escribe sus propios títulos y mensajes en el idioma configurado en `APP_LANGUAGE`. Un handler que se queda sin tiempo responde `503 timeout`. Los errores que no son de `fault` se convierten en `500 internal_error` y se registran en el log. Ningún detalle interno llega al cliente.
 
@@ -121,7 +121,7 @@ Un envío es una solicitud real. Pasa por la cadena de middleware completa, como
 | Path | Contenido |
 |---|---|
 | `dovela.go`, `options.go`, `middleware.go`, `hardening.go` | Runtime: el servidor, las opciones, el middleware y las comprobaciones del protocolo |
-| `ratelimit.go`, `resilience.go`, `memory.go` | Límites de solicitudes, descarte de carga y circuit breakers, y el guardián de memoria |
+| `ratelimit.go`, `endpointrates.go`, `resilience.go`, `memory.go` | Límites de solicitudes, descarte de carga y circuit breakers, y el guardián de memoria |
 | `hosts.go`, `listener.go`, `tls.go` | Hosts permitidos, el límite de conexiones, y HTTPS con certificados que se recargan desde archivos |
 | `auth.go`, `apikeys.go`, `apikeys_rotation.go` | Autenticación: claves de API (con nombre, cargadas desde archivos, revocadas), tokens bearer, el llamador y sus alcances |
 | `idempotency.go` | Claves de idempotencia |

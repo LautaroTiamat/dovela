@@ -1,7 +1,8 @@
 // Package membody reads request bodies with as few copies as it can. A body
 // that is already in memory (a call of Server.Invoke, a body the idempotency
 // check has read) is handed to the decoder as it is, and a body read from the
-// network is read into a buffer that grows no larger than its Content-Length.
+// network is read into a buffer that grows no larger than its Content-Length
+// or the size limit of the body.
 package membody
 
 import (
@@ -61,6 +62,17 @@ func Of(body io.Reader) (b []byte, ok bool, err error) {
 	return nil, false, nil
 }
 
+// Bounded is a body that knows the most it can still hand over and counts
+// the memory of the buffer it is read into. ReadAll uses both when the body
+// has them.
+type Bounded interface {
+	// Left is the most bytes that the body can still hand over.
+	Left() int64
+	// Grow takes room for a buffer of n bytes, before ReadAll makes it. Its
+	// error ends the read and is returned as it is.
+	Grow(n int64) error
+}
+
 // minGrow is the smallest growth of the buffer of ReadAll.
 const minGrow = 512
 
@@ -70,26 +82,42 @@ const minGrow = 512
 // twice as large. A body longer than size is still read to the end. Memory
 // grows only as bytes arrive, so a client that announces a large body and
 // sends nothing costs nothing.
+//
+// When r is Bounded, the buffer never grows past what the body can still
+// hand over either, so no buffer is larger than the limit of the body, and
+// every buffer is announced to the body (Grow) before it is made. A buffer
+// that is full at that bound is not grown to learn whether the body ends
+// there: one more byte is read apart, which the body answers with its end or
+// with its error.
 func ReadAll(r io.Reader, size int64, buf []byte) ([]byte, error) {
 	b := buf[:0]
+	bd, _ := r.(Bounded)
 	for {
 		if len(b) == cap(b) {
-			if size >= 0 && int64(len(b)) >= size {
-				// The announced length is here: one more read tells the end
-				// apart from a body that is longer after all.
+			if size >= 0 && int64(len(b)) >= size || bd != nil && bd.Left() <= 0 {
+				// The announced length, or the most that the body hands
+				// over, is here: one more read tells the end apart from a
+				// body that is longer after all.
 				var probe [1]byte
 				n, err := r.Read(probe[:])
-				b = append(b, probe[:n]...)
+				if n > 0 {
+					// It is longer: from here on its length is not known.
+					size = -1
+					var full error
+					if b, full = grow(b, size, bd, n); full != nil {
+						return b, full
+					}
+					b = append(b, probe[:n]...)
+				}
 				if err != nil {
 					return b, eof(err)
 				}
-				if n == 0 {
-					continue
-				}
-				size = -1
 				continue
 			}
-			b = grow(b, size)
+			var full error
+			if b, full = grow(b, size, bd, 0); full != nil {
+				return b, full
+			}
 		}
 		n, err := r.Read(b[len(b):cap(b)])
 		b = b[:len(b)+n]
@@ -107,13 +135,24 @@ func eof(err error) error {
 }
 
 // grow returns b with room for more: twice its capacity, at least minGrow,
-// and no more than size when size is known and not reached.
-func grow(b []byte, size int64) []byte {
+// and no more than size when size is known and not reached, nor than what bd
+// can still hand over after the read bytes that b is about to take. bd is
+// told the capacity before the buffer is made; its error is returned with b
+// as it was.
+func grow(b []byte, size int64, bd Bounded, read int) ([]byte, error) {
 	c := max(2*cap(b), minGrow)
 	if size >= 0 && int64(len(b)) < size && int64(c) > size {
 		c = int(size)
 	}
+	if bd != nil {
+		if most := int64(len(b)+read) + max(bd.Left(), 0); int64(c) > most {
+			c = int(most)
+		}
+		if err := bd.Grow(int64(c)); err != nil {
+			return b, err
+		}
+	}
 	nb := make([]byte, len(b), c)
 	copy(nb, b)
-	return nb
+	return nb, nil
 }

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/live"
 )
@@ -203,7 +202,7 @@ func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route
 	hs, _ := ctx.Value(http.ServerContextKey).(*http.Server)
 	s.streams.shutdown(hs) // from now on, in case it begins before the stream does
 	if !sim.IsSimulation(ctx) {
-		client := "ip:" + clientkey.Of(ClientIP(ctx))
+		client := "ip:" + s.clientKey(ClientIP(ctx))
 		if p, ok := PrincipalFrom(ctx); ok {
 			client = p.Scheme + ":" + p.Subject
 		}

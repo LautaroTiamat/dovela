@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/diagram"
 	"github.com/LautaroTiamat/dovela/internal/lang"
@@ -1041,4 +1042,85 @@ func curlCookies(ep *model.Endpoint) []string {
 // shellQuote quotes s for a POSIX shell, as the q of app.js does.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// limitChip is one limit of an endpoint, as its page shows it.
+type limitChip struct {
+	Size bool // a size; otherwise a time
+	Text string
+}
+
+// LimitChips lists the limits that ep declares in place of the server's
+// (//dovela:timeout, //dovela:maxbody), one chip each.
+func (p *page) LimitChips(ep *model.Endpoint) []limitChip { return limitChips(p.Lang, ep) }
+
+func limitChips(l string, ep *model.Endpoint) []limitChip {
+	lim := ep.Limits
+	if lim == nil {
+		return nil
+	}
+	var out []limitChip
+	for _, t := range []struct {
+		key string
+		ms  int64
+	}{{"ep.limit.timeout", lim.TimeoutMS}, {"ep.limit.read", lim.ReadTimeoutMS}, {"ep.limit.write", lim.WriteTimeoutMS}} {
+		if t.ms > 0 {
+			out = append(out, limitChip{Text: tr(l, t.key, limitDuration(time.Duration(t.ms)*time.Millisecond))})
+		}
+	}
+	if lim.MaxBodyBytes > 0 {
+		out = append(out, limitChip{Size: true, Text: tr(l, "ep.limit.body", limitSize(lim.MaxBodyBytes))})
+	}
+	for _, r := range lim.RateLimits {
+		key := "ep.limit.perIP"
+		if r.By == model.RateByCaller {
+			key = "ep.limit.perCaller"
+		}
+		out = append(out, limitChip{Text: tr(l, key, limitRate(r))})
+	}
+	return out
+}
+
+// limitRate writes r as in the directive: 5/m, or 10/h burst 2 when the burst
+// is not the number of requests.
+func limitRate(r model.RateLimit) string {
+	window := map[int]string{1: "s", 60: "m", 3600: "h"}[r.WindowSeconds]
+	if window == "" {
+		window = strconv.Itoa(r.WindowSeconds) + "s"
+	}
+	s := strconv.Itoa(r.Requests) + "/" + window
+	if r.Burst != r.Requests {
+		s += " burst " + strconv.Itoa(r.Burst)
+	}
+	return s
+}
+
+// limitDuration writes d as a Go duration without its zero units: 5m, 1m30s,
+// 1h, 500ms.
+func limitDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// limitSize writes n bytes in the largest unit that holds them exactly:
+// 5 MiB, 4 KiB, 1500 bytes.
+func limitSize(n int64) string {
+	for _, u := range []struct {
+		name  string
+		shift uint
+	}{{"GiB", 30}, {"MiB", 20}, {"KiB", 10}} {
+		if n > 0 && n%(1<<u.shift) == 0 {
+			return strconv.FormatInt(n>>u.shift, 10) + " " + u.name
+		}
+	}
+	if n == 1 {
+		return "1 byte"
+	}
+	return strconv.FormatInt(n, 10) + " bytes"
 }

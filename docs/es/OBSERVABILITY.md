@@ -50,6 +50,7 @@ Se escribe un registro por cada solicitud cuando termina su respuesta. El regist
 | `request_id` | El `X-Request-ID` de la solicitud, si tiene hasta 64 caracteres y estos son letras, dígitos, `-`, `_` o `.`. En otro caso, un ID nuevo de 24 dígitos hexadecimales. La respuesta lo devuelve en `X-Request-ID`, y los documentos de problema lo incluyen en `request_id`. |
 | `auth`, `subject` | Cómo se autenticó quien llama (`apikey`, `bearer`) y quién es. No aparecen en las solicitudes anónimas. |
 | `auth_error` | El motivo por el que se rechazaron las credenciales (`expired API key apikey:billing`, `missing scope orders:write`…). Nunca contiene la credencial. |
+| `limit` | El límite que rechazó la solicitud con `429`, cuando el servidor usa `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, `//dovela:ratelimit` o `dovela.WithCallerRateLimits`: `ip` y `caller` para los límites del servidor, `endpoint_ip` y `endpoint_caller` para los del endpoint, e `in_flight` para `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
 | `transport` | `grpc`, `messaging` o `websocket` para las llamadas que no llegaron como una solicitud HTTP ([Transportes](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). No aparece en HTTP. |
 | `events`, `stream_end`, `messages` | Para [streams de eventos y WebSockets](REALTIME.md#logs-métricas-y-herramientas): los eventos enviados, el motivo por el que terminó el stream y los mensajes recibidos. |
 
