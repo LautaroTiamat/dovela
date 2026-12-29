@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {"name": "", "module": "example.com/tills"},
+  "security": {"api_key_header": ""},
+  "endpoints": [
+    {
+      "id": "tills.open", "method": "GET", "path": "/tills/{id}", "summary": "Sells from a till that stays connected.",
+      "description": "Each message is a sale.", "tag": "Tills", "security": "apikey", "scopes": ["tills:use"], "status": 101, "stream": true,
+      "params": [
+        {"name": "id", "in": "path", "field": "ID", "schema": {"type": "integer", "format": "int64"}, "required": true, "description": "ID of the till."},
+        {"name": "after", "in": "query", "field": "After", "schema": {"type": "string", "max_length": 100}, "description": "After is the ID of the last event received."},
+        {"name": "shop", "in": "query", "field": "Shop", "schema": {"ref": "ShopID"}, "required": true, "description": "Shop is the shop of the till."},
+        {"name": "X-Till-Zone", "in": "header", "field": "Zone", "schema": {"type": "string", "enum": ["north", "south"]}, "required": true},
+        {"name": "Cookie", "in": "header", "field": "Cookies", "schema": {"type": "string"}},
+        {"name": "session", "in": "cookie", "field": "Session", "schema": {"type": "string"}}
+      ],
+      "output": {"name": "StockChange", "go_type": "rest.StockChange"},
+      "message": {"name": "Sale", "go_type": "rest.Sale"},
+      "responses": [
+        {"status": 101, "description": "The WebSocket is open.", "body": {"name": "StockChange", "go_type": "rest.StockChange"}},
+        {"status": 426, "description": "This endpoint is a WebSocket.", "codes": ["upgrade_required"], "problem": true}
+      ]
+    },
+    {
+      "id": "chat.talk", "method": "GET", "path": "/chat", "summary": "Talks.",
+      "tag": "Chat", "security": "bearer", "scopes": ["chat"], "status": 101, "stream": true,
+      "message": {"go_type": "rest.Line", "schema": {"type": "object", "properties": [{"name": "text", "schema": {"type": "string", "max_length": 500}}], "required": ["text"]}},
+      "responses": [{"status": 101, "description": "The WebSocket is open."}]
+    },
+    {
+      "id": "tills.events", "method": "GET", "path": "/tills/events", "summary": "Sends the sales of every till.",
+      "tag": "Tills", "security": "apikey bearer", "status": 200, "stream": true,
+      "output": {"name": "StockChange", "go_type": "rest.StockChange"},
+      "responses": [{"status": 200, "description": "Success.", "body": {"name": "StockChange", "go_type": "rest.StockChange"}}]
+    }
+  ],
+  "schemas": [
+    {"name": "ShopID", "type": "string", "format": "uuid"},
+    {"name": "StockChange", "type": "object", "properties": [
+      {"name": "book_id", "schema": {"type": "integer", "format": "int64"}},
+      {"name": "stock", "schema": {"type": "integer", "format": "int64"}}
+    ], "required": ["book_id", "stock"]},
+    {"name": "Sale", "type": "object", "description": "Sale is one sale.", "properties": [
+      {"name": "book_id", "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+      {"name": "quantity", "schema": {"type": "integer", "format": "int32", "minimum": 1, "maximum": 100, "default": 1}}
+    ], "required": ["book_id"]}
+  ]
+}

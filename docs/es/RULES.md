@@ -2,7 +2,7 @@
 
 [English](../RULES.md) · **Español**
 
-Los comandos `dovela generate` y `dovela check` aplican estas reglas. Los comandos `dovela openapi`, `dovela diagram` y `dovela build` también las ejecutan. Un **error** hace fallar el comando. Una **advertencia** se muestra, pero el comando no falla. Los IDs de las reglas son estables y nunca se reutilizan. Para mostrar esta lista, ejecuta `go tool dovela rules`.
+Los comandos `dovela generate` y `dovela check` aplican estas reglas. Los comandos `dovela openapi`, `dovela asyncapi`, `dovela diagram` y `dovela build` también las ejecutan. Un **error** hace fallar el comando. Una **advertencia** se muestra, pero el comando no falla. Los IDs de las reglas son estables y nunca se reutilizan. Para mostrar esta lista, ejecuta `go tool dovela rules`.
 
 Los diagnósticos usan el mismo formato que los errores del compilador, por lo que los editores y las herramientas de CI pueden marcar la línea correcta. Cada diagnóstico indica su gravedad, su regla y el problema. La mayoría también incluye una pista:
 

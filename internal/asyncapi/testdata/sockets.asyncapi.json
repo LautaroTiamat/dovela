@@ -1,0 +1,608 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "example.com/tills",
+    "version": "0.0.0"
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "tills.open": {
+      "address": "/tills/{id}",
+      "summary": "Sells from a till that stays connected.",
+      "description": "Each message is a sale.\n\nOnly text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
+      "parameters": {
+        "id": {
+          "description": "ID of the till."
+        }
+      },
+      "messages": {
+        "message": {
+          "summary": "A message for the application. The optional id comes back in the answer.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "data": {
+                "$ref": "#/components/schemas/Sale"
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "event": {
+          "summary": "An event.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "event": {
+                "type": "string"
+              },
+              "data": {
+                "$ref": "#/components/schemas/StockChange"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        },
+        "position": {
+          "summary": "A position from which the client can resume.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        "ok": {
+          "name": "dovela.ok",
+          "summary": "The message that re names was handled. It is sent only for messages with an id.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "re": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.ok"
+              }
+            },
+            "required": [
+              "re",
+              "event"
+            ]
+          }
+        },
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.reset"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "A message failed: re names it, and is empty when the message had no id. Without re, it is the reason the conversation ends.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "re": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.problem"
+              },
+              "data": {
+                "$ref": "#/components/schemas/DovelaProblem"
+              }
+            },
+            "required": [
+              "event",
+              "data"
+            ]
+          }
+        }
+      },
+      "bindings": {
+        "ws": {
+          "method": "GET",
+          "query": {
+            "type": "object",
+            "properties": {
+              "after": {
+                "type": "string",
+                "description": "After is the ID of the last event received.",
+                "maxLength": 100
+              },
+              "shop": {
+                "$ref": "#/components/schemas/ShopID",
+                "description": "Shop is the shop of the till."
+              }
+            },
+            "required": [
+              "shop"
+            ]
+          },
+          "headers": {
+            "type": "object",
+            "properties": {
+              "X-Till-Zone": {
+                "type": "string",
+                "enum": [
+                  "north",
+                  "south"
+                ]
+              }
+            },
+            "required": [
+              "X-Till-Zone"
+            ]
+          },
+          "bindingVersion": "0.1.0"
+        }
+      }
+    },
+    "chat.talk": {
+      "address": "/chat",
+      "summary": "Talks.",
+      "description": "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
+      "messages": {
+        "message": {
+          "summary": "A message for the application. The optional id comes back in the answer.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "position": {
+          "summary": "A position from which the client can resume.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        "ok": {
+          "name": "dovela.ok",
+          "summary": "The message that re names was handled. It is sent only for messages with an id.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "re": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.ok"
+              }
+            },
+            "required": [
+              "re",
+              "event"
+            ]
+          }
+        },
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.reset"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "A message failed: re names it, and is empty when the message had no id. Without re, it is the reason the conversation ends.",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "re": {
+                "type": "string"
+              },
+              "event": {
+                "const": "dovela.problem"
+              },
+              "data": {
+                "$ref": "#/components/schemas/DovelaProblem"
+              }
+            },
+            "required": [
+              "event",
+              "data"
+            ]
+          }
+        }
+      },
+      "bindings": {
+        "ws": {
+          "method": "GET",
+          "bindingVersion": "0.1.0"
+        }
+      }
+    },
+    "tills.events": {
+      "address": "/tills/events",
+      "summary": "Sends the sales of every till.",
+      "messages": {
+        "event": {
+          "summary": "An event. It is sent as a server-sent event: the payload is the JSON of its data line.",
+          "payload": {
+            "$ref": "#/components/schemas/StockChange"
+          }
+        },
+        "reset": {
+          "name": "dovela.reset",
+          "summary": "Events were lost: load the state again. It is sent as a server-sent event named dovela.reset, with null as its data.",
+          "payload": {
+            "type": "null"
+          }
+        },
+        "problem": {
+          "name": "dovela.problem",
+          "summary": "The stream ends with an error. It is sent as a server-sent event named dovela.problem: the payload is the problem document.",
+          "payload": {
+            "$ref": "#/components/schemas/DovelaProblem"
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "tills.open.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/tills.open"
+      },
+      "summary": "Sells from a till that stays connected.",
+      "tags": [
+        {
+          "name": "Tills"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/apiKey"
+        }
+      ],
+      "x-dovela-scopes": [
+        "tills:use"
+      ],
+      "messages": [
+        {
+          "$ref": "#/channels/tills.open/messages/event"
+        },
+        {
+          "$ref": "#/channels/tills.open/messages/position"
+        },
+        {
+          "$ref": "#/channels/tills.open/messages/ok"
+        },
+        {
+          "$ref": "#/channels/tills.open/messages/reset"
+        },
+        {
+          "$ref": "#/channels/tills.open/messages/problem"
+        }
+      ]
+    },
+    "tills.open.receive": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/tills.open"
+      },
+      "summary": "Sells from a till that stays connected.",
+      "tags": [
+        {
+          "name": "Tills"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/apiKey"
+        }
+      ],
+      "x-dovela-scopes": [
+        "tills:use"
+      ],
+      "messages": [
+        {
+          "$ref": "#/channels/tills.open/messages/message"
+        }
+      ]
+    },
+    "chat.talk.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/chat.talk"
+      },
+      "summary": "Talks.",
+      "tags": [
+        {
+          "name": "Chat"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/bearer"
+        }
+      ],
+      "x-dovela-scopes": [
+        "chat"
+      ],
+      "messages": [
+        {
+          "$ref": "#/channels/chat.talk/messages/position"
+        },
+        {
+          "$ref": "#/channels/chat.talk/messages/ok"
+        },
+        {
+          "$ref": "#/channels/chat.talk/messages/reset"
+        },
+        {
+          "$ref": "#/channels/chat.talk/messages/problem"
+        }
+      ]
+    },
+    "chat.talk.receive": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/chat.talk"
+      },
+      "summary": "Talks.",
+      "tags": [
+        {
+          "name": "Chat"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/bearer"
+        }
+      ],
+      "x-dovela-scopes": [
+        "chat"
+      ],
+      "messages": [
+        {
+          "$ref": "#/channels/chat.talk/messages/message"
+        }
+      ]
+    },
+    "tills.events.send": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/tills.events"
+      },
+      "summary": "Sends the sales of every till.",
+      "tags": [
+        {
+          "name": "Tills"
+        }
+      ],
+      "security": [
+        {
+          "$ref": "#/components/securitySchemes/apiKey"
+        },
+        {
+          "$ref": "#/components/securitySchemes/bearer"
+        }
+      ],
+      "bindings": {
+        "http": {
+          "method": "GET",
+          "bindingVersion": "0.3.0"
+        }
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/tills.events/messages/event"
+        },
+        {
+          "$ref": "#/channels/tills.events/messages/reset"
+        },
+        {
+          "$ref": "#/channels/tills.events/messages/problem"
+        }
+      ]
+    }
+  },
+  "components": {
+    "schemas": {
+      "ShopID": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "StockChange": {
+        "type": "object",
+        "properties": {
+          "book_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "book_id",
+          "stock"
+        ]
+      },
+      "Sale": {
+        "type": "object",
+        "description": "Sale is one sale.",
+        "properties": {
+          "book_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 1
+          }
+        },
+        "required": [
+          "book_id"
+        ]
+      },
+      "DovelaProblem": {
+        "type": "object",
+        "description": "An RFC 9457 problem detail.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Problem type URI."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary of the problem type."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable error code."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Request identifier, also sent in the X-Request-ID header."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Path of the offending field."
+                },
+                "rule": {
+                  "type": "string",
+                  "description": "Rule that failed."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Human-readable explanation."
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ]
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "Extension members of this error, which the application sets: snake_case names with string values.",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxProperties": 16
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "type": "httpApiKey",
+        "name": "X-API-Key",
+        "in": "header",
+        "description": "Browsers cannot set headers on a WebSocket: they send the key as the subprotocol dovela.apikey.<base64url of the key>, next to dovela.v1."
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Browsers cannot set headers on a WebSocket: they send the token as the subprotocol dovela.bearer.<base64url of the token>, next to dovela.v1."
+      }
+    }
+  }
+}

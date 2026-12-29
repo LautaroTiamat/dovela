@@ -176,6 +176,7 @@ type docs struct {
 	m        *model.Manifest
 	groups   []tagGroup
 	openapi  []byte
+	asyncapi []byte // nil without streams, or when it could not be built
 	manifest []byte
 	keyHash  [32]byte
 	tmpl     *template.Template
@@ -236,6 +237,7 @@ func New(cfg Config, m *model.Manifest, openapi []byte) (http.Handler, error) {
 		failures: map[string][]time.Time{},
 		starts:   map[string][]time.Time{},
 	}
+	d.asyncapi = buildAsyncAPI(m, cfg.Logger)
 	d.cache = newDiagramCache(d.diagramModel())
 	d.tmpl, err = template.New("").Funcs(d.funcs()).ParseFS(files, "templates/*.html")
 	if err != nil {
@@ -257,6 +259,7 @@ func New(cfg Config, m *model.Manifest, openapi []byte) (http.Handler, error) {
 	mux.Handle("GET /errors", d.auth(d.errorsPage, false))
 	mux.Handle("GET /search.json", d.auth(d.searchIndex, false))
 	mux.Handle("GET /openapi.json", d.auth(d.openAPI, false))
+	mux.Handle("GET /asyncapi.json", d.auth(d.asyncAPI, false))
 	mux.Handle("GET /manifest.json", d.auth(d.manifestJSON, false))
 	mux.Handle("GET /diagrams/{name}", d.auth(d.diagramFile, false))
 	mux.Handle("POST /api/simulate/{id}", d.auth(d.simulate, true))
