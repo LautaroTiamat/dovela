@@ -161,7 +161,32 @@ func serveProto(t *testing.T, proto string, eps []limitedEndpoint, opts ...Optio
 		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true,
 	}}
 	t.Cleanup(client.CloseIdleConnections)
-	return "https://" + addr, client
+	base = "https://" + addr
+	connect(t, client, base)
+	return base, client
+}
+
+// connect opens the HTTP/2 connection that the requests of client share.
+//
+// net/http gives the TLS handshake the shortest of the read and write
+// timeouts of the server. A test that sets one to a fifth of a second would
+// fail with EOF or a broken pipe, before its endpoint is reached, when the
+// machine is busy for that long during the handshake. So the connection is
+// made here, trying again when the handshake was late, and the test then
+// measures requests alone.
+func connect(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	var err error
+	for range 50 {
+		var resp *http.Response
+		if resp, err = client.Get(base + "/healthz"); err == nil {
+			if textOf(t, resp); resp.StatusCode != http.StatusOK {
+				t.Fatalf("connecting: %d", resp.StatusCode)
+			}
+			return
+		}
+	}
+	t.Fatalf("connecting: %v", err)
 }
 
 var bothProtos = []string{"HTTP/1.1", "HTTP/2"}

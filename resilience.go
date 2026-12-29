@@ -83,9 +83,11 @@ type RateDecision struct {
 
 // RateLimiter decides whether the request identified by key may go on under
 // limit. Keys are "ip:<address>" for the limit per client IP and
-// "caller:<scheme>:<subject>" for the limit per authenticated caller. The
-// limits of one endpoint (//dovela:ratelimit) have the same keys after
-// "route:<endpoint id>:".
+// "caller:<scheme>:<subject>" for the limit per authenticated caller of the
+// settings. The limits of WithCallerRateLimits have
+// "plan:<n>:<scheme>:<subject>", where n depends on how long the limit takes
+// to refill. The limits of one endpoint (//dovela:ratelimit) have the first
+// two after "route:<endpoint id>:".
 //
 // A RateLimiter shares the limits among the replicas of a service (see
 // contrib/redisdovela). It must answer quickly: it runs on every request. When
@@ -166,15 +168,15 @@ func (s *Server) askShared(ctx context.Context, shared RateLimiter, key string, 
 
 // limitCaller applies the limit per caller to an authenticated request,
 // answering 429 when it is exceeded: the limit that WithCallerRateLimits
-// chose for the caller, or the one of the settings. Both count the caller
-// under the same key.
+// chose for the caller, or the one of the settings. Each has its own count
+// (callerLimitKey).
 func (s *Server) limitCaller(w http.ResponseWriter, r *http.Request, p Principal) bool {
 	if p.Scheme == "simulation" {
 		return true
 	}
 	ok, retry := true, 0
 	if limit, chosen := s.callerLimit(r.Context(), p); chosen {
-		ok, retry = s.allowLimit(r.Context(), s.callerTable, "caller:"+p.Scheme+":"+p.Subject, limit)
+		ok, retry = s.allowLimit(r.Context(), s.callerTable, callerLimitKey(limit, p), limit)
 	} else if g := s.callerGate; g != nil {
 		ok, retry = s.allow(r.Context(), g, p.Scheme+":"+p.Subject)
 	}

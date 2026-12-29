@@ -3,6 +3,7 @@ package dovela
 import (
 	"hash/maphash"
 	"math"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,12 +30,16 @@ type rateLimiter struct {
 	// full shard forgets the bucket that will be full soonest in place of
 	// the one used least recently (newRefillLimiter).
 	byRefill bool
-	shards   [limiterShards]limiterShard
+	// share, when it is not 0, is how many buckets of a shard touch may add
+	// for the keys of one endpoint.
+	share  int
+	shards [limiterShards]limiterShard
 }
 
 type limiterShard struct {
 	mu        sync.Mutex
 	buckets   map[string]*bucket
+	owned     map[string]int // buckets of each endpoint, with share
 	lastSweep time.Time
 	_         [64]byte // keep neighbouring locks off one cache line
 }
@@ -127,7 +132,7 @@ func (l *rateLimiter) allowAt(key string, now time.Time, rate, burst float64) (o
 			forgot = s.evict(l.byRefill, now)
 		}
 		b = &bucket{tokens: burst, last: now}
-		s.buckets[key] = b
+		s.add(key, b)
 	}
 	l.refill(b, now, rate, burst)
 	slack := 0.0
@@ -146,7 +151,15 @@ func (l *rateLimiter) allowAt(key string, now time.Time, rate, burst float64) (o
 }
 
 // refill gives b what came in since it was last used.
+//
+// The clock is read before the lock of the shard is taken, so now may be a
+// little before b.last. With byRefill that is no time at all: a negative time
+// would take tokens at this rate, and the caller could have to earn them back
+// at the far slower rate of its next limit.
 func (l *rateLimiter) refill(b *bucket, now time.Time, rate, burst float64) {
+	if l.byRefill && now.Before(b.last) {
+		now = b.last
+	}
 	b.tokens = math.Min(burst, b.tokens+now.Sub(b.last).Seconds()*rate)
 	b.last, b.idle = now, l.idle
 	if l.byRefill {
@@ -158,7 +171,8 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 
 // touch marks the bucket of key as used now, without taking a token, and
 // reports whether there is one. With add, it makes the bucket when the shard
-// has room for it: it never forgets another.
+// has room for it, and the endpoint of key has not taken its share: it never
+// forgets another.
 func (l *rateLimiter) touch(key string, now time.Time, rate, burst float64, add bool) bool {
 	s := l.shard(key)
 	s.mu.Lock()
@@ -166,15 +180,49 @@ func (l *rateLimiter) touch(key string, now time.Time, rate, burst float64, add 
 	s.sweep(now)
 	b, held := s.buckets[key]
 	if !held {
-		if !add || len(s.buckets) >= l.most {
+		if !add || len(s.buckets) >= l.most || l.share > 0 && s.owned[endpointOf(key)] >= l.share {
 			return false
 		}
 		b = &bucket{tokens: burst, last: now}
-		s.buckets[key] = b
+		s.add(key, b)
 	}
 	l.refill(b, now, rate, burst)
 	b.left = seconds((burst - b.tokens) / rate)
 	return true
+}
+
+// limitShare bounds the buckets that touch may add for one endpoint. It is
+// called before the first key.
+func (l *rateLimiter) limitShare(most int) {
+	l.share = most
+	for i := range l.shards {
+		l.shards[i].owned = map[string]int{}
+	}
+}
+
+// endpointOf returns the ID of the endpoint in a key of its limits,
+// "route:<endpoint id>:...", or "" for another key. An ID has no colon.
+func endpointOf(key string) string {
+	rest, ok := strings.CutPrefix(key, "route:")
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, ":")
+	return id
+}
+
+func (s *limiterShard) add(key string, b *bucket) {
+	s.buckets[key] = b
+	if s.owned != nil {
+		s.owned[endpointOf(key)]++
+	}
+}
+
+func (s *limiterShard) forget(key string) {
+	delete(s.buckets, key)
+	if s.owned != nil {
+		s.owned[endpointOf(key)]--
+	}
 }
 
 // holds reports whether there is a bucket for key.
@@ -195,7 +243,7 @@ func (s *limiterShard) sweep(now time.Time) {
 	}
 	for k, b := range s.buckets {
 		if now.Sub(b.last) > b.idle {
-			delete(s.buckets, k)
+			s.forget(k)
 		}
 	}
 	s.lastSweep = now
@@ -221,6 +269,6 @@ func (s *limiterShard) evict(byRefill bool, now time.Time) (early bool) {
 			break
 		}
 	}
-	delete(s.buckets, first)
+	s.forget(first)
 	return byRefill && at.After(now)
 }

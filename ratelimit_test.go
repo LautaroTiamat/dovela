@@ -310,6 +310,21 @@ func TestRateLimiterAllowAt(t *testing.T) {
 	}
 }
 
+// Requests that race may reach a bucket in another order than that of their
+// clock. A caller never owes tokens for it, which its next limit could take
+// weeks to pay.
+func TestRateLimiterClockBehind(t *testing.T) {
+	l := newRefillLimiter(maxBuckets)
+	t0 := time.Unix(1_000_000, 0)
+	l.allowAt("k", t0.Add(time.Millisecond), 1e6, 1)
+	if ok, wait, _ := l.allowAt("k", t0, 1e6, 1); ok || wait != 1 {
+		t.Errorf("a request behind: %v, %d", ok, wait)
+	}
+	if ok, wait, _ := l.allowAt("k", t0.Add(time.Millisecond), 1.0/3600, 1); ok || wait != 3600 {
+		t.Errorf("then a limit of 1/h: %v, wait %d s, want 3600", ok, wait)
+	}
+}
+
 // The spent bucket of a slow limit survives a flood of keys that send one
 // request each, whatever the sample: each of them is full again sooner. The
 // table never grows past its bound.

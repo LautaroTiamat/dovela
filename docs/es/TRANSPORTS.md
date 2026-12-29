@@ -305,6 +305,8 @@ Un consumidor de `messaging` v1.0.x reintenta un `501` como cualquier otro `5xx`
 
 El consumidor es el transporte llamado `messaging`. Sus llamadas llevan ese nombre en los logs, las métricas y el log de auditoría. `messaging.WithConsumerLogger` define su logger. Sin esta opción, el consumidor usa `slog.Default`. Con `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, las rutas que envían la misma credencial cuentan como un solo cliente ([Límites de solicitudes](RESILIENCE.md#límites-de-solicitudes)). Las rutas sin credencial no se cuentan.
 
+Un límite por llamador, del servidor o de un `//dovela:ratelimit`, cuenta todos los mensajes que envían la misma credencial como un solo llamador. Un mensaje que supera el límite recibe `429` y se reintenta como cualquier otra falla temporal, sin esperar lo que indica `Retry-After`. Después de su último intento pasa a los mensajes muertos. Por ejemplo, con `//dovela:ratelimit 10/h`, la mayoría de los mensajes de una ráfaga de 50 terminan allí. No pongas un límite con una ventana larga en una operación que llama un consumidor. Da al consumidor una operación propia sin el límite, o procesa el mensaje con `Route.Handle`, que no tiene límites de solicitudes. Si ya hay mensajes en los mensajes muertos por este motivo, quita el límite y vuelve a encolarlos.
+
 **Una función en lugar de una operación.** Usa `Route.Handle` para el trabajo que no es una operación de la API:
 
 ```go

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -65,8 +66,14 @@ func withEndpointRateLimits(on bool) Option {
 // endpoints.
 func (s *Server) addRateTables(rates *routeRates) {
 	shared := s.settings.rateLimiter != nil
-	if rates.ip.set() && s.endpointIP == nil {
+	switch {
+	case !rates.ip.set():
+	case s.endpointIP == nil:
 		s.endpointIP = newLimitTable("endpoint rate limits by address", shared)
+	case shared && s.endpointIP.local.share == 0:
+		// The second endpoint: a flood of addresses on one whose limit
+		// refills in a day would hold every place for that day.
+		s.endpointIP.local.limitShare(s.endpointIP.local.most / 2)
 	}
 	if rates.caller.set() && s.endpointCallers == nil {
 		s.endpointCallers = newLimitTable("endpoint rate limits by caller", shared)
@@ -83,7 +90,8 @@ func (s *Server) addRateTables(rates *routeRates) {
 // other data of the service (sessions, revoked keys): so a key reaches it
 // only while local has a place for it, and never takes the place of another.
 // The keys that find no place are limited by this replica alone, in
-// overflow.
+// overflow. When several endpoints have a limit by address, the keys of one
+// of them take at most half of local.
 type limitTable struct {
 	name     string // for the log
 	local    *rateLimiter
@@ -126,7 +134,7 @@ func (s *Server) allowLimit(ctx context.Context, t *limitTable, key string, limi
 	if shared := s.settings.rateLimiter; shared != nil {
 		if !t.admit(key, now, rate, burst) {
 			if everyMinute(&t.warned) {
-				s.settings.logger.WarnContext(ctx, "dovela: the table of "+t.name+" is full: new clients are limited by this replica alone until it has room")
+				s.settings.logger.WarnContext(ctx, "dovela: the table of "+t.name+" is full, or the half of it that one endpoint may take: new clients are limited by this replica alone until it has room")
 			}
 			ok, wait, _ := t.overflow.allowAt(key, now, rate, burst)
 			return ok, wait
@@ -225,6 +233,10 @@ func (s *Server) rateWarnings() {
 // ok false. Set HTTP_CALLER_RATE_LIMIT_RPS as well, so that a caller without
 // a limit of its own still has one.
 //
+// Return one of a fixed set of limits. A caller that moves to a limit that
+// takes much longer or much less to refill (Burst/PerSecond) starts a new
+// count, and one that can switch between such limits has all of them.
+//
 // Simulations are not limited. A second WithCallerRateLimits replaces the
 // first, and nil removes it.
 func WithCallerRateLimits(limits func(ctx context.Context, p Principal) (limit RateLimit, ok bool)) Option {
@@ -247,6 +259,27 @@ func validRate(l RateLimit) error {
 		return errors.New("the burst takes more than 24 hours to refill")
 	}
 	return nil
+}
+
+// callerLimitKey is the key under which a limit that WithCallerRateLimits
+// chose counts p: "plan:<class>:<scheme>:<subject>".
+//
+// It is not the key of the limit of the settings. A shared store keeps the
+// time at which a bucket is full again, and a limit that refills in hours
+// puts it hours ahead: a limit that refills in seconds, under the same key,
+// would refuse the caller until then. That limit may be the one of the
+// settings, of an older release that is still running, or of the next plan
+// of the caller. So the class is how long the limit takes to refill, in
+// quarters of a power of two. A caller whose plan changes finds its count
+// when both take about as long, and a new one when they do not; the wait that
+// is left is under a fifth of the refill of the old plan.
+//
+// The class is not the limit itself: a function that computes a slightly
+// different limit for each request would then never refuse one. There are 67
+// classes, which bounds the keys of a caller.
+func callerLimitKey(limit RateLimit, p Principal) string {
+	class := max(0, int(math.Round(4*math.Log2(float64(limit.Burst)/limit.PerSecond))))
+	return "plan:" + strconv.Itoa(class) + ":" + p.Scheme + ":" + p.Subject
 }
 
 // callerLimit returns the limit that the application chose for p; ok is

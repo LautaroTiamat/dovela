@@ -563,6 +563,60 @@ func TestSharedLimiterKeysBounded(t *testing.T) {
 	}
 }
 
+// One endpoint takes at most half of the places in the shared store when
+// others have a limit by address too: a flood on a limit that refills in a
+// day leaves room for the clients of a login.
+func TestSharedLimiterEndpointShare(t *testing.T) {
+	t.Parallel()
+	seen := map[string]int{}
+	srv := limitsServer(t, []limitedEndpoint{ratedEndpoint("slow", "", rated(t, "1/h burst=24")), ratedEndpoint("login", "", rated(t, "5/m")), ratedEndpoint("other", "", rated(t, "5/m"))},
+		WithRateLimiter(func(_ context.Context, key string, _ RateLimit) (RateDecision, error) {
+			seen[endpointOf(key)]++
+			return RateDecision{Allowed: true}, nil
+		}))
+	ctx := context.Background()
+	flood := func(id string, n int, limit RateLimit) {
+		for i := range n {
+			srv.allowLimit(ctx, srv.endpointIP, fmt.Sprintf("route:%s:ip:%d", id, i), limit)
+		}
+	}
+	places := maxBuckets - maxBuckets/overflowShare
+	flood("slow", 2*maxBuckets, RateLimit{PerSecond: 1.0 / 3600, Burst: 24})
+	if n := seen["slow"]; n > places/2 || n < places/3 {
+		t.Errorf("the flood took %d places of %d", n, places)
+	}
+	flood("login", 10_000, RateLimit{PerSecond: 5.0 / 60, Burst: 5})
+	if seen["login"] != 10_000 {
+		t.Errorf("%d of 10000 clients of the login reached the store", seen["login"])
+	}
+	if n := srv.endpointIP.local.size(); n > places {
+		t.Errorf("%d places taken of %d", n, places)
+	}
+
+	// The places of a swept or evicted bucket can be taken again.
+	l := newRefillLimiter(limiterShards * 4)
+	l.limitShare(2)
+	now := time.Unix(1_000_000, 0)
+	keys := []string{}
+	for i := 0; len(keys) < 5; i++ {
+		if k := fmt.Sprintf("route:a:ip:%d", i); l.shard(k) == &l.shards[0] {
+			keys = append(keys, k)
+		}
+	}
+	add := func(k string) bool { return l.touch(k, now, 1, 1, true) }
+	if a, b, c := add(keys[0]), add(keys[1]), add(keys[2]); !a || !b || c {
+		t.Errorf("a share of 2: %v %v %v", a, b, c)
+	}
+	now = now.Add(time.Hour)
+	if !add(keys[2]) || !add(keys[3]) || add(keys[4]) {
+		t.Error("the share after a sweep")
+	}
+	l.shards[0].evict(true, now)
+	if !add(keys[4]) || add(keys[0]) {
+		t.Error("the share after an eviction")
+	}
+}
+
 // Without a new directive, option or setting there is no table, and a
 // manifest without limits has no rates.
 func TestNoRatesNoTables(t *testing.T) {
@@ -653,6 +707,34 @@ func TestCallerRateLimitsChange(t *testing.T) {
 	})
 }
 
+// A function that computes a slightly different limit for each request still
+// limits, and a caller has a bounded number of keys whatever it answers.
+func TestCallerRateLimitsComputed(t *testing.T) {
+	t.Parallel()
+	n := 0
+	h := limitsServer(t, []limitedEndpoint{ratedEndpoint("a", model.SecurityAPIKey, nil)}, withAPIKeys(aliceKey),
+		WithCallerRateLimits(func(context.Context, Principal) (RateLimit, bool) {
+			n++
+			return RateLimit{PerSecond: 0.001 * (1 + float64(n)/1000), Burst: 5}, true
+		})).Handler()
+	if got := strings.Count(codes(h, 100, "/a", client1, aliceKey), "200"); got > 10 {
+		t.Errorf("%d requests in with a burst of 5", got)
+	}
+
+	keys := map[string]bool{}
+	p := Principal{Scheme: "bearer", Subject: "alice"}
+	for burst := 1; burst <= model.MaxRateRequests; burst = burst*11/10 + 1 {
+		for rate := float64(model.MaxRateRequests); rate >= 1.0/86400; rate /= 1.1 {
+			if l := (RateLimit{rate, burst}); validRate(l) == nil {
+				keys[callerLimitKey(l, p)] = true
+			}
+		}
+	}
+	if len(keys) > 67 {
+		t.Errorf("a caller has %d keys", len(keys))
+	}
+}
+
 // Values out of bounds never reach a limiter: the limit of the settings
 // applies, and the log says so once, without the subject.
 func TestCallerRateLimitsInvalid(t *testing.T) {
@@ -693,9 +775,8 @@ func TestCallerRateLimitsInvalid(t *testing.T) {
 	}
 }
 
-// The shared limiter gets the limit of the caller under the key that the
-// limit of the settings has, so the count carries over; simulations never
-// ask the function; and a panic in it answers 500.
+// The shared limiter gets the limit of the caller under a key that is not the
+// one of the limit of the settings; simulations never ask the function; and a panic in it answers 500.
 func TestCallerRateLimitsShared(t *testing.T) {
 	t.Parallel()
 	f := &fakeLimiter{fn: func(string) (RateDecision, error) { return RateDecision{RetryAfter: 1500 * time.Millisecond}, nil }}
@@ -711,7 +792,7 @@ func TestCallerRateLimitsShared(t *testing.T) {
 		t.Errorf("a simulation: %+v, %v, asked %d times", res, err, asked)
 	}
 	w := from(context.Background(), srv.Handler(), "/a", client1, aliceKey)
-	if w.Code != 429 || w.Header().Get("Retry-After") != "2" || strings.Join(f.keys, " ") != "caller:apikey:apikey:1" || f.limit != (RateLimit{7, 9}) {
+	if w.Code != 429 || w.Header().Get("Retry-After") != "2" || strings.Join(f.keys, " ") != "plan:1:apikey:apikey:1" || f.limit != (RateLimit{7, 9}) {
 		t.Errorf("%d Retry-After=%q, keys %v, limit %+v", w.Code, w.Header().Get("Retry-After"), f.keys, f.limit)
 	}
 	if got := codes(srv.Handler(), 1, "/a", client1, bobKey); got != "500" {

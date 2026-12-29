@@ -93,6 +93,51 @@ func TestSlowEndpointLimit(t *testing.T) {
 	}
 }
 
+// A caller that used a plan which refills in hours is not refused for hours
+// by the limit of the settings (of this release or of v1.2.0, which has the
+// same key), nor by a faster plan. Going back finds the count of the old plan.
+func TestPlansDoNotBlockOtherLimits(t *testing.T) {
+	l, _ := newLimiter(t)
+	plan, chosen := dovela.RateLimit{PerSecond: 1000.0 / 3600, Burst: 1000}, true
+	s := testSettings("0123456789abcdef0123456789abcdef")
+	s.HTTP.RateLimitRPS = 0
+	s.HTTP.CallerRateLimitRPS, s.HTTP.CallerRateLimitBurst = 20, 40
+	app := dovela.App{Manifest: []byte(strings.Replace(manifest, "none", "apikey", 1)), Routes: []dovela.Route{{ID: "items.list", Method: "GET", Path: "/items", Security: "apikey",
+		Handle: func(w http.ResponseWriter, r *http.Request) error { _, err := io.WriteString(w, "[]"); return err }}}}
+	srv, err := dovela.New(app, append(s.Options(), dovela.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))), dovela.WithRateLimiter(l.Allow),
+		dovela.WithCallerRateLimits(func(context.Context, dovela.Principal) (dovela.RateLimit, bool) { return plan, chosen }))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(n int) (in int) {
+		for range n {
+			r := httptest.NewRequest("GET", "/items", nil)
+			r.Header.Set("X-API-Key", "0123456789abcdef0123456789abcdef")
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, r)
+			if w.Code == 200 {
+				in++
+			}
+		}
+		return in
+	}
+	if in := send(1001); in != 1000 {
+		t.Fatalf("the plan let %d in, want 1000", in)
+	}
+	chosen = false
+	if in := send(41); in != 40 {
+		t.Errorf("the limit of the settings let %d in, want 40", in)
+	}
+	chosen, plan = true, dovela.RateLimit{PerSecond: 50, Burst: 100}
+	if in := send(101); in != 100 {
+		t.Errorf("the faster plan let %d in, want 100", in)
+	}
+	plan = dovela.RateLimit{PerSecond: 1000.0 / 3600, Burst: 1000}
+	if in := send(5); in != 0 {
+		t.Errorf("back to the spent plan: %d in, want 0", in)
+	}
+}
+
 func TestOffLimitsAndLongKeys(t *testing.T) {
 	l, m := newLimiter(t)
 	if !allow(t, l, "ip:1", dovela.RateLimit{}).Allowed {

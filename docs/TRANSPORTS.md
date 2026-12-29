@@ -305,6 +305,8 @@ A consumer of `messaging` v1.0.x retries a `501` like any other `5xx`, until the
 
 The consumer is the transport named `messaging`. Its calls carry that name in logs, metrics and the audit log. `messaging.WithConsumerLogger` sets its logger. Without it, the consumer uses `slog.Default`. With `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, the routes that send the same credential count as one client ([Rate limits](RESILIENCE.md#rate-limits)). Routes without a credential are not counted.
 
+A limit by caller, of the server or of a `//dovela:ratelimit`, counts all the messages that send the same credential as one caller. A message over the limit gets `429`, and is retried like any other temporary failure, without waiting for `Retry-After`. After its last attempt it goes to the dead letters. For example, with `//dovela:ratelimit 10/h`, most messages of a burst of 50 end there. Do not put a limit with a long window on an operation that a consumer calls. Give the consumer an operation of its own without the limit, or handle the message with `Route.Handle`, which has no rate limits. If messages are already in the dead letters for this reason, remove the limit and requeue them.
+
 **A function instead of an operation.** Use `Route.Handle` for work that is not an operation of the API:
 
 ```go
