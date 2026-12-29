@@ -13,12 +13,17 @@ import (
 
 func TestParseOriginPattern(t *testing.T) {
 	for entry, want := range map[string]originPattern{
-		"https://*.example.com":                             {"https://", ".example.com", ""},
-		"http://*.example.com":                              {"http://", ".example.com", ""},
-		"  https://*.example.com\t":                         {"https://", ".example.com", ""},
-		"https://*.example.com:8443":                        {"https://", ".example.com", "8443"},
-		"https://*.example.com:1":                           {"https://", ".example.com", "1"},
-		"https://*.example.com:65535":                       {"https://", ".example.com", "65535"},
+		"https://*.example.com":       {"https://", ".example.com", ""},
+		"http://*.example.com":        {"http://", ".example.com", ""},
+		"  https://*.example.com\t":   {"https://", ".example.com", ""},
+		"https://*.example.com:8443":  {"https://", ".example.com", "8443"},
+		"https://*.example.com:1":     {"https://", ".example.com", "1"},
+		"https://*.example.com:65535": {"https://", ".example.com", "65535"},
+		// The default port of the scheme is no port, as browsers write origins.
+		"https://*.example.com:443":                         {"https://", ".example.com", ""},
+		"http://*.example.com:80":                           {"http://", ".example.com", ""},
+		"https://*.example.com:80":                          {"https://", ".example.com", "80"},
+		"http://*.example.com:443":                          {"http://", ".example.com", "443"},
 		"https://*.apps.example.co.uk":                      {"https://", ".apps.example.co.uk", ""},
 		"https://*.xn--bcher-kva.example":                   {"https://", ".xn--bcher-kva.example", ""},
 		"https://*.1example.com":                            {"https://", ".1example.com", ""},
@@ -48,6 +53,12 @@ func TestParseOriginPattern(t *testing.T) {
 			t.Errorf("%q accepted as %+v", entry, p)
 		} else if strings.ContainsAny(err.Error(), "\n\r") {
 			t.Errorf("%q: the error has a line break", entry)
+		}
+	}
+	// An IP address in brackets is refused as one, not for its port.
+	for _, entry := range []string{"https://*.[::1]", "https://*.[::1]:8443", "https://*.[2001:db8::1]"} {
+		if _, err := parseOriginPattern(entry); err == nil || !strings.Contains(err.Error(), "not an IP address") {
+			t.Errorf("%q: %v", entry, err)
 		}
 	}
 	// An origin without a wildcard belongs in the other list, and the error says so.
@@ -297,6 +308,29 @@ func corsHeadersOf(w *httptest.ResponseRecorder) string {
 }
 
 // An origin that a pattern allows gets what an origin listed by name gets.
+// A pattern written with the default port of its scheme allows the origin as
+// browsers send it, which never has that port.
+func TestCORSPatternDefaultPort(t *testing.T) {
+	h := newServer(t, withCORSPatterns("https://*.example.com:443", "http://*.example.org:80", "https://*.example.net:8443"))
+	for origin, allowed := range map[string]bool{
+		"https://app.example.com":      true,
+		"http://app.example.org":       true,
+		"https://app.example.net:8443": true,
+		"https://app.example.com:443":  false, // no browser writes it
+		"http://app.example.org:80":    false,
+		"http://app.example.com":       false,
+		"https://app.example.org":      false,
+		"https://app.example.com:80":   false,
+		"https://app.example.net":      false,
+		"https://app.example.net:443":  false,
+	} {
+		w := do(h, "GET", "/items", map[string]string{"Origin": origin})
+		if got := w.Header().Get("Access-Control-Allow-Origin"); (got == origin) != allowed || (got != "" && got != origin) {
+			t.Errorf("%s: Access-Control-Allow-Origin %q, allowed %t", origin, got, allowed)
+		}
+	}
+}
+
 func TestCORSPatternHeaders(t *testing.T) {
 	const origin = "https://app.example.com"
 	byName := newServer(t, withCORS(origin))

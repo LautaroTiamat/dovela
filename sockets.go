@@ -294,6 +294,14 @@ func (st *stream) upgrade(w http.ResponseWriter) error {
 	if err := st.ctx.Err(); err != nil {
 		return err
 	}
+	// The request ends with the handshake. Its place among the requests in
+	// progress (HTTP_MAX_IN_FLIGHT) goes back before the client can see the
+	// conversation open: given back after, the next request of that client
+	// could still find it taken.
+	if ri := info(st.ctx); ri != nil && ri.release != nil {
+		ri.release()
+		ri.release = nil
+	}
 	var c WebSocketConn
 	if docs := sim.SocketOf(st.ctx); docs != nil {
 		w.WriteHeader(http.StatusSwitchingProtocols)
@@ -496,10 +504,14 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 	}()
 
 	sw := &statusWriter{status: http.StatusOK, wrote: true}
+	// The answer goes out once the message is logged and audited, as the
+	// response of a request does: a client that holds the answer finds the
+	// audit event written, and none is acknowledged without its event.
+	var answer func(*bytes.Buffer) error
 	switch {
 	case err == nil:
 		if ref != "" {
-			_ = st.put(func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.ok", nil) })
+			answer = func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.ok", nil) }
 		}
 	case errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled):
 		ri.closed, ri.code, sw.wrote = true, codeClientClosed, false
@@ -507,7 +519,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 		p, _ := s.describe(r, err)
 		s.report(r, p, err)
 		sw.status = p.Status
-		_ = st.put(func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.problem", p) })
+		answer = func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.problem", p) }
 	}
 	if observed {
 		s.endObserving(r, ri, sw, start)
@@ -517,6 +529,9 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 		if s.auditing() {
 			s.auditRequest(r, ri, sw.final(ri), start)
 		}
+	}
+	if answer != nil {
+		_ = st.put(answer)
 	}
 }
 

@@ -252,8 +252,9 @@ type caReloader struct {
 	log      *slog.Logger
 	repeat   time.Duration // caErrorEvery; tests shorten it
 
-	state atomic.Pointer[caState]
-	next  atomic.Int64 // Unix nanoseconds of the next check
+	state   atomic.Pointer[caState]
+	next    atomic.Int64 // Unix nanoseconds of the next check
+	reading atomic.Bool  // a check reads the file
 
 	mu         sync.Mutex // guards what follows, during a check
 	stamp      fileStamp  // of the version in use
@@ -281,8 +282,20 @@ func newCAReloader(file string, optional bool, every time.Duration, log *slog.Lo
 
 // readCAFile reads at most maxCABytes of a file of authorities. A larger
 // file is refused: nobody lists that many, and the file is read on the path
-// of a handshake.
+// of a handshake. So is what is not a regular file, once links are followed:
+// opening a named pipe waits for a writer, which would hold New, or the
+// handshake that reloads, for ever.
 func readCAFile(file string) ([]byte, error) {
+	info, err := os.Stat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", file)
+	}
+	if info.Size() > maxCABytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", file, maxCABytes)
+	}
 	f, err := os.Open(file) // #nosec G304 -- the path is the operator's setting
 	if err != nil {
 		return nil, err
@@ -386,10 +399,18 @@ func (c *caReloader) due() {
 // file that cannot be read, or a version that parseCAs refuses, leaves the
 // current ones in use: the authorities never become empty through a reload.
 // A refused version is not parsed again.
+//
+// The file is read outside the lock, by one check at a time: while a read
+// does not return (a mount that hangs), the checks after it go on with the
+// current authorities instead of waiting behind it, each with its connection.
 func (c *caReloader) reload() {
+	if !c.reading.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.reading.Store(false)
+	b, err := readCAFile(c.file)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b, err := readCAFile(c.file)
 	if err != nil {
 		c.failed(err, false)
 		return

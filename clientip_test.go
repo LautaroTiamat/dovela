@@ -118,6 +118,10 @@ func TestClientIPRealIP(t *testing.T) {
 		{proxy, []string{"X-Real-IP", "client.example"}, "10.0.0.1"},
 		{proxy, []string{"X-Real-IP", "203.0.113.7:port"}, "10.0.0.1"},
 		{proxy, []string{"X-Real-IP", "for=203.0.113.7"}, "10.0.0.1"},
+		// A zone is free text of the machine that wrote it: not an address here.
+		{proxy, []string{"X-Real-IP", "fe80::1%eth0"}, "10.0.0.1"},
+		{proxy, []string{"X-Real-IP", "fe80::1%<script>"}, "10.0.0.1"},
+		{proxy, []string{"X-Real-IP", "[fe80::1%eth0]:4711"}, "10.0.0.1"},
 		// The other two headers are ignored completely: a proxy that sets
 		// X-Real-IP and passes the others on from the client is not fooled.
 		{proxy, []string{"X-Forwarded-For", "198.51.100.1"}, "10.0.0.1"},
@@ -155,6 +159,11 @@ func TestClientIPForwarded(t *testing.T) {
 		{proxy, []string{"Forwarded", `for="[::ffff:203.0.113.7]"`}, "203.0.113.7"},
 		{proxy, []string{"Forwarded", "for=2001:db8::1"}, "2001:db8::1"},
 		{proxy, []string{"Forwarded", " for=203.0.113.7 ; proto=https "}, "203.0.113.7"},
+		// A zone is free text of the machine that wrote it: no address.
+		{proxy, []string{"Forwarded", `for="[fe80::1%eth0]"`}, "10.0.0.1"},
+		{proxy, []string{"Forwarded", `for="[fe80::1%<script>]"`}, "10.0.0.1"},
+		{proxy, []string{"Forwarded", `for="[fe80::1%eth0]:4711"`}, "10.0.0.1"},
+		{proxy, []string{"Forwarded", `for=203.0.113.7, for="[fe80::1%eth0]"`}, "10.0.0.1"},
 		// From the right: what a client wrote on the left is not believed.
 		{proxy, []string{"Forwarded", "for=198.51.100.1, for=203.0.113.7"}, "203.0.113.7"},
 		{proxy, []string{"Forwarded", "for=198.51.100.1,for=203.0.113.7,for=10.0.0.2"}, "203.0.113.7"},

@@ -72,7 +72,13 @@ func realIPClient(r *http.Request) (netip.Addr, bool) {
 	if len(vals) != 1 {
 		return netip.Addr{}, false
 	}
-	return forwardedAddr(vals[0])
+	a, ok := forwardedAddr(vals[0])
+	if !ok || a.Zone() != "" {
+		// A zone ("fe80::1%eth0") names an interface of the machine that
+		// wrote it, and is free text: it says nothing here.
+		return netip.Addr{}, false
+	}
+	return a, true
 }
 
 // rfc7239Client walks the elements of Forwarded from the right, as
@@ -296,7 +302,7 @@ func forwardedNode(node string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	a, err := netip.ParseAddr(host)
-	if err != nil {
+	if err != nil || a.Zone() != "" {
 		return netip.Addr{}, false
 	}
 	return a, true

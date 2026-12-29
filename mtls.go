@@ -130,6 +130,9 @@ func (s *Server) clientCertGate(w http.ResponseWriter, r *http.Request, ri *requ
 // its effect happens anyway. An origin listed by name or by pattern may send
 // it; "*" is not enough. Clients that are not browsers send neither header.
 func (s *Server) crossSite(r *http.Request) bool {
+	// The origin of the request itself is its host over https: a connection
+	// with a certificate is always TLS, so a page that the same name served
+	// over http, which anyone on the network can forge, is another site.
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
@@ -142,7 +145,7 @@ func (s *Server) crossSite(r *http.Request) bool {
 		return true // no browser sends two
 	}
 	origin := origins[0]
-	if u, err := url.Parse(origin); err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host) {
+	if httpsOriginOf(origin, r.Host) {
 		return false
 	}
 	return s.matchOrigin(origin) < originByPattern
@@ -269,4 +272,15 @@ func (s *Server) certRevoked(req *http.Request) error {
 		return errClientCert
 	}
 	return nil
+}
+
+// httpsOriginOf reports whether origin is the https origin of host, the Host
+// of a request: the same name and the same port, 443 when it is not written.
+func httpsOriginOf(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return false
+	}
+	port := func(h string) string { return strings.TrimSuffix(h, ":443") }
+	return strings.EqualFold(port(u.Host), port(host))
 }

@@ -113,9 +113,13 @@ func (c *wire) ended(t *testing.T) (int, string) {
 type wires struct {
 	opened chan *wire
 	fail   error
+	before func() // called when the handshake starts
 }
 
 func (u *wires) Upgrade(w http.ResponseWriter, _ *http.Request, protocol string) (WebSocketConn, error) {
+	if u.before != nil {
+		u.before()
+	}
 	if u.fail != nil {
 		return nil, u.fail
 	}
@@ -201,17 +205,24 @@ func dial(t *testing.T, srv *Server, u *wires, path string, header ...string) *w
 		defer func() { _ = recover(); done <- w }() // a panic of the test goes up to the server
 		srv.Handler().ServeHTTP(w, upgradeRequest(path, header...))
 	}()
+	var c *wire
 	select {
-	case c := <-u.opened:
-		t.Cleanup(func() {
-			_ = c.Close(-1, "test")
-			<-done
-		})
-		return c
+	case c = <-u.opened:
 	case w := <-done:
-		t.Fatal(w.Code, w.Body)
+		// A conversation that ends at once is open and over by now, and
+		// select takes either: the end does not mean it never opened.
+		select {
+		case c = <-u.opened:
+			done <- w
+		default:
+			t.Fatal(w.Code, w.Body)
+		}
 	}
-	return nil
+	t.Cleanup(func() {
+		_ = c.Close(-1, "test")
+		<-done
+	})
+	return c
 }
 
 type answer struct {
@@ -568,6 +579,55 @@ func TestSocketOverload(t *testing.T) {
 	release <- struct{}{}
 	if m := answerOf(t, a.next(t)); m.Event != "dovela.ok" {
 		t.Errorf("%+v", m)
+	}
+}
+
+// The request that opens a conversation gives its place among the requests in
+// progress back before the handshake: a client that sees the conversation
+// open never finds that place still taken.
+func TestSocketOpenFreesItsPlace(t *testing.T) {
+	srv, u, _ := socketServer(t, receiving(func(context.Context, item) error { return nil }), withMaxInFlight(1, 0))
+	held := -1
+	u.before = func() { held = len(srv.inFlight) }
+	dial(t, srv, u, "/items/desk")
+	if held != 0 {
+		t.Errorf("%d requests in progress when the handshake starts, want 0", held)
+	}
+	u.before = nil
+	// So conversations opened one after another never get 503 overloaded.
+	for range 50 {
+		dial(t, srv, u, "/items/desk")
+	}
+}
+
+// The answer to a message goes out after its audit event is written, as the
+// response of a request does: no message is acknowledged without its event.
+func TestSocketAuditBeforeAnswer(t *testing.T) {
+	var c *wire
+	early := make(chan bool, 2)
+	srv, u, _ := socketServer(t, receiving(func(_ context.Context, in item) error {
+		if in.N < 0 {
+			return fault.NotFound("item_not_found", "Gone.")
+		}
+		return nil
+	}), WithAuditSink(func(context.Context, AuditEvent) {
+		select {
+		case m := <-c.out:
+			c.out <- m
+			early <- true
+		case <-time.After(200 * time.Millisecond):
+			early <- false
+		}
+	}))
+	c = dial(t, srv, u, "/items/secret", "Authorization", "Bearer good")
+	for _, m := range []struct{ send, event string }{{`{"id":"1","data":{"n":1}}`, "dovela.ok"}, {`{"id":"2","data":{"n":-1}}`, "dovela.problem"}} {
+		c.in <- m.send
+		if a := answerOf(t, c.next(t)); a.Event != m.event {
+			t.Fatalf("%+v", a)
+		}
+		if <-early {
+			t.Errorf("%s: the client had its answer before the audit event was written", m.event)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -145,11 +146,13 @@ func TestIdempotencyMaxBytes(t *testing.T) {
 	if !b.stored(t, 2*mib, 201) {
 		t.Error("2 MiB is not stored with a cap of 4 MiB")
 	}
-	if took := b.during.Load() - base; took != 2*mib {
-		t.Errorf("a copy of 2 MiB took %d bytes of the budget", took)
+	// Two copies are held until the store has the response: the buffer,
+	// which doubles up to the cap, and the copy for the store.
+	if took := b.during.Load() - base; took != 2*mib+2*mib {
+		t.Errorf("a response of 2 MiB took %d bytes of the budget", took)
 	}
-	if b.post(t, "between", 2*mib+1, 201); b.during.Load()-base != 2*mib+idempotentStep {
-		t.Errorf("a copy of 2 MiB + 1 took %d bytes of the budget", b.during.Load()-base)
+	if b.post(t, "between", 2*mib+1, 201); b.during.Load()-base != 4*mib+2*mib+idempotentStep {
+		t.Errorf("a response of 2 MiB + 1 took %d bytes of the budget", b.during.Load()-base)
 	}
 	if b.post(t, "small", 512*kib, 201); b.during.Load() != base {
 		t.Errorf("a copy of 512 KiB took %d bytes of the budget", b.during.Load()-base)
@@ -198,6 +201,56 @@ func TestIdempotencyMaxBytes(t *testing.T) {
 		}
 	}
 	check("1024", b)
+}
+
+// The body budget counts all that a request holds of a response over 1 MiB:
+// the capacity of the buffer that records it, and the copy of its size that
+// the store gets. The buffer never grows over the cap.
+func TestIdempotencyRecorderCountsBothCopies(t *testing.T) {
+	const limit = 5*mib + 300*kib
+	b := newBlobs(t, WithIdempotency(nil, 0), idemSize(limit), withMemory(memoryConfig{bodyMemory: 64 * mib}))
+	for name, chunks := range map[string][]int{
+		"one write":         {3 * mib},
+		"1 MiB and a byte":  {mib, 1},
+		"32 KiB at a time":  slices.Repeat([]int{32 * kib}, 150),
+		"odd sizes":         {700 * kib, 700 * kib, 5, 1900 * kib, 1, 2 * mib},
+		"up to the cap":     {limit},
+		"the cap in pieces": {mib, mib, mib, mib, mib, 300 * kib},
+	} {
+		rec := &idempotencyRecorder{ResponseWriter: httptest.NewRecorder(), srv: b.srv}
+		for _, n := range chunks {
+			if _, err := rec.Write(make([]byte, n)); err != nil {
+				t.Fatal(err)
+			}
+			if size := rec.body.Len(); size > mib {
+				if got := int64(rec.body.Cap() + size); rec.held < got {
+					t.Fatalf("%s: at %d bytes the request holds %d (a buffer of %d and the copy for the store) and the budget counts %d", name, size, got, rec.body.Cap(), rec.held)
+				}
+				if rec.body.Cap() > limit {
+					t.Fatalf("%s: the buffer grew to %d bytes, over the cap", name, rec.body.Cap())
+				}
+			} else if rec.held != 0 {
+				t.Fatalf("%s: %d bytes of the budget for a copy of %d", name, rec.held, size)
+			}
+		}
+		if rec.overflow {
+			t.Errorf("%s: not recorded", name)
+		}
+		rec.release()
+	}
+	// One byte over the cap: nothing is kept, and the room goes back.
+	rec := &idempotencyRecorder{ResponseWriter: httptest.NewRecorder(), srv: b.srv}
+	_, _ = rec.Write(make([]byte, limit))
+	_, _ = rec.Write([]byte{1})
+	if !rec.overflow || rec.held != 0 || rec.body.Cap() != 0 {
+		t.Errorf("over the cap: overflow %t, %d bytes of the budget, a buffer of %d", rec.overflow, rec.held, rec.body.Cap())
+	}
+	b.srv.bodies.mu.Lock()
+	used := b.srv.bodies.used
+	b.srv.bodies.mu.Unlock()
+	if used != 0 {
+		t.Errorf("the budget holds %d bytes", used)
+	}
 }
 
 // A store in a variable set after the settings (contrib/redisdovela does it)

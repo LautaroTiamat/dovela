@@ -189,11 +189,14 @@ func TestV130Bounds(t *testing.T) {
 		"streams 251":      {func(h *HTTPSettings) { h.H2MaxConcurrentStreams = 251 }, false},
 		"streams negative": {func(h *HTTPSettings) { h.H2MaxConcurrentStreams = -1 }, false},
 		"ready 100ms":      {func(h *HTTPSettings) { h.ReadyTimeout, h.ReadyCache = 100*time.Millisecond, 100*time.Millisecond }, true},
-		"ready 5m, 1m":     {func(h *HTTPSettings) { h.ReadyTimeout, h.ReadyCache = 5*time.Minute, time.Minute }, true},
-		"ready 99ms":       {func(h *HTTPSettings) { h.ReadyTimeout = 99 * time.Millisecond }, false},
-		"ready 6m":         {func(h *HTTPSettings) { h.ReadyTimeout = 6 * time.Minute }, false},
-		"cache 99ms":       {func(h *HTTPSettings) { h.ReadyCache = 99 * time.Millisecond }, false},
-		"cache 2m":         {func(h *HTTPSettings) { h.ReadyCache = 2 * time.Minute }, false},
+		"ready 5m, 1m": {func(h *HTTPSettings) {
+			h.ReadyTimeout, h.ReadyCache, h.WriteTimeout = 5*time.Minute, time.Minute, 6*time.Minute
+		}, true},
+		"ready 5m alone": {func(h *HTTPSettings) { h.ReadyTimeout = 5 * time.Minute }, false}, // over HTTP_WRITE_TIMEOUT
+		"ready 99ms":     {func(h *HTTPSettings) { h.ReadyTimeout = 99 * time.Millisecond }, false},
+		"ready 6m":       {func(h *HTTPSettings) { h.ReadyTimeout = 6 * time.Minute }, false},
+		"cache 99ms":     {func(h *HTTPSettings) { h.ReadyCache = 99 * time.Millisecond }, false},
+		"cache 2m":       {func(h *HTTPSettings) { h.ReadyCache = 2 * time.Minute }, false},
 	} {
 		s := plainSettings()
 		c.change(&s.HTTP)

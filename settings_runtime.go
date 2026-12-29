@@ -98,6 +98,13 @@ func (s Settings) checkRuntime() []error {
 	if n := h.IdempotencyMaxBytes; h.Idempotency && n != 0 && (n < minIdempotentBytes || n > maxIdempotentBytes) {
 		add("idempotencyMaxBytes")
 	}
+	// net/http sets the time to write a response when its request arrives:
+	// a readiness check that ends after it leaves /readyz without an answer.
+	// The default (3 s) is not judged: it was a constant, and a service with
+	// a shorter HTTP_WRITE_TIMEOUT still starts.
+	if d := h.ReadyTimeout; d != 0 && d != checkTimeout && h.WriteTimeout > 0 && d >= h.WriteTimeout {
+		add("readyTimeout", d, h.WriteTimeout)
+	}
 	return errs
 }
 
@@ -109,6 +116,7 @@ var runtimeMessages = map[string]map[string]string{
 		"clientAuth":          "HTTP_TLS_CLIENT_AUTH must be required or optional",
 		"clientCAReload":      "HTTP_TLS_CLIENT_CA_RELOAD must be 0 (off) or at least 1s",
 		"idempotencyMaxBytes": "HTTP_IDEMPOTENCY_MAX_BYTES must be from 1024 to 16777216 (16 MiB)",
+		"readyTimeout":        "HTTP_READY_TIMEOUT (%s) must be shorter than HTTP_WRITE_TIMEOUT (%s): after that time the answer of /readyz cannot be written",
 	},
 	lang.Spanish: {
 		"corsMaxAge":          "HTTP_CORS_MAX_AGE debe estar entre 1s y 24h",
@@ -117,6 +125,7 @@ var runtimeMessages = map[string]map[string]string{
 		"clientAuth":          "HTTP_TLS_CLIENT_AUTH debe ser required u optional",
 		"clientCAReload":      "HTTP_TLS_CLIENT_CA_RELOAD debe ser 0 (apagado) o al menos 1s",
 		"idempotencyMaxBytes": "HTTP_IDEMPOTENCY_MAX_BYTES debe estar entre 1024 y 16777216 (16 MiB)",
+		"readyTimeout":        "HTTP_READY_TIMEOUT (%s) debe ser menor que HTTP_WRITE_TIMEOUT (%s): pasado ese tiempo ya no se puede escribir la respuesta de /readyz",
 	},
 }
 
@@ -239,7 +248,7 @@ func (s *Server) runtimeWarnings() {
 			log.Warn("dovela: HTTP_H2C serves HTTP/2 without TLS, which is meant for a proxy in front, but HTTP_TRUSTED_PROXIES is empty: do not expose this port to clients")
 		}
 	}
-	if st.production && st.h2Streams > defaultH2Streams && st.maxInFlight == 0 && st.servesHTTP2() {
+	if st.production && st.h2Streams > defaultH2Streams && st.maxInFlight == 0 {
 		log.Warn("dovela: HTTP_H2_MAX_CONCURRENT_STREAMS is over 100: one connection may run that many requests at once and nothing caps the requests in progress; set HTTP_MAX_IN_FLIGHT", "streams", st.h2Streams)
 	}
 	if st.clientCAReloadUnused {

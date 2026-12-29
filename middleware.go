@@ -110,6 +110,20 @@ func info(ctx context.Context) *requestInfo {
 	return ri
 }
 
+// clientGone reports whether the request was cancelled, which means that its
+// client went away. The context that a handler gets is a child of the
+// request's, and a child is cancelled a moment after its parent is. The wait
+// for body memory listens to the parent (bodyGuard), so its error can be here
+// before the child knows: the parent is asked too.
+func clientGone(r *http.Request) bool {
+	ctx := r.Context()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return true
+	}
+	ri := info(ctx)
+	return ri != nil && ri.body != nil && errors.Is(ri.body.ctx.Err(), context.Canceled)
+}
+
 func setRoute(r *http.Request, id, pattern string) {
 	if ri := info(r.Context()); ri != nil {
 		ri.route, ri.pattern = id, pattern
@@ -873,7 +887,7 @@ type problem struct {
 // writeError renders err as problem+json. Internal errors are logged with
 // their cause and answered with a generic message; nothing internal leaks.
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
+	if errors.Is(err, context.Canceled) && clientGone(r) {
 		// The client went away: no one reads an answer, and this is not a
 		// failure of the server. Logs and metrics record 499, as nginx does.
 		if ri := info(r.Context()); ri != nil {
