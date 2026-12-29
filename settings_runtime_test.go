@@ -48,6 +48,60 @@ func TestReadyTimeout(t *testing.T) {
 	}
 }
 
+// A readiness check may not take longer than the time to write a response:
+// /readyz would have no answer. The default is not judged, as it was a
+// constant before.
+func TestReadyTimeoutUnderWriteTimeout(t *testing.T) {
+	for name, c := range map[string]struct {
+		ready, write time.Duration
+		lang, want   string
+	}{
+		"defaults":                    {0, 0, "", ""},
+		"default over a short write":  {0, 2 * time.Second, "", ""},
+		"3s by hand over short write": {3 * time.Second, 2 * time.Second, "", ""},
+		"shorter":                     {10 * time.Second, 0, "", ""},
+		"one under":                   {35*time.Second - 1, 0, "", ""},
+		"equal":                       {35 * time.Second, 0, "", "HTTP_READY_TIMEOUT (35s) must be shorter than HTTP_WRITE_TIMEOUT (35s)"},
+		"longer":                      {5 * time.Minute, 0, "", "HTTP_READY_TIMEOUT (5m0s) must be shorter than HTTP_WRITE_TIMEOUT (35s): after that time the answer of /readyz cannot be written"},
+		"longer, both raised":         {5 * time.Minute, 6 * time.Minute, "", ""},
+		"1s over 500ms":               {time.Second, 500 * time.Millisecond, "", "HTTP_READY_TIMEOUT (1s) must be shorter than HTTP_WRITE_TIMEOUT (500ms)"},
+		"in Spanish":                  {time.Minute, 0, "es", "HTTP_READY_TIMEOUT (1m0s) debe ser menor que HTTP_WRITE_TIMEOUT (35s): pasado ese tiempo"},
+	} {
+		s := plainSettings()
+		s.HTTP.ReadyTimeout = c.ready
+		if c.write != 0 {
+			s.HTTP.WriteTimeout, s.HTTP.RequestTimeout = c.write, c.write/2
+		}
+		if c.lang != "" {
+			s.Language = c.lang
+		}
+		err := s.check()
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	// As the service reads it.
+	t.Setenv("DOCS_ENABLED", "false")
+	t.Setenv("HTTP_READY_TIMEOUT", "40s")
+	if _, err := LoadSettings(); err == nil || !strings.Contains(err.Error(), "HTTP_READY_TIMEOUT (40s) must be shorter than HTTP_WRITE_TIMEOUT (35s)") {
+		t.Errorf("HTTP_READY_TIMEOUT=40s: %v", err)
+	}
+	t.Setenv("HTTP_WRITE_TIMEOUT", "45s")
+	if _, err := LoadSettings(); err != nil {
+		t.Errorf("with HTTP_WRITE_TIMEOUT=45s: %v", err)
+	}
+	t.Setenv("HTTP_READY_TIMEOUT", "")
+	t.Setenv("HTTP_WRITE_TIMEOUT", "2s")
+	t.Setenv("HTTP_REQUEST_TIMEOUT", "1s")
+	t.Setenv("HTTP_QUEUE_TIMEOUT", "100ms")
+	if _, err := LoadSettings(); err != nil {
+		t.Errorf("a short HTTP_WRITE_TIMEOUT without HTTP_READY_TIMEOUT, as before the setting: %v", err)
+	}
+}
+
 // HTTP_READY_CACHE is how long /readyz reuses a result.
 func TestReadyCache(t *testing.T) {
 	for name, c := range map[string]struct {

@@ -543,8 +543,21 @@ func TestClientCertCrossSite(t *testing.T) {
 		status       int
 	}{
 		{"POST", "/secrets", nil, 201},
-		{"POST", "/secrets", []string{"Origin", "http://example.com"}, 201},  // the host of the request
-		{"POST", "/secrets", []string{"Origin", "https://EXAMPLE.com"}, 201}, // the host of the request
+		{"POST", "/secrets", []string{"Origin", "https://example.com"}, 201},     // the origin of the request
+		{"POST", "/secrets", []string{"Origin", "https://EXAMPLE.com"}, 201},     // the origin of the request
+		{"POST", "/secrets", []string{"Origin", "HTTPS://example.com"}, 201},     // the origin of the request
+		{"POST", "/secrets", []string{"Origin", "https://example.com:443"}, 201}, // with its port written
+		// The same name over another scheme or port is another origin: a
+		// connection with a certificate is always https.
+		{"POST", "/secrets", []string{"Origin", "http://example.com"}, 403},
+		{"POST", "/secrets", []string{"Origin", "http://example.com:443"}, 403},
+		{"POST", "/secrets", []string{"Origin", "ftp://example.com"}, 403},
+		{"POST", "/secrets", []string{"Origin", "wss://example.com"}, 403},
+		{"POST", "/secrets", []string{"Origin", "//example.com"}, 403},
+		{"POST", "/secrets", []string{"Origin", "example.com"}, 403},
+		{"POST", "/secrets", []string{"Origin", "https://example.com:8443"}, 403},
+		{"POST", "/secrets", []string{"Origin", "https://example.com:80"}, 403},
+		{"DELETE", "/secrets", []string{"Origin", "http://example.com"}, 403},
 		{"POST", "/secrets", []string{"Origin", "https://app.example"}, 201}, // by name
 		{"POST", "/secrets", []string{"Origin", "https://x.trusted.example"}, 201},
 		{"POST", "/secrets", []string{"Origin", "https://evil.example"}, 403}, // only "*" allows it
@@ -998,6 +1011,34 @@ func TestClientCAReloadEndsStreams(t *testing.T) {
 
 // A file that cannot be used keeps the authorities in use, and says so
 // without its contents: at once, then again while it stays wrong.
+// The file is read by one check at a time: while a read does not return, the
+// checks after it go on with the authorities in use and do not wait.
+func TestClientCAReloadOneReaderAtATime(t *testing.T) {
+	old, fresh := newTestCA(t, "old"), newTestCA(t, "new")
+	v := newVault(t, "", time.Hour, []*testCA{old}).serve(t)
+	ca := v.srv.clientCAs
+	v.writeCAs(t, fresh)
+	ca.reading.Store(true) // a read in progress
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ca.reload()
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a check waits for the read in progress")
+	}
+	if got := ca.state.Load().version; got != 1 {
+		t.Fatalf("version %d: two checks read the file at once", got)
+	}
+	ca.reading.Store(false)
+	ca.reload()
+	if got := ca.state.Load().version; got != 2 || ca.reading.Load() {
+		t.Errorf("version %d after the read ended, reading %t", got, ca.reading.Load())
+	}
+}
+
 func TestClientCAReloadBadFiles(t *testing.T) {
 	old, fresh := newTestCA(t, "old"), newTestCA(t, "new")
 	v := newVault(t, "", time.Hour, []*testCA{old}).serve(t)

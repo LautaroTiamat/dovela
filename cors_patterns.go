@@ -73,10 +73,18 @@ func parseOriginPattern(entry string) (originPattern, error) {
 		}
 		return bad("the * must be the whole first label of the host (https://*.example.com)")
 	}
+	if strings.ContainsAny(domain, "[]") {
+		return bad("a wildcard needs a domain, not an IP address")
+	}
 	if i := strings.IndexByte(domain, ':'); i >= 0 {
 		domain, p.port = domain[:i], domain[i+1:]
 		if !originPort(p.port) {
 			return bad("the port must be a number from 1 to 65535")
+		}
+		// Browsers leave the default port of the scheme out of an origin:
+		// written in a pattern, it is the pattern without a port.
+		if (p.scheme == "https://" && p.port == "443") || (p.scheme == "http://" && p.port == "80") {
+			p.port = ""
 		}
 	}
 	if strings.Contains(domain, "*") {

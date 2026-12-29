@@ -224,7 +224,8 @@ func TestRuntimeWarnings(t *testing.T) {
 		"streams, production":            {[]Option{production, withH2C(), withTrustedProxies("10.0.0.1"), withH2Streams(250), withMaxConnections(10)}, []string{streams}},
 		"streams 100, production":        {[]Option{production, withH2C(), withTrustedProxies("10.0.0.1"), withH2Streams(100)}, nil},
 		"streams, production, in flight": {[]Option{production, withH2C(), withTrustedProxies("10.0.0.1"), withH2Streams(250), withMaxConnections(10), withMaxInFlight(50, time.Second)}, nil},
-		"streams, production, no HTTP/2": {[]Option{production, withTrustedProxies("10.0.0.1"), withH2Streams(250)}, nil},
+		// Raised streams say that a listener of the application speaks HTTP/2.
+		"streams, production, own listener": {[]Option{production, withTrustedProxies("10.0.0.1"), withH2Streams(250), withMaxConnections(10)}, []string{streams}},
 	} {
 		rec := &records{}
 		_, err := New(App{Manifest: []byte(testManifest), Routes: testRoutes()}, append([]Option{WithLogger(slog.New(slog.NewTextHandler(rec, nil))), withAPIKeys(testKey)}, c.opts...)...)

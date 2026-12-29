@@ -1,12 +1,18 @@
 package dovela
 
-import "context"
+import (
+	"bytes"
+	"context"
+)
 
 // The copy of a response that a request keeps for the idempotency store is
 // at most HTTP_IDEMPOTENCY_MAX_BYTES. Up to 1 MiB, the size it always had,
-// the copy is outside every budget. A larger one takes its size from the
-// budget of request bodies (HTTP_BODY_MEMORY) for the time of the request,
-// so a raised cap cannot multiply memory outside the guard.
+// the copy is outside every budget. A larger one takes room in the budget of
+// request bodies (HTTP_BODY_MEMORY) for the time of the request, so a raised
+// cap cannot multiply memory outside the guard. The request holds two copies
+// until the response is stored, and both are counted: the buffer that the
+// response is recorded in, and the one of its exact size that the store gets
+// (endIdempotent).
 
 // idempotentStep is how much room in the body budget a copy over 1 MiB
 // takes at a time.
@@ -14,7 +20,9 @@ const idempotentStep = 256 << 10
 
 // room reports whether the copy may grow by n bytes: within the cap and,
 // over 1 MiB, within the body budget. It does not wait for room: a response
-// that finds none is sent and not stored, like one over the cap.
+// that finds none is sent and not stored, like one over the cap. Over 1 MiB
+// the buffer grows here and not by itself, twice at a time and never over
+// the cap, so that its capacity is the one that was counted.
 func (rw *idempotencyRecorder) room(n int) bool {
 	limit := int64(maxIdempotentResponseBytes)
 	if rw.srv != nil {
@@ -24,23 +32,39 @@ func (rw *idempotencyRecorder) room(n int) bool {
 	switch {
 	case size > limit:
 		return false
-	case size <= maxIdempotentResponseBytes || size <= rw.held:
+	case size <= maxIdempotentResponseBytes:
 		return true
 	}
 	b := rw.srv.bodies
 	if b == nil {
 		return false // New refuses a raised cap without a budget (checkMemoryCover)
 	}
-	want := min(limit, (size+idempotentStep-1)/idempotentStep*idempotentStep)
-	if b.take(context.Background(), want-rw.held, 0) != nil {
-		return false
+	capacity := int64(rw.body.Cap())
+	if rw.held == 0 || size > capacity {
+		capacity = maxIdempotentResponseBytes
+		for capacity < size {
+			capacity *= 2
+		}
+		capacity = min(capacity, limit)
 	}
-	memWatch.bodies.Add(want - rw.held)
-	rw.held = want
+	// The buffer, and the copy for the store.
+	want := capacity + min(limit, (size+idempotentStep-1)/idempotentStep*idempotentStep)
+	if want > rw.held {
+		if b.take(context.Background(), want-rw.held, 0) != nil {
+			return false
+		}
+		memWatch.bodies.Add(want - rw.held)
+		rw.held = want
+	}
+	if capacity != int64(rw.body.Cap()) {
+		grown := make([]byte, rw.body.Len(), capacity)
+		copy(grown, rw.body.Bytes())
+		rw.body = *bytes.NewBuffer(grown)
+	}
 	return true
 }
 
-// release gives back the room that the copy took, once the store has the
+// release gives back the room that the copies took, once the store has the
 // response or the copy was dropped.
 func (rw *idempotencyRecorder) release() {
 	if rw.held > 0 {
