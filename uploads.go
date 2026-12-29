@@ -65,8 +65,8 @@ type Upload struct {
 }
 
 // ErrUploadOperation is returned by Invoke for an operation that takes a file
-// as its body (Operation.UploadTypes): no transport other than HTTP carries
-// uploads, so nothing runs.
+// as its body (Operation.UploadTypes), for a call without Call.Upload: the
+// transport does not carry uploads, so nothing runs.
 var ErrUploadOperation = errors.New("dovela: the operation takes a file as its body, which this transport does not carry")
 
 // errUnsupportedUpload is the error of a body whose type is not one that

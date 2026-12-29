@@ -24,7 +24,9 @@ func (r *Reader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	n := copy(p, r.b[r.off:])
-	r.off += n
+	if r.off += n; r.off == len(r.b) {
+		r.b, r.off = nil, 0 // whoever read it may go on for long: a stream
+	}
 	return n, nil
 }
 
@@ -37,7 +39,7 @@ func (r *Reader) Len() int { return len(r.b) - r.off }
 // Take returns the bytes not read yet, without a copy, and marks them read.
 func (r *Reader) Take() []byte {
 	b := r.b[r.off:]
-	r.off = len(r.b)
+	r.b, r.off = nil, 0
 	return b
 }
 

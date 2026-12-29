@@ -209,6 +209,7 @@ type harness struct {
 	conn *grpc.ClientConn
 	tr   *Transport
 	done chan error
+	lis  *bufconn.Listener
 }
 
 func start(t testing.TB, srv *dovela.Server, s Settings, opts ...Option) *harness {
@@ -218,9 +219,9 @@ func start(t testing.TB, srv *dovela.Server, s Settings, opts ...Option) *harnes
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, tr: tr, done: make(chan error, 1)}
+	h := &harness{t: t, tr: tr, done: make(chan error, 1), lis: lis}
 	go func() { h.done <- tr.Serve(context.Background(), srv) }()
-	h.c, err = describe(srv.App(), srv.Operations(), s.Package, s.Service)
+	h.c, err = describeFor(srv.App(), srv.Operations(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -961,6 +962,24 @@ func TestSettings(t *testing.T) {
 	if _, err := New(Settings{}); err == nil {
 		t.Fatal("New without a port")
 	}
+	// The time to send a file has bounds of its own, with a message of its
+	// own; 0 is the default.
+	for lang, want := range map[string]string{"en": "GRPC_WRITE_TIMEOUT must be between 1ms and 5m", "es": "GRPC_WRITE_TIMEOUT debe estar entre 1ms y 5m"} {
+		for _, d := range []time.Duration{-1, time.Hour, 5*time.Minute + 1} {
+			err := (Settings{Port: 1, WriteTimeout: d}).Check(dovela.Settings{Env: "development", Language: lang})
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "GRPC_READ_TIMEOUT") {
+				t.Errorf("%s, write timeout %d: %v", lang, d, err)
+			}
+		}
+	}
+	for _, d := range []time.Duration{0, time.Millisecond, 5 * time.Minute} {
+		if err := (Settings{Port: 1, WriteTimeout: d}).Check(dev); err != nil {
+			t.Errorf("write timeout %s: %v", d, err)
+		}
+	}
+	if got := (Settings{}).withDefaults().WriteTimeout; got != 35*time.Second {
+		t.Errorf("the default write timeout is %s", got)
+	}
 }
 
 func TestTLS(t *testing.T) {
@@ -1248,7 +1267,8 @@ func TestMessageNamesDoNotCollide(t *testing.T) {
 // TestFieldNumbersAreFrozen pins the numbers of a few names: the hash is part
 // of the wire contract, and changing it would break every generated client.
 func TestFieldNumbersAreFrozen(t *testing.T) {
-	for name, want := range map[string]int32{"id": 30895, "body": 176224, "title": 121635, "items": 82478, "value": 189538, "created_at": 40200} {
+	for name, want := range map[string]int32{"id": 30895, "body": 176224, "title": 121635, "items": 82478, "value": 189538, "created_at": 40200,
+		"data": 202946, "content_type": 129257, "name": 123189, "content_encoding": 106144, "event": 69676} {
 		if got := fieldNumber(name, 0); got != want {
 			t.Errorf("fieldNumber(%q) = %d, want %d", name, got, want)
 		}

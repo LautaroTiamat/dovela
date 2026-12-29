@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {"name": "Items", "version": "1.0.0", "module": "example.com/items"},
+  "security": {"api_key_header": "X-API-Key"},
+  "endpoints": [
+    {"id": "items.get", "method": "GET", "path": "/items/{id}", "summary": "Returns one item.", "tag": "Items", "security": "apikey", "status": 200,
+     "params": [{"name": "id", "in": "path", "field": "ID", "schema": {"type": "string"}, "required": true}],
+     "output": {"name": "Item", "go_type": "rest.Item"},
+     "responses": [{"status": 200, "description": "Success.", "body": {"name": "Item", "go_type": "rest.Item"}}]}
+  ],
+  "schemas": [
+    {"name": "Item", "type": "object", "properties": [{"name": "id", "schema": {"type": "string"}}]}
+  ]
+}

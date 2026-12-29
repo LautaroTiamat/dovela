@@ -1,0 +1,90 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Items",
+    "version": "1.0.0"
+  },
+  "defaultContentType": "application/json",
+  "channels": {},
+  "operations": {},
+  "components": {
+    "schemas": {
+      "DovelaProblem": {
+        "type": "object",
+        "description": "An RFC 9457 problem detail.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Problem type URI."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary of the problem type."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable error code."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Request identifier, also sent in the X-Request-ID header."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Path of the offending field."
+                },
+                "rule": {
+                  "type": "string",
+                  "description": "Rule that failed."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Human-readable explanation."
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ]
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "Extension members of this error, which the application sets: snake_case names with string values.",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxProperties": 16
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      }
+    }
+  }
+}

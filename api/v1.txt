@@ -366,12 +366,15 @@ github.com/LautaroTiamat/dovela: field BreakerSettings.MinCalls int
 github.com/LautaroTiamat/dovela: field BreakerSettings.OpenFor time.Duration
 github.com/LautaroTiamat/dovela: field BreakerSettings.Window time.Duration
 github.com/LautaroTiamat/dovela: field Call.Body []byte
+github.com/LautaroTiamat/dovela: field Call.FileSink func(header net/http.Header, f File) error
 github.com/LautaroTiamat/dovela: field Call.Header net/http.Header
 github.com/LautaroTiamat/dovela: field Call.Operation string
 github.com/LautaroTiamat/dovela: field Call.Path map[string]string
 github.com/LautaroTiamat/dovela: field Call.Query net/url.Values
 github.com/LautaroTiamat/dovela: field Call.RemoteAddr string
 github.com/LautaroTiamat/dovela: field Call.Transport string
+github.com/LautaroTiamat/dovela: field Call.Upload *Upload
+github.com/LautaroTiamat/dovela: field Call.UploadBody io.Reader
 github.com/LautaroTiamat/dovela: field CircuitEvent.Calls int
 github.com/LautaroTiamat/dovela: field CircuitEvent.Failures int
 github.com/LautaroTiamat/dovela: field CircuitEvent.From string
@@ -405,6 +408,8 @@ github.com/LautaroTiamat/dovela: field DocsSettings.SendRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SimulateRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.Simulation *bool
 github.com/LautaroTiamat/dovela: field DocsSettings.TaskRoles []string
+github.com/LautaroTiamat/dovela: field EventSink.Event func(ctx context.Context, e github.com/LautaroTiamat/dovela/live.Event[encoding/json.RawMessage]) error
+github.com/LautaroTiamat/dovela: field EventSink.Start func(header net/http.Header) error
 github.com/LautaroTiamat/dovela: field File.ContentType string
 github.com/LautaroTiamat/dovela: field File.Data []byte
 github.com/LautaroTiamat/dovela: field File.Inline bool
@@ -520,6 +525,7 @@ github.com/LautaroTiamat/dovela: field Response.Status int
 github.com/LautaroTiamat/dovela: field Result.Body []byte
 github.com/LautaroTiamat/dovela: field Result.Header net/http.Header
 github.com/LautaroTiamat/dovela: field Result.Status int
+github.com/LautaroTiamat/dovela: field Result.StreamEnd string
 github.com/LautaroTiamat/dovela: field Route.Handle func(w net/http.ResponseWriter, r *net/http.Request) error
 github.com/LautaroTiamat/dovela: field Route.ID string
 github.com/LautaroTiamat/dovela: field Route.Method string
@@ -630,6 +636,7 @@ github.com/LautaroTiamat/dovela: method (*Server) App() AppInfo
 github.com/LautaroTiamat/dovela: method (*Server) Context(context.Context) context.Context
 github.com/LautaroTiamat/dovela: method (*Server) Handler() net/http.Handler
 github.com/LautaroTiamat/dovela: method (*Server) Invoke(context.Context, Call) (*Result, error)
+github.com/LautaroTiamat/dovela: method (*Server) InvokeStream(context.Context, Call, EventSink) (*Result, error)
 github.com/LautaroTiamat/dovela: method (*Server) ListenAndServe(context.Context, string) error
 github.com/LautaroTiamat/dovela: method (*Server) Operation(string) (Operation, bool)
 github.com/LautaroTiamat/dovela: method (*Server) Operations() []Operation
@@ -692,6 +699,7 @@ github.com/LautaroTiamat/dovela: type DocsReader struct
 github.com/LautaroTiamat/dovela: type DocsSettings struct
 github.com/LautaroTiamat/dovela: type DocsSignIn interface
 github.com/LautaroTiamat/dovela: type DocsStore interface
+github.com/LautaroTiamat/dovela: type EventSink struct
 github.com/LautaroTiamat/dovela: type File struct
 github.com/LautaroTiamat/dovela: type HTTPSettings struct
 github.com/LautaroTiamat/dovela: type IdempotencyEntry struct

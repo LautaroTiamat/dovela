@@ -45,12 +45,88 @@ if p := res.Problem(); p != nil {  // la operación respondió con un problema
 - Una operación que tiene cuerpo siempre recibe uno. Si se llama sin `Body`, responde `400 body_required`, igual que por HTTP.
 - `Result.Header` contiene los encabezados de la respuesta sin `Content-Length`. El cuerpo completo está en `Result.Body`.
 - Un cuerpo enviado con un encabezado `Content-Encoding` distinto de `identity` se rechaza con `415 unsupported_content_encoding`, igual que por HTTP. Envía el cuerpo sin comprimir. `HTTP_ALLOWED_HOSTS` no se aplica, porque una llamada no tiene host.
-- Una operación que transmite eventos o que es un WebSocket (`Operation.Stream`, consulta [Tiempo real](REALTIME.md)) no se puede llamar. La llamada devuelve `ErrStreamOperation`. `grpcdovela` deja estas operaciones fuera de su contrato, y una ruta de mensajería hacia una de ellas se rechaza al arrancar.
-- Una operación que responde con un [archivo](CONVENTIONS.md#archivos) (`Operation.FileTypes` enumera sus tipos de contenido) tampoco se puede llamar. La llamada devuelve `ErrFileOperation`, y no se ejecuta nada. `grpcdovela` deja estas operaciones fuera de su contrato, y una ruta de mensajería hacia una de ellas se rechaza al arrancar. Actualiza `grpcdovela` y `messaging` junto con el módulo raíz. Un `grpcdovela` anterior lista una operación así, y cada llamada a ella falla con `InvalidArgument`. Un `messaging` anterior acepta la ruta, y sus mensajes van a los mensajes muertos.
-- Una operación que recibe una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) como cuerpo (`Operation.UploadTypes` enumera sus tipos de contenido) tampoco se puede llamar. La llamada devuelve `ErrUploadOperation`, y no se ejecuta nada. Su `Body` es nil, porque el cuerpo no es JSON. `grpcdovela` y `messaging` tratan estas operaciones igual que las respuestas de archivo, y también hay que actualizarlos junto con el módulo raíz.
+- Una operación que transmite eventos o que es un WebSocket (`Operation.Stream`, consulta [Tiempo real](REALTIME.md)) no se puede llamar con `Invoke`. La llamada devuelve `ErrStreamOperation`. `Server.InvokeStream` ejecuta una operación que transmite eventos (consulta [más abajo](#streams-de-eventos-con-invokestream)). Un WebSocket solo funciona por HTTP. `grpcdovela` lleva los streams de eventos cuando `GRPC_EVENTS` está definida (consulta [Streams de eventos](#streams-de-eventos)). Si no, los deja fuera de su contrato. Una ruta de mensajería hacia cualquiera de estas operaciones se rechaza al arrancar.
+- Una operación que responde con un [archivo](CONVENTIONS.md#archivos) (`Operation.FileTypes` enumera sus tipos de contenido) solo se puede llamar con `Call.FileSink`, una función que recibe el archivo. Sin ella, la llamada devuelve `ErrFileOperation`, y no se ejecuta nada.
+  - La función se llama como mucho una vez, cuando la operación responde un archivo con un estado 2xx. Recibe los encabezados de la respuesta y el archivo. `File.Data` solo es válido durante la llamada, y `Result.Body` es nil.
+  - Mientras la función se ejecuta, el archivo cuenta en el presupuesto de memoria para cuerpos (`HTTP_BODY_MEMORY`), igual que mientras se escribe una respuesta HTTP. Termina cuando el archivo esté enviado, y limita ese tiempo. Si no hay lugar en el presupuesto, la operación responde `503 overloaded` y la función no se llama.
+  - El error de la función no cambia el resultado. Si la función entra en pánico, el resultado es un `500`.
+  - Una llamada con una `Idempotency-Key` que la operación respeta no depende de cuánto tarda la función. Cuando el archivo es uno que el almacén de idempotencia guarda (hasta 1 MiB), la respuesta se guarda primero. Después, la función recibe una copia del archivo cuando la solicitud ya terminó. La copia cuenta en el mismo presupuesto. Un reintento con la misma clave recibe la respuesta guardada, y la operación no se ejecuta otra vez. Si no hay lugar para la copia, el resultado es `503 overloaded`, y el reintento recibe el archivo.
+  - Un archivo más grande que `HTTP_MAX_FILE_BYTES` se responde con el mismo `500` que por HTTP. Los encabezados `Range` e `If-Range` de la llamada se descartan, así que la función siempre recibe el archivo completo.
+- Una operación que recibe una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) como cuerpo (`Operation.UploadTypes` enumera sus tipos de contenido) solo se puede llamar con `Call.Upload`, que contiene el tipo de contenido, el nombre y el contenido del archivo. Sin él, la llamada devuelve `ErrUploadOperation`, y no se ejecuta nada. `Operation.Body` es nil en estas operaciones, porque el cuerpo no es JSON, y `Call.Body` se ignora.
+  - El archivo se comprueba y se lee igual que por HTTP. Primero se comprueba su tipo de contenido (`415 unsupported_upload_type`). Después se lee su contenido, dentro de `HTTP_MAX_BODY_BYTES` y del presupuesto de memoria para cuerpos. Un archivo vacío responde `400 body_required`.
+  - El tipo de contenido y el nombre salen solo de `Call.Upload`. Un `Content-Type` o un `Content-Disposition` en `Call.Header` se ignora. Un tipo de contenido de más de 255 bytes no se acepta, y de un nombre solo se usan los últimos 1024 bytes.
+  - Un transporte que recibe el archivo en partes define `Call.UploadBody`, un lector que ocupa el lugar de `Upload.Data`. Se lee solo después de autenticar a quien llama y de aceptar el tipo de contenido, así que el transporte no retiene nada de una llamada rechazada. Su `Read` debe terminar cuando termina el contexto de la llamada. Un error que envuelve `os.ErrDeadlineExceeded` se responde con `400 body_timeout`.
+- `grpcdovela` lleva archivos y subidas cuando `GRPC_FILES` está definida (consulta [Archivos y subidas](#archivos-y-subidas)). Si no, deja estas operaciones fuera de su contrato. Una ruta de mensajería hacia una de ellas se rechaza al arrancar. Actualiza `grpcdovela` y `messaging` junto con el módulo raíz. Un `grpcdovela` anterior lista una operación así, y cada llamada a ella falla con `InvalidArgument`. Un `messaging` anterior acepta la ruta, y sus mensajes van a los mensajes muertos.
 - Cuando el log de auditoría está activado (`AUDIT_LOG`), las llamadas se registran como las solicitudes HTTP, junto con su `transport`.
 - Cuando `RemoteAddr` está vacío, como ocurre con quien llama desde el mismo proceso, el límite por IP no se aplica. El límite por llamante sí se aplica.
 - `Transport` nombra el transporte que llevó la llamada. Aparece en el log de acceso (`transport`), en `RequestEvent.Transport` para los observadores, y como el atributo `dovela.transport` de los spans y las métricas de `oteldovela`. Las solicitudes HTTP lo dejan vacío.
+
+La siguiente función llama a una operación que recibe un archivo y responde con otro:
+
+```go
+func convert(ctx context.Context, server *dovela.Server, csv []byte) ([]byte, error) {
+	var pdf []byte
+	res, err := server.Invoke(ctx, dovela.Call{
+		Operation: "reports.convert",
+		Upload:    &dovela.Upload{ContentType: "text/csv", Name: "report.csv", Data: csv},
+		FileSink: func(_ http.Header, f dovela.File) error {
+			pdf = bytes.Clone(f.Data) // f.Data solo es válido durante la llamada
+			return nil
+		},
+		Transport: "cli",
+	})
+	if err != nil {
+		return nil, err // la llamada no se puede hacer: no se ejecutó nada
+	}
+	if p := res.Problem(); p != nil {
+		return nil, fmt.Errorf("%d %s: %s", p.Status, p.Code, p.Detail)
+	}
+	return pdf, nil
+}
+```
+
+### Streams de eventos con InvokeStream
+
+`Server.InvokeStream(ctx, call, sink)` ejecuta una operación que transmite eventos y vuelve cuando el stream terminó. Los eventos van a las funciones de un `dovela.EventSink`:
+
+```go
+func follow(ctx context.Context, server *dovela.Server, last string) (string, error) {
+	res, err := server.InvokeStream(ctx, dovela.Call{
+		Operation: "books.watchStock",
+		Header:    http.Header{"Last-Event-Id": {last}},
+		Transport: "cli",
+	}, dovela.EventSink{
+		Event: func(ctx context.Context, e live.Event[json.RawMessage]) error {
+			if e.ID != "" {
+				last = e.ID // desde dónde continuar
+			}
+			if e.Kind != live.Data {
+				return nil // una posición, un latido o un reinicio
+			}
+			_, err := fmt.Printf("%s\n", e.Data)
+			return err
+		},
+	})
+	if err != nil {
+		return last, err // la llamada no se puede hacer: no se ejecutó nada
+	}
+	if p := res.Problem(); p != nil {
+		return last, fmt.Errorf("%d %s: %s", p.Status, p.Code, p.Detail)
+	}
+	return last, nil // res.StreamEnd indica por qué terminó
+}
+```
+
+- `Start` es opcional. Se llama una vez, con los encabezados de la respuesta, antes del primer evento. Una llamada rechazada, por ejemplo por sus credenciales o su entrada, nunca llega al sink. Su `Result` es el mismo problema que da `Invoke`.
+- `Event` se llama con cada evento, en orden y de a uno. `e.Kind` es `live.Data` para un evento, `live.Position` para una posición desde la que se puede continuar, y `live.Reset` cuando se perdieron eventos. Un `live.Position` sin ID es un latido. Ignora los tipos que no conoces. `e.Data` es el JSON del evento y solo es válido durante la llamada.
+- `Event` debe volver cuando termina su contexto. Eso ocurre cuando el cliente tarda demasiado en leer, o cuando se cancela la llamada. Los eventos que esperaban cuando se canceló la llamada igual llegan, con un contexto que ya terminó.
+- Un error de `Start` o de `Event` termina el stream como `client`. Si es o envuelve un `fault.Error`, el stream termina como `error`, y ese error es el problema del `Result`. Un panic también termina el stream como `error`, y el resultado es un `500`.
+- Los encabezados, la ruta y la consulta de la llamada están limitados en conjunto a 32 KiB, igual que por HTTP. Una llamada más grande recibe `431 headers_too_large`. Un valor de encabezado con caracteres de control recibe `400 invalid_input`.
+- `Result.StreamEnd` es el motivo por el que terminó el stream, con los [mismos valores que por HTTP](REALTIME.md#cómo-termina-un-stream). Solo `done` significa que se entregaron todos los eventos. Cuando una falla terminó el stream (`error`, `credentials`), el `Result` es ese problema.
+- El stream sigue las mismas reglas que por HTTP, incluidos sus límites, sus latidos y la comprobación de las credenciales cada 30 segundos. Cuenta para `HTTP_MAX_STREAMS` y `HTTP_MAX_STREAMS_PER_CLIENT`. Con `HTTP_MAX_STREAMS=0`, como máximo puede haber 1000 streams de `InvokeStream` abiertos a la vez en cada réplica.
+- Cuando el servidor se detiene, estos streams terminan primero, con `shutdown`. Después de que termina un `ListenAndServe` o un `Serve` de un `Server`, su `InvokeStream` ya no inicia streams, aunque lo sirvas otra vez: terminan enseguida con `shutdown`. Crea un `Server` nuevo en su lugar.
+
+### Registrar un transporte
 
 Un `dovela.Transport` es cualquier tipo con los métodos `Name`, `Serve(ctx, srv)` y `Shutdown(ctx)`. Regístralo con `dovela.WithTransport(t)`, o con `svc.Use(dovela.WithTransport(t))` en la función de arranque. Después, `ListenAndServe` hace lo siguiente:
 
@@ -84,6 +160,7 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `GRPC_PORT` | `0` | Puerto del servidor gRPC, de `0` a `65535`. `0` desactiva el servidor. |
 | `GRPC_TLS_CERT_FILE`, `GRPC_TLS_KEY_FILE` | | Certificado y clave en PEM. Deben definirse juntos. Son obligatorios en producción, salvo que uses `GRPC_PLAINTEXT` o `grpcdovela.WithTLSConfig`. |
 | `GRPC_CLIENT_CA_FILE` | | Autoridades de certificación de los certificados de cliente. Cuando está definida, los clientes deben presentar un certificado (TLS mutuo). Requiere las dos variables anteriores. |
+| `GRPC_CLIENT_CA_RELOAD` | `0` | Cada cuánto, como mucho, se comprueba si cambió el archivo de `GRPC_CLIENT_CA_FILE` cuando se conecta un cliente. `0` lee el archivo una sola vez, al arrancar. Cualquier otro valor debe ser de al menos `1s`. Con la recarga activada, el archivo debe ser uno que una recarga acepte, también al arrancar, y el servidor cierra cada conexión después de aproximadamente una hora (consulta [más abajo](#el-contrato)). |
 | `GRPC_PLAINTEXT` | `false` | Sirve sin TLS en producción. Úsala detrás de un proxy o una malla de servicios que termine TLS. |
 | `GRPC_REFLECTION` | activado en desarrollo | Reflexión del servidor, que usan `grpcurl`, Postman y otras herramientas. Está activada por defecto solo con `APP_ENV=development`, porque muestra cada operación a cualquiera que pueda conectarse. |
 | `GRPC_PACKAGE` | `<app>.v<major>` | Paquete protobuf, escrito como palabras en minúsculas separadas por puntos, por ejemplo `bookstore.v1`. El valor por defecto usa el nombre y la versión mayor de la aplicación (`dovela.json`). Si no hay versión, o la versión es `0.x`, el valor por defecto usa `v1`. |
@@ -92,15 +169,26 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `GRPC_MAX_MESSAGE_ELEMENTS` | `100000` | Cantidad máxima de campos, elementos de listas y entradas de mapas en una solicitud, incluidos los anidados. Las solicitudes más grandes reciben `RESOURCE_EXHAUSTED` antes de decodificarse. |
 | `GRPC_DECODE_MEMORY_BYTES` | `268435456` | Memoria disponible para decodificar solicitudes antes de la autenticación. El servidor decodifica a la vez tantas solicitudes como quepan en esta memoria, y cuenta `GRPC_MAX_MESSAGE_ELEMENTS` para cada una (unos 256 bytes por elemento). Con los valores por defecto, esta memoria alcanza para 10 solicitudes. La cantidad es como mínimo 1. Nunca supera la cantidad de CPU, o 4 en equipos con menos CPU. Las demás solicitudes esperan. |
 | `GRPC_MAX_CONCURRENT_STREAMS` | `100` | Cantidad máxima de llamadas en curso en una conexión. |
-| `GRPC_READ_TIMEOUT` | `15s` | Tiempo que tiene una llamada para enviar su mensaje completo. El mensaje se lee antes de la autenticación. Cuando se agota el tiempo, la llamada termina con `CANCELLED`. |
+| `GRPC_READ_TIMEOUT` | `15s` | Tiempo que tiene una llamada para enviar su mensaje completo. El mensaje se lee antes de la autenticación. Cuando se agota el tiempo, la llamada termina con `CANCELLED`. Con `GRPC_FILES`, también es el tiempo que tiene para llegar el resto de una subida. |
+| `GRPC_FILES` | `false` | Publica las operaciones que reciben una subida de archivo o que responden con un archivo, como métodos de streaming. Los interceptores unarios no se ejecutan para estos métodos. Consulta [Archivos y subidas](#archivos-y-subidas). |
+| `GRPC_WRITE_TIMEOUT` | `35s` | Tiempo que tiene un cliente para recibir el archivo con el que responde una llamada, de `1ms` a `5m`. Cuando se agota el tiempo, la llamada termina con `CANCELLED`. Solo se usa con `GRPC_FILES`. |
+| `GRPC_EVENTS` | `false` | Publica las operaciones que transmiten eventos, como métodos de streaming del servidor. Los interceptores unarios no se ejecutan para estos métodos. Consulta [Streams de eventos](#streams-de-eventos). |
 
 Al arrancar, el servicio comprueba esta configuración y se detiene si no puede funcionar. Por ejemplo, falla en producción sin TLS. El mensaje de error usa el idioma definido en `APP_LANGUAGE`.
 
 El servidor también limita lo que puede usar cualquier conexión, sin importar quién la abra. Los metadatos de la solicitud pueden ocupar como máximo 64 KiB. Una conexión tiene 10 segundos para completar su handshake. Una conexión que queda inactiva durante 5 minutos se cierra. Una conexión cuyos pings de keepalive llegan con más frecuencia que una vez cada 10 segundos también se cierra.
 
+`GRPC_FILES` y `GRPC_EVENTS` mantienen llamadas abiertas mientras sus clientes todavía pueden enviar. Por eso, cualquiera de las dos también hace que el servidor sea más estricto con lo que recibe, en todos los métodos:
+
+- La ventana de control de flujo de cada llamada queda fija en 64 KiB. Sin esta opción, gRPC deja que la ventana crezca con la velocidad de la conexión, hasta 16 MiB. Así, un cliente no puede hacer que el servidor retenga más de 64 KiB que la operación no leyó.
+- `GRPC_READ_TIMEOUT` también cubre el tiempo que un mensaje espera para decodificarse. Un mensaje que espera más se descarta junto con su llamada.
+- La cantidad de solicitudes que se decodifican a la vez también cuenta tres veces `GRPC_MAX_MESSAGE_BYTES` para cada solicitud. Con el valor por defecto de `GRPC_MAX_MESSAGE_ELEMENTS`, esto solo puede cambiar la cantidad cuando `GRPC_MAX_MESSAGE_BYTES` supera unos 8 MiB.
+
+Las opciones que se pasan con `grpcdovela.WithServerOptions` se aplican después y siguen teniendo prioridad, igual que antes.
+
 ### El contrato
 
-Cada operación se convierte en un método unario, con el nombre de su ID. Por ejemplo, `books.get` se convierte en `BooksGet`. Las operaciones que transmiten eventos, que son WebSockets, que responden con archivos o que reciben subidas de archivos quedan fuera. Una operación obsoleta se convierte en un método con `option deprecated = true`.
+Cada operación se convierte en un método unario, con el nombre de su ID. Por ejemplo, `books.get` se convierte en `BooksGet`. Los WebSockets quedan fuera. Las operaciones que responden con archivos o que reciben subidas de archivos también quedan fuera, salvo que `GRPC_FILES` esté definida, igual que las operaciones que transmiten eventos, salvo que `GRPC_EVENTS` esté definida. En esos casos se convierten en métodos de streaming (consulta [Archivos y subidas](#archivos-y-subidas) y [Streams de eventos](#streams-de-eventos)). Una operación obsoleta se convierte en un método con `option deprecated = true`.
 
 - **Mensaje de solicitud.** `<Method>Request` contiene los parámetros de ruta, de consulta y de encabezado como campos. El cuerpo JSON va en un campo llamado `body`. Un parámetro cuyo esquema es un objeto o un mapa se convierte en un campo `string`.
 - **Mensaje de respuesta.** El mensaje de respuesta es el tipo con nombre de la salida. Para un objeto sin nombre, es `<Method>Response`. Una salida que es un array se envuelve en un mensaje con un campo `items`. Cualquier otra salida se envuelve en un mensaje con un campo `value`. Una operación sin salida devuelve `google.protobuf.Empty`. Cuando una operación responde `null` y su salida lo permite, la operación devuelve el mensaje sin campos.
@@ -115,7 +203,20 @@ Cada operación se convierte en un método unario, con el nombre de su ID. Por e
 - **Números de campo.** Los números de campo se obtienen de un hash del nombre del campo. Agregar, quitar o reordenar campos nunca cambia los números de los demás campos. Por eso, el contrato sigue siendo compatible a medida que la aplicación crece, igual que la API HTTP. Es poco común que dos nombres de campo de un mismo mensaje reciban el mismo número. Ocurre en alrededor de un mensaje de cada 600 con 30 campos. Cuando ocurre, el servidor no arranca, y el error nombra los dos campos. Para corregirlo, cambia el nombre del campo nuevo. Un campo nuevo nunca puede tomar el número de un campo que los clientes ya usan. El servidor tampoco arranca cuando dos IDs de operación producen el mismo nombre de método, o cuando dos campos de un mismo mensaje producen el mismo nombre de campo.
 - **Nombres de mensajes.** Los objetos anidados que no tienen nombre propio se convierten en mensajes con el nombre de su posición, por ejemplo `CreateBookRequestBody`. Cuando dos esquemas distintos recibirían el mismo nombre, el segundo recibe un número, por ejemplo `Book2`. Los nombres no viajan por la red, así que los clientes existentes siguen funcionando. Sin embargo, el código generado a partir de un archivo `.proto` nuevo puede dar a ese mensaje otro nombre. Para evitarlo, da a los esquemas nombres distintos.
 
-Los archivos de certificado se vuelven a leer cuando cambian. El servidor los comprueba como mucho cada 10 segundos. El archivo de CA de `GRPC_CLIENT_CA_FILE` se lee una sola vez. Por eso, un certificado renovado, por ejemplo uno escrito por cert-manager o por un secreto montado, se sirve sin reiniciar. Si los archivos nuevos no se pueden cargar, el servidor mantiene el certificado anterior. Para servir TLS con tu propio `tls.Config`, usa `grpcdovela.WithTLSConfig(cfg)`.
+Los archivos de certificado se vuelven a leer cuando cambian. El servidor los comprueba como mucho cada 10 segundos. Por eso, un certificado renovado, por ejemplo uno escrito por cert-manager o por un secreto montado, se sirve sin reiniciar. Si los archivos nuevos no se pueden cargar, el servidor mantiene el certificado anterior. Para servir TLS con tu propio `tls.Config`, usa `grpcdovela.WithTLSConfig(cfg)`.
+
+El archivo de CA de `GRPC_CLIENT_CA_FILE` se lee una sola vez, al arrancar, salvo que `GRPC_CLIENT_CA_RELOAD` esté definida. Está desactivada por defecto porque ese archivo decide quién puede conectarse. Con `GRPC_CLIENT_CA_RELOAD=1m`, por ejemplo:
+
+- El servidor comprueba el archivo cuando se conecta un cliente, como mucho una vez por minuto. Un archivo que cambió se aplica a las conexiones que se abren después de la comprobación.
+- Un archivo que cambió se usa solo cuando se puede leer completo. Debe ser un archivo normal de 1 MiB como máximo. Debe contener al menos un certificado, todos los certificados deben poder leerse, y ningún bloque PEM puede estar cortado. Si no, el servidor mantiene las autoridades que tiene y registra un error en el log. El error se repite cada 10 minutos mientras el archivo en disco no sea el que está en uso.
+- Las mismas reglas se aplican al archivo con el que arranca el servidor. Un archivo que una recarga rechazaría detiene el arranque, y el error dice por qué. Sin esto, el servidor arrancaría y después rechazaría todas las versiones posteriores del archivo que tuvieran el mismo defecto, así que una autoridad que quitas seguiría siendo de confianza. Dos causas frecuentes son un certificado antiguo que Go no puede leer, y un comentario que contiene el texto `-----BEGIN`. Sin `GRPC_CLIENT_CA_RELOAD`, el arranque lee el archivo como antes y omite lo que no puede leer.
+- Un FIFO, un dispositivo o un directorio en esa ruta nunca se abre ni se lee. Si la lectura del archivo no termina, por ejemplo en un montaje de red que no responde, las conexiones que llegan la esperan 2 segundos como máximo. Después se aceptan con las autoridades en uso, y el servidor registra un error en el log.
+- Reemplaza el archivo con un renombrado, como hace Kubernetes con los secretos, y móntalo en modo de solo lectura.
+- Una conexión que ya está abierta no se vuelve a verificar. Por eso, el servidor cierra cada conexión después de una hora, a la que gRPC suma hasta un 10 % al azar, y da 30 segundos a sus llamadas para terminar. Los clientes se vuelven a conectar solos. Así, una autoridad que quitas deja de poder usarse después de, como mucho, el intervalo de recarga más 66 minutos y 30 segundos.
+- Ese límite es el `MaxConnectionAge` de los parámetros de keepalive de gRPC. **Si tu aplicación pasa sus propios `grpc.KeepaliveParams` con `grpcdovela.WithServerOptions`, ese valor reemplaza por completo los parámetros del transporte.** En ese caso, las conexiones se cierran solo si tu valor define `MaxConnectionAge` y `MaxConnectionAgeGrace`. Define ahí también `MaxConnectionIdle`, que el transporte fija en 5 minutos. El transporte no puede ver esa opción, así que no registra nada en el log. Para cortar todas las conexiones a la vez, reinicia el servicio.
+- Las sesiones TLS no se reanudan, así que cada conexión nueva se verifica con el archivo actual.
+
+Esta opción no tiene efecto con `grpcdovela.WithTLSConfig`, ni sin `GRPC_CLIENT_CA_FILE`. El servicio registra una advertencia en los dos casos.
 
 `grpcdovela.New` es el constructor de bajo nivel. No conoce el servicio, así que no aplica la configuración que `Setup` obtiene del servicio. No exige TLS en producción. Trata un `GRPC_REFLECTION` sin definir como desactivado. Escribe sus errores en inglés. Usa `Setup` siempre que sea posible.
 
@@ -125,6 +226,84 @@ Los clientes pueden obtener el contrato de dos formas:
 - **Un archivo `.proto`.** `grpcdovela.Proto(srv, settings)` devuelve un archivo `.proto` para `protoc` o `buf`. La reflexión sirve el mismo archivo como `bookstore/v1/service.proto`, que es el nombre del paquete con barras. Escribe el archivo desde un test o un comando pequeño, y genera los clientes a partir de él.
 
 El servicio de salud estándar (`grpc.health.v1.Health`) responde con el resultado de las comprobaciones de disponibilidad. Responde para el servicio `""` y para el nombre completo del servicio, por ejemplo `bookstore.v1.BookstoreService`. Un `Check` para otro nombre recibe `NOT_FOUND`, y un `Watch` para otro nombre recibe el estado `SERVICE_UNKNOWN`. El servicio de salud no necesita credenciales. Por eso, todas sus llamadas comparten un mismo resultado, que se actualiza como mucho una vez por segundo. Como máximo puede haber 100 streams `Watch` abiertos a la vez. Quienes observan se enteran de los cambios en unos 6 segundos, porque el estado se comprueba cada 5 segundos a partir de un resultado que tiene como mucho un segundo. Quienes observan reciben `NOT_SERVING` cuando el servidor se apaga.
+
+#### Archivos y subidas
+
+Con `GRPC_FILES=true`, una operación que recibe una [subida de archivo](CONVENTIONS.md#subidas-de-archivos) o que responde con un [archivo](CONVENTIONS.md#archivos) se convierte en un método de streaming. El archivo viaja en partes, así que su tamaño no depende de `GRPC_MAX_MESSAGE_BYTES`. Publicar estas operaciones nunca cambia el método ni los mensajes de otra operación.
+
+```proto
+// Una operación que recibe una subida: el cliente envía uno o más mensajes.
+rpc ReportsImport(stream ReportsImportRequest) returns (Report);
+// Una operación que responde con un archivo: el servidor envía uno o más mensajes.
+rpc ReportsExport(ReportsExportRequest) returns (stream ReportsExportResponse);
+// Las dos cosas a la vez.
+rpc ReportsConvert(stream ReportsConvertRequest) returns (stream ReportsConvertResponse);
+
+message ReportsImportRequest {
+  // ... los parámetros, como en cualquier operación ...
+  ReportsImportRequestBody body = 176224;
+}
+
+message ReportsImportRequestBody {
+  optional bytes data = 202946;          // el contenido, o una parte
+  optional string content_type = 129257; // uno de los tipos de contenido de la operación
+  optional string name = 123189;         // el nombre del archivo, opcional
+}
+
+message ReportsExportResponse {
+  optional bytes data = 202946;          // una parte del contenido
+  optional string content_type = 129257; // en el primer mensaje
+  optional string name = 123189;         // en el primer mensaje, cuando el archivo tiene nombre
+  optional string content_encoding = 106144; // en el primer mensaje, cuando el contenido está codificado
+}
+```
+
+- **Enviar una subida.** Envía los parámetros, `body.content_type` y `body.name` en el primer mensaje. Envía el contenido en `body.data` del primer mensaje, o en los mensajes siguientes, en orden. De los mensajes posteriores al primero solo se lee `body.data`. Las partes de 16 a 64 KiB funcionan bien, y cada mensaje debe caber en `GRPC_MAX_MESSAGE_BYTES`. Cierra el envío cuando el archivo esté completo. Una operación que recibe una subida y responde con JSON devuelve su mensaje de respuesta habitual.
+- **Recibir un archivo.** El primer mensaje contiene `content_type` y, cuando el archivo tiene nombre, `name`. Cada mensaje contiene una parte del contenido. Une las partes en orden. Hoy una parte tiene como máximo 32 KiB, pero no dependas de ese tamaño. Un archivo vacío es un mensaje sin `data`. El archivo está completo solo cuando la llamada termina con `OK`. Descarta lo que recibiste cuando la llamada termina con otro estado. Una respuesta sin archivo, como `204`, termina con `OK` y sin mensajes. Los encabezados de la respuesta llegan como metadatos de encabezado antes de la primera parte.
+- **Contenido codificado.** Un handler puede responder contenido que ya está comprimido y definir `Content-Encoding` (consulta [Archivos](CONVENTIONS.md#archivos)). En ese caso, el primer mensaje contiene ese valor en `content_encoding`, por ejemplo `gzip`. El contenido unido está codificado con él, así que decodifícalo antes de usarlo. El campo no está cuando el contenido no está codificado. Esto es independiente de la compresión de mensajes de gRPC, que no requiere nada de tu parte. El mensaje de una subida no tiene este campo: una subida codificada se rechaza, igual que por HTTP.
+- **Límites.** Los límites son los de HTTP, y no hay una opción de tamaño para gRPC. Una subida está limitada por `HTTP_MAX_BODY_BYTES` (`RESOURCE_EXHAUSTED`, con el motivo `body_too_large`), y un archivo por `HTTP_MAX_FILE_BYTES`. Los dos cuentan en el presupuesto de memoria para cuerpos (`HTTP_BODY_MEMORY`), que comparten con los cuerpos y los archivos de HTTP. Si no hay lugar en él, la llamada termina con `UNAVAILABLE` (`overloaded`). Fuera del presupuesto, gRPC retiene una parte de una subida que está llegando y, por un momento, una segunda copia de esa parte, las dos después de la autenticación. También retiene como máximo 96 KiB de un archivo que está saliendo. `GRPC_MAX_MESSAGE_BYTES` limita cada parte, no el archivo, así que no hace falta aumentarla.
+- **Velocidad de una subida.** La ventana de una llamada está fija en 64 KiB, así que un cliente envía como máximo 64 KiB de una subida por cada ida y vuelta al servidor, sin importar su ancho de banda. El resto de una subida tiene un solo `GRPC_READ_TIMEOUT` en total. Por eso, la subida más grande es aproximadamente `GRPC_READ_TIMEOUT` dividido por el tiempo de ida y vuelta, por 64 KiB. Con el valor por defecto de 15 segundos, son unos 19 MiB con 50 ms (300 idas y vueltas) y unos 6 MiB con 150 ms (100 idas y vueltas). Una subida más grande termina con `CANCELLED` y `400 body_timeout`, incluso cuando `HTTP_MAX_BODY_BYTES` la permite y HTTP la acepta. Para subidas más grandes desde clientes lejanos, aumenta `GRPC_READ_TIMEOUT`. También es el tiempo que tiene cada llamada para enviar su primer mensaje antes de la autenticación, así que auméntalo solo lo necesario. La misma ventana se aplica a la solicitud de todos los demás métodos cuando `GRPC_FILES` está activada. Esto importa solo para mensajes de más de 64 KiB.
+- **Claves de idempotencia.** Una `idempotency-key` funciona igual que por HTTP (consulta [Idempotencia](IDEMPOTENCY.md)). Para un archivo que el almacén guarda, hasta 1 MiB, la respuesta se guarda antes de enviar el archivo. Así, un cliente que lee despacio, o al que `GRPC_WRITE_TIMEOUT` corta, recibe el archivo guardado cuando reintenta con la misma clave, y la operación no se ejecuta otra vez. Ese archivo se envía desde una copia que cuenta en el presupuesto de memoria. Si no hay lugar para la copia, la llamada termina con `UNAVAILABLE` (`overloaded`), y el reintento recibe el archivo. Un archivo más grande no se guarda, ni por gRPC ni por HTTP, y un reintento ejecuta la operación otra vez.
+- **Un límite de memoria.** Define `MEMORY_LIMIT` o `HTTP_BODY_MEMORY`. Sin un límite de memoria conocido no hay presupuesto, ni por gRPC ni por HTTP, y el transporte registra una advertencia al arrancar.
+- **Antes de la autenticación.** El servidor lee solo el primer mensaje antes de autenticar a quien llama, dentro de los límites de cualquier llamada. Pide el resto de la subida después de los límites de solicitudes, de la autenticación y de la comprobación del tipo de contenido. Una llamada rechazada nunca hace que el servidor reciba un segundo mensaje.
+- **Plazos.** El resto de una subida debe llegar dentro de `GRPC_READ_TIMEOUT`, contado desde el momento en que el servidor lo pide. Si no, la operación registra `400 body_timeout`. Un cliente tiene `GRPC_WRITE_TIMEOUT` para recibir un archivo. En los dos casos, la llamada termina con `CANCELLED`. Hasta entonces, un cliente que se detiene conserva el lugar de su archivo en el presupuesto y su lugar entre las solicitudes en curso: 15 y 35 segundos por defecto. Una conexión puede tener `GRPC_MAX_CONCURRENT_STREAMS` llamadas así, igual que por HTTP/2. Protege estas operaciones como proteges los endpoints de archivos por HTTP, con autenticación, límites de solicitudes y `HTTP_MAX_IN_FLIGHT`.
+- **Metadatos.** El tipo de contenido y el nombre de una subida salen solo del primer mensaje. Los metadatos, como `content-disposition`, nunca los definen. El tipo de contenido y el nombre de un archivo viajan en los mensajes, no como metadatos. `File.Inline` no se envía.
+- **Interceptores.** Para gRPC, estos métodos son streams, así que **los interceptores unarios no se ejecutan para ellos**. Si un interceptor unario de tu aplicación impone algo, como una autorización propia o un registro de auditoría, agrega un interceptor de streams que imponga lo mismo antes de definir `GRPC_FILES`. Si no, los métodos de subida y de archivo se publican sin eso. La autenticación, los scopes y los límites de solicitudes de Dovela no se ven afectados, porque se ejecutan dentro de la operación. gRPC informa al servidor de los interceptores unarios solo cuando llega una llamada unaria, así que el servidor registra un aviso en su primera llamada unaria, y no al arrancar. Los interceptores de streams que se pasan con `grpcdovela.WithServerOptions` se ejecutan para estos métodos. Un interceptor debe conservar el contexto de la llamada, o uno derivado de él. El transporte usa ese contexto para terminar una llamada cuyo cliente se detiene, y rechaza la llamada con `INTERNAL` cuando encuentra otro.
+
+#### Streams de eventos
+
+Con `GRPC_EVENTS=true`, una operación que [transmite eventos](REALTIME.md) se convierte en un método de streaming del servidor. El cliente envía un mensaje con los parámetros, y el servidor envía un mensaje por cada evento. Publicar estas operaciones nunca cambia el método ni los mensajes de otra operación, y activar o desactivar `GRPC_FILES` no cambia el nombre de sus mensajes.
+
+```proto
+rpc BooksWatchStock(BooksWatchStockRequest) returns (stream BooksWatchStockEvent);
+
+message BooksWatchStockRequest {
+  optional string last_event_id = 249492 [json_name = "Last-Event-ID"]; // el parámetro de la operación
+}
+
+message BooksWatchStockEvent {
+  optional string id = 30895;    // la posición del evento
+  optional string event = 69676; // su nombre
+  StockChange data = 202946;     // con el tipo de la salida de la operación
+}
+```
+
+| Mensaje | Significado |
+|---|---|
+| Con `event`, y con `data` cuando el evento tiene datos | Un evento. `event` es `message` cuando el evento no tiene nombre. |
+| Solo con `id` | Una posición desde la que se puede continuar. Guárdala, igual que el `id` de un evento. |
+| Con `event` igual a `dovela.reset` | Se perdieron eventos. Carga el estado otra vez, y guarda el `id` si lo hay. |
+| Sin campos | Un latido, que se envía cada `HTTP_STREAM_HEARTBEAT` cuando no hay eventos. Ignóralo. |
+
+- **Reconexión.** Los clientes gRPC no reconectan un stream por sí mismos. Guarda el último `id` que recibes. Cuando la llamada termina con `UNAVAILABLE`, o porque se perdió la conexión, espera un tiempo al azar entre 1 y 5 segundos. Después llama otra vez con el valor guardado en `last_event_id`. Espera más después de cada intento que falla. Para que funcione, la operación debe declarar el parámetro `Last-Event-ID` (consulta [Reanudación y reinicios](REALTIME.md#reanudación-y-reinicios)).
+- **Finales previstos.** Un stream termina con `UNAVAILABLE` después de aproximadamente `HTTP_STREAM_MAX_DURATION` y cuando el servidor se detiene. Con `GRPC_CLIENT_CA_RELOAD`, el servidor también cierra cada conexión después de aproximadamente una hora, y sus streams terminan con ella.
+- **Límites.** Cada stream ocupa uno de los `HTTP_MAX_STREAMS` y de los `HTTP_MAX_STREAMS_PER_CLIENT`, que comparte con los streams por HTTP. También ocupa una de las `GRPC_MAX_CONCURRENT_STREAMS` de su conexión mientras está abierto. Por eso, un cliente con muchos streams en una conexión tiene menos llamadas disponibles en ella. Aumenta ese valor, o usa otra conexión para los streams.
+- **Clientes lentos.** Un cliente que no lee solo demora su propio stream. En el servidor esperan como máximo 64 KiB de eventos, y gRPC retiene como máximo 64 KiB y un mensaje más. El servidor envía de una vez todo lo que espera y le da a gRPC 15 segundos para tomarlo por completo. Si gRPC no puede, la llamada se cancela. Por eso, un cliente que lee menos de unos 64 KiB en 15 segundos mientras siguen llegando eventos también se corta, aunque nunca deje de leer. Lo que retiene gRPC se libera cuando el cliente lo lee o cuando se cierra su conexión.
+- **Apagado.** Los streams terminan en cuanto el servidor se detiene, pero gRPC espera a que cada cliente lea lo que ya se le envió. Por eso, un cliente que no lee puede hacer que el apagado dure todo `HTTP_SHUTDOWN_TIMEOUT`. Después, el transporte cierra las conexiones, y `ListenAndServe` devuelve un error.
+- **Parámetros.** Los parámetros y los metadatos de una llamada están limitados en conjunto a 32 KiB, igual que por HTTP, porque un stream abierto los conserva. Una llamada más grande termina con `RESOURCE_EXHAUSTED` (`headers_too_large`). Un parámetro de encabezado con caracteres de control, como un salto de línea, la termina con `INVALID_ARGUMENT` (`invalid_input`). Los métodos que no son streams de eventos no tienen estos dos límites.
+- **Credenciales.** Se comprueban antes de enviar nada, y otra vez cada 30 segundos. Un stream cuya clave o cuyo token ya no es válido termina con `UNAUTHENTICATED`, o con `PERMISSION_DENIED` cuando una clave con nombre perdió un alcance que exige la operación.
+- **Datos que no caben.** Un evento que no se puede escribir como dice el contrato, por ejemplo con una fecha fuera del rango de `Timestamp` o un ID que no es UTF-8 válido, termina la llamada con `INTERNAL`, y el stream se registra como `error`. El log dice qué campo está mal, sin su valor.
+- **Interceptores.** Todo lo que [Archivos y subidas](#archivos-y-subidas) dice sobre los interceptores también vale para estos métodos. **Los interceptores unarios no se ejecutan para ellos.** Agrega un interceptor de streams para lo que imponga tu aplicación antes de definir `GRPC_EVENTS`. Si un interceptor le da un plazo al contexto, la llamada termina con `DEADLINE_EXCEEDED` cuando se agota, o con `CANCELLED` hasta un segundo después cuando el cliente no lee.
 
 ### Llamadas
 
@@ -153,6 +332,30 @@ El servicio de salud estándar (`grpc.health.v1.Health`) responde con el resulta
 El plazo (deadline) del cliente se convierte en el plazo de la solicitud. Cuando el cliente cancela una llamada, la operación también se cancela.
 
 Algunas llamadas no pueden convertirse en una solicitud, por ejemplo cuando un parámetro no es válido o falta un parámetro de ruta. Estas llamadas terminan con `INVALID_ARGUMENT` antes de que se ejecute la operación. Un panic, o una respuesta que no coincide con el esquema de la operación, termina la llamada con `INTERNAL`. El error se registra en el log junto con la operación. La conexión sigue atendiendo las demás llamadas.
+
+Un método con una subida o con un archivo ([`GRPC_FILES`](#archivos-y-subidas)) termina así:
+
+| Resultado | Código gRPC |
+|---|---|
+| El archivo se envió, o la respuesta no tiene archivo (`204`) | `OK` |
+| Un problema, también después de enviar partes de un archivo | El código de su estado, con los mismos detalles de error |
+| El envío del archivo falló en el servidor, por ejemplo por un pánico en un interceptor | `INTERNAL` |
+| Una parte de una subida supera `GRPC_MAX_MESSAGE_BYTES` | `RESOURCE_EXHAUSTED`. La operación registra `413 body_too_large`. |
+| La llamada terminó sin ningún mensaje | `INVALID_ARGUMENT`. En un método sin subida, gRPC mismo responde `INTERNAL`. |
+| El cliente se fue, no envió a tiempo el resto de su subida, o no leyó a tiempo su archivo | `CANCELLED` |
+| El servidor no deja que el transporte llame a la operación | `UNIMPLEMENTED` |
+
+Un método que transmite eventos ([`GRPC_EVENTS`](#streams-de-eventos)) termina así. La primera columna tiene el valor de `stream_end` en el log de acceso:
+
+| Resultado | Código gRPC |
+|---|---|
+| `done`: la operación envió todos sus eventos | `OK` |
+| El stream no empezó: un problema, como `429 too_many_streams` o `503 overloaded` | El código de su estado, con los mismos detalles de error |
+| `error`, `credentials` | El código del problema, con los mismos detalles de error |
+| `max_duration`, `shutdown` | `UNAVAILABLE`. Llama otra vez para continuar. |
+| `slow`: el cliente no leyó a tiempo | `CANCELLED` |
+| `client`: el cliente canceló la llamada, o se agotó su plazo | `CANCELLED` o `DEADLINE_EXCEEDED` |
+| `error`: un evento no coincide con el contrato, o un interceptor entró en pánico al enviar un evento | `INTERNAL` |
 
 ## Mensajería: outbox, relay y consumidor
 

@@ -81,7 +81,8 @@
     <p class="side-empty filter-empty" hidden>{{.T "nav.noMatch"}}</p>
   </nav>
   <div class="side-foot">
-    <a href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}OpenAPI 3.1</a>
+    <a href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}OpenAPI 3.1</a>{{if .AsyncAPI}}
+    <a href="{{.Prefix}}/asyncapi.json?download=1" download>{{.Icon "download"}}AsyncAPI 3.0</a>{{end}}
     <a href="{{.Prefix}}/manifest.json" download>{{.Icon "download"}}{{.T "nav.manifest"}}</a>
   </div>
 </aside>

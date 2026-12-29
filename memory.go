@@ -543,6 +543,19 @@ func (g *bodyGuard) InMemory() ([]byte, bool, error) {
 	return m.Take(), true, nil
 }
 
+// countUnread takes room for what is in memory and was not read, which stays
+// there for as long as the request does.
+func (g *bodyGuard) countUnread() error {
+	m, ok := g.rc.(*membody.Reader)
+	if !ok || m.Len() == 0 {
+		return nil
+	}
+	if err := g.reserve(g.read + int64(m.Len())); err != nil {
+		return g.refuse(err)
+	}
+	return nil
+}
+
 func (g *bodyGuard) Close() error { return g.rc.Close() }
 
 // reserve takes room in the budget for need bytes in all, a granule at a

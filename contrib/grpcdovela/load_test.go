@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/LautaroTiamat/dovela/live"
 )
 
 func loadSettings(t *testing.T) (time.Duration, int) {
@@ -220,4 +223,61 @@ func TestLoad(t *testing.T) {
 		buf := make([]byte, 1<<16)
 		t.Errorf("goroutines leaked:\n%s", buf[:runtime.Stack(buf, true)])
 	}
+}
+
+// TestLoadEvents keeps a few hundred streams of events open over four
+// connections, fed by one hub that publishes faster than some of them read:
+// every client gets every event, in order.
+func TestLoadEvents(t *testing.T) {
+	const streams, events = 300, 400
+	before := runtime.NumGoroutine()
+	hub := live.NewHub[any](live.WithHistory(2 * events))
+	f := &feed{watch: func(r *http.Request) (ticks, error) { return hub.Subscribe(r.Context(), "", "a"), nil }}
+	s := feedSettings()
+	s.HTTP.MaxStreamsPerClient = 0
+	h, addr := startTCP(t, f.server(t, s), Settings{Events: true})
+	conns := make([]*grpc.ClientConn, 4)
+	for i := range conns {
+		conns[i] = dialTCP(t, addr)
+	}
+	var wg sync.WaitGroup
+	began := time.Now()
+	for i := range streams {
+		stream := h.listen(withKey(t.Context()), conns[i%len(conns)], "FeedWatch", `{"topic": "a"}`)
+		wg.Go(func() {
+			for n := 0; n < events; {
+				m, err := h.next(stream, "FeedWatch")
+				if err != nil {
+					t.Errorf("stream %d after %d events: %v", i, n, err)
+					return
+				}
+				if !strings.Contains(m, `"data"`) {
+					continue
+				}
+				if !strings.Contains(m, fmt.Sprintf(`"n":%d}`, n)) {
+					t.Errorf("stream %d: event %d is %s", i, n, m)
+					return
+				}
+				if n++; i%10 == 0 && n%20 == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		})
+	}
+	for hub.Subscribers() < streams {
+		time.Sleep(time.Millisecond)
+	}
+	for i := range events {
+		if err := hub.Publish(t.Context(), "a", "", tick{N: int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wg.Wait()
+	t.Logf("%d events to %d streams in %v", events, streams, time.Since(began).Round(time.Millisecond))
+	_ = hub.Close()
+	for _, conn := range append(conns, h.conn) {
+		_ = conn.Close()
+	}
+	f.reasons(t, streams)
+	sameGoroutines(t, before+2) // the server that listens
 }

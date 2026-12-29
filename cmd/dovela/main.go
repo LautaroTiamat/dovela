@@ -12,6 +12,7 @@
 //	dovela check     like generate, but only verifies that the generated code is up to date (for CI)
 //	dovela build     generate, then run `go build` with the remaining arguments
 //	dovela openapi   print the OpenAPI 3.1 document
+//	dovela asyncapi  print the AsyncAPI 3.0 document of the event streams and the WebSockets
 //	dovela diagram   print a diagram (flow, sequence, er, architecture) as SVG or Mermaid
 //	dovela rules     list the rules Dovela enforces
 //	dovela version   print the Dovela version
@@ -33,6 +34,7 @@ import (
 
 	"github.com/LautaroTiamat/dovela"
 	"github.com/LautaroTiamat/dovela/internal/analyzer"
+	"github.com/LautaroTiamat/dovela/internal/asyncapi"
 	"github.com/LautaroTiamat/dovela/internal/codegen"
 	"github.com/LautaroTiamat/dovela/internal/config"
 	"github.com/LautaroTiamat/dovela/internal/diagram"
@@ -67,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdBuild(rest, stdout, stderr)
 	case "openapi":
 		err = cmdOpenAPI(rest, stdout, stderr)
+	case "asyncapi":
+		err = cmdAsyncAPI(rest, stdout, stderr)
 	case "diagram":
 		err = cmdDiagram(rest, stdout, stderr)
 	case "rules":
@@ -109,12 +113,13 @@ Commands:
   check      verify the rules and that generated code is up to date (for CI)
   build      generate, then run "go build" with the remaining arguments
   openapi    print the OpenAPI 3.1 document
+  asyncapi   print the AsyncAPI 3.0 document of the event streams and the WebSockets
   diagram    print a diagram: flow <endpoint-id>, sequence <endpoint-id>, er, architecture
   rules      list the rules Dovela enforces
   version    print the Dovela version
 
-init, generate, check, openapi and diagram accept -C <dir> to run inside another
-directory of the module; build accepts it as its first argument.
+init, generate, check, openapi, asyncapi and diagram accept -C <dir> to run inside
+another directory of the module; build accepts it as its first argument.
 `)
 }
 
@@ -366,6 +371,26 @@ func cmdOpenAPI(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	spec, err := openapi.Generate(res.Manifest)
+	if err != nil {
+		return err
+	}
+	return emit(*outFile, spec, stdout)
+}
+
+// cmdAsyncAPI prints the AsyncAPI document of the event streams and the
+// WebSockets. An application without any gets a document without channels.
+func cmdAsyncAPI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("asyncapi", flag.ContinueOnError)
+	dir := dirFlag(fs)
+	outFile := fs.String("o", "", "write to `file` instead of standard output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	res, err := analyze(*dir, stderr)
+	if err != nil {
+		return err
+	}
+	spec, err := asyncapi.Generate(res.Manifest)
 	if err != nil {
 		return err
 	}

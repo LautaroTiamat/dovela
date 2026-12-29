@@ -36,6 +36,12 @@ func (c *contract) fromJSON(m protoreflect.Message, v any) error {
 	return nil
 }
 
+// valueError is a value that its field cannot hold. The problem is the text
+// after the value, for a log that must not have it (withoutData).
+type valueError struct{ value, problem string }
+
+func (e *valueError) Error() string { return e.value + " " + e.problem }
+
 func (c *contract) setField(m protoreflect.Message, fd protoreflect.FieldDescriptor, raw any) error {
 	switch {
 	case fd.IsList():
@@ -122,7 +128,7 @@ func (c *contract) fillValue(fd protoreflect.FieldDescriptor, v protoreflect.Val
 		if err := ts.CheckValid(); err != nil {
 			// A Timestamp holds 0001-01-01 to 9999-12-31; RFC 3339 also
 			// writes year 0000 and offsets that move a date outside it.
-			return fmt.Errorf("%s is outside the dates a Timestamp holds (0001-01-01 to 9999-12-31)", s)
+			return &valueError{s, "is outside the dates a Timestamp holds (0001-01-01 to 9999-12-31)"}
 		}
 		m.Set(fd.Message().Fields().ByName("seconds"), protoreflect.ValueOfInt64(ts.Seconds))
 		m.Set(fd.Message().Fields().ByName("nanos"), protoreflect.ValueOfInt32(ts.Nanos))
@@ -200,11 +206,11 @@ func scalarFromJSON(fd protoreflect.FieldDescriptor, raw any) (protoreflect.Valu
 		if n, ok := raw.(json.Number); ok {
 			i, err := strconv.ParseInt(string(n), 10, 64)
 			if err != nil {
-				return protoreflect.Value{}, fmt.Errorf("%s is not a 64-bit integer", n)
+				return protoreflect.Value{}, &valueError{string(n), "is not a 64-bit integer"}
 			}
 			if fd.Kind() == protoreflect.Int32Kind {
 				if i < math.MinInt32 || i > math.MaxInt32 {
-					return protoreflect.Value{}, fmt.Errorf("%d does not fit 32 bits", i)
+					return protoreflect.Value{}, &valueError{strconv.FormatInt(i, 10), "does not fit 32 bits"}
 				}
 				return protoreflect.ValueOfInt32(int32(i)), nil
 			}
@@ -214,7 +220,7 @@ func scalarFromJSON(fd protoreflect.FieldDescriptor, raw any) (protoreflect.Valu
 		if n, ok := raw.(json.Number); ok {
 			u, err := strconv.ParseUint(string(n), 10, 64)
 			if err != nil {
-				return protoreflect.Value{}, fmt.Errorf("%s is not an unsigned 64-bit integer", n)
+				return protoreflect.Value{}, &valueError{string(n), "is not an unsigned 64-bit integer"}
 			}
 			return protoreflect.ValueOfUint64(u), nil
 		}

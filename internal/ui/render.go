@@ -44,6 +44,8 @@ type page struct {
 	Groups    []tagGroup
 	Simulable bool
 	Header    string
+	// AsyncAPI reports that the docs serve an AsyncAPI document.
+	AsyncAPI bool
 
 	// The reader and what they may do. Reader is nil for the access key.
 	Reader        *Reader
@@ -92,6 +94,7 @@ func (d *docs) page(r *http.Request, s *session, titleKey, active string) *page 
 		Header: d.cfg.APIKeyHeader,
 	}
 	p.KeyLogin, p.SSO = d.cfg.AccessKey != "", d.cfg.SignIn != nil
+	p.AsyncAPI = d.asyncapi != nil
 	if s != nil {
 		p.CSRF = maskToken(s.csrf)
 		p.Reader = s.reader
