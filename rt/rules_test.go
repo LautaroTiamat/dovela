@@ -435,4 +435,39 @@ func TestElementLoopCost(t *testing.T) {
 	if ran := loop(v, "body", invalid); ran != 0 {
 		t.Errorf("%d elements checked after the limit", ran)
 	}
+
+	// Elements that share a path: the first problem is kept, and the loop
+	// ends after 100 more, not after the 200 000 elements.
+	deep := strings.Repeat("k", maxPath)
+	v = &Violations{}
+	if ran := loop(v, deep, invalid); ran != 1+maxViolations || v.Len() != 1 || v.fields[0].Field != deep+"…" {
+		t.Errorf("%d elements checked under one path, %d problems", ran, v.Len())
+	}
+	if ran := loop(v, "body", invalid); ran != 0 {
+		t.Errorf("%d elements checked after the limit of repeated paths", ran)
+	}
+	// The problems of other fields are still recorded.
+	if v.Add("other", "min", "m"); v.Len() != 2 {
+		t.Errorf("%d problems", v.Len())
+	}
+	// The values of a map whose keys start with the same 64 bytes.
+	v = &Violations{}
+	c1, ran := v.Elem(), 0
+	for i := range 1000 {
+		if v.Full() {
+			break
+		}
+		ran++
+		Gt(c1, "", 0, 0)
+		v.Take(c1, Key("prices", strings.Repeat("p", 65+i%7)))
+	}
+	if ran != 1+maxViolations || v.Len() != 1 {
+		t.Errorf("%d values checked under keys with one prefix, %d problems", ran, v.Len())
+	}
+	// Problems that are kept do not count: 99 elements with a problem each,
+	// and the loop goes on.
+	v = &Violations{}
+	if ran := loop(v, "body", invalid[:maxViolations-1]); ran != maxViolations-1 || v.Full() {
+		t.Errorf("%d elements checked, full %v", ran, v.Full())
+	}
 }

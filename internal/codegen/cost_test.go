@@ -39,6 +39,8 @@ type Node struct {
 	Name string ~json:"name" validate:"max=5"~
 	// Kids of it.
 	Kids map[string]Node ~json:"kids"~
+	// Vals of it.
+	Vals []int ~json:"vals" validate:"each,gt=0"~
 }
 
 // Branch is a tree of lists.
@@ -135,6 +137,7 @@ func TestCost(t *testing.T) {
 		{"18 times 4900 lists inside one another", "{\"trees\":[" + strings.TrimSuffix(strings.Repeat(chain("{\"kids\":[", "]}", 4900, "{}") + ",", 18), ",") + "]}", 204},
 		{"rules for the values of a map under a long key, all broken", "{\"m\":{\"" + long + "\":{" + inner(6500, p64, "0") + "}}}", 400},
 		{"the same under an address with a long zone", "{\"t\":{\"fe80::1%" + long + "\":{" + inner(6500, p64, "0") + "}}}", 400},
+		{"500 000 invalid numbers under a path that is not extended", "{\"tree\":" + chain("{\"kids\":{\"" + k64 + "\":", "}}", 15, "{\"vals\":[" + strings.TrimSuffix(strings.Repeat("0,", 500000), ",") + "]}") + "}", 400},
 	}
 	for _, c := range cases {
 		var alloc uint64

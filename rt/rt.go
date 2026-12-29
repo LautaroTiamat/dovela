@@ -59,9 +59,10 @@ var (
 // Violations accumulates input problems so that a client sees all of them in a
 // single response instead of fixing one field per round trip.
 type Violations struct {
-	fields []fault.FieldError
-	sums   []uint64 // of the Field of each of the fields, see Add
-	lang   string
+	fields  []fault.FieldError
+	sums    []uint64 // of the Field of each of the fields, see Add
+	repeats int      // problems of elements that were not kept, see Take
+	lang    string
 }
 
 // pathSeed makes the sums of the paths differ from one process to another.

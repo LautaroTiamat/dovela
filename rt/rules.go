@@ -13,10 +13,13 @@ import (
 
 // ───────────────────────────── Elements ─────────────────────────────
 
-// Full reports whether v holds as many problems as it keeps (100). Generated
-// code stops the checks of the elements of a list or a map then: no later
-// problem would be recorded.
-func (v *Violations) Full() bool { return len(v.fields) >= maxViolations }
+// Full reports whether v holds as many problems as it keeps (100), or 100
+// problems of elements were not kept because their path already had one (see
+// Take). Generated code stops the checks of the elements of a list or a map
+// then: no later problem would be recorded, or too few of them are.
+func (v *Violations) Full() bool {
+	return len(v.fields) >= maxViolations || v.repeats >= maxViolations
+}
 
 // Elem returns an empty collector with the language of v. Generated code
 // gives it, with the field "", to the checks of the elements of one list or
@@ -25,11 +28,21 @@ func (v *Violations) Elem() *Violations { return &Violations{lang: v.lang} }
 
 // Take moves the problem of e, if it has one, to v under field, and empties e.
 // A collector only sees the field "", so it holds one problem at most.
+//
+// Elements can share a path: the key of a map is cut to 64 bytes, and a path
+// is not extended from 1024 bytes on. v keeps one problem for each path, so
+// such elements never fill it, and a body could make a loop check hundreds of
+// thousands of them for one line of the response. Take counts the problems
+// that v did not keep, and Full ends the loops after 100.
 func (v *Violations) Take(e *Violations, field string) {
 	if len(e.fields) == 0 {
 		return
 	}
+	kept := len(v.fields)
 	v.Add(field, e.fields[0].Rule, e.fields[0].Message)
+	if len(v.fields) == kept {
+		v.repeats++
+	}
 	e.fields = e.fields[:0]
 }
 

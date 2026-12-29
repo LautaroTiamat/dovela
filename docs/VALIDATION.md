@@ -89,7 +89,7 @@ type NewArticle struct {
 - `each` works in body types at any depth, on the body field itself, on list parameters and in the messages of a WebSocket. It does not apply to `[]byte`, which is one base64 string in JSON.
 - There are no rules for the keys of a map.
 
-The loop over the elements of a level of `each` stops once 100 problems are recorded. Problems are counted by their path, and a key is cut to 64 bytes there, so the values of a map whose keys start with the same 64 bytes count as one problem. A valid element that is not a struct costs only its rules: no text is built for it. For an element that is a struct, its path is built before its fields are checked. A list of structs in a tag without `each` is checked to its end, as in earlier releases.
+The loop over the elements of a level of `each` stops once 100 problems are recorded. Problems are counted by their path, and a key is cut to 64 bytes there, so the values of a map whose keys start with the same 64 bytes count as one problem. The loop also stops once 100 elements had a problem that was not recorded because their path already had one. A valid element that is not a struct costs only its rules: no text is built for it. For an element that is a struct, its path is built before its fields are checked. A list of structs in a tag without `each` is checked to its end, as in earlier releases.
 
 **`unique` needs a bound.** The comparison holds the elements in memory, so a list with `unique` must declare `max` or `len` in the same level. A list that is longer than its bound is reported with that rule and is not compared. An array needs no bound. Two strings are equal when their bytes are equal, so `"a"` and `"A"` are different.
 
