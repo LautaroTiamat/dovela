@@ -123,7 +123,8 @@ type Server struct {
 	// limit per caller (nil when off), and when a failure of the shared rate
 	// limiter was last logged.
 	breakers      *resil.Set
-	streams       streamSet // the event streams open (events.go)
+	streams       streamSet      // the event streams open (events.go)
+	invoked       invokedStreams // the ones of InvokeStream (transport_stream.go)
 	callerGate    *limitGate
 	limiterWarned atomic.Int64
 
@@ -501,6 +502,7 @@ const closeWait = 3 * time.Second
 // closed, which cancels their requests, and their handlers get closeWait to
 // return: they may be using what Service.OnStop is about to close.
 func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.Int64) error {
+	s.invoked.stop()
 	err := hs.Shutdown(ctx)
 	// hs knows nothing of the connections that are now WebSockets, which are
 	// saying goodbye.

@@ -45,7 +45,7 @@ if p := res.Problem(); p != nil {  // the operation answered with a problem
 - An operation that has a body always receives one. If it is called without `Body`, it answers `400 body_required`, as over HTTP.
 - `Result.Header` holds the response headers without `Content-Length`. The whole body is in `Result.Body`.
 - A body sent with a `Content-Encoding` header other than `identity` is refused with `415 unsupported_content_encoding`, as over HTTP. Send the body uncompressed. `HTTP_ALLOWED_HOSTS` does not apply, because a call has no host.
-- An operation that streams events or that is a WebSocket (`Operation.Stream`, see [Real time](REALTIME.md)) cannot be called. The call returns `ErrStreamOperation`. `grpcdovela` leaves these operations out of its contract, and a messaging route to one of them is refused at startup.
+- An operation that streams events or that is a WebSocket (`Operation.Stream`, see [Real time](REALTIME.md)) cannot be called with `Invoke`. The call returns `ErrStreamOperation`. `Server.InvokeStream` runs an operation that streams events (see [below](#streams-of-events-with-invokestream)). A WebSocket works only over HTTP. `grpcdovela` carries event streams when `GRPC_EVENTS` is set (see [Event streams](#event-streams)). Otherwise it leaves them out of its contract. A messaging route to any of these operations is refused at startup.
 - An operation that answers with a [file](CONVENTIONS.md#files) (`Operation.FileTypes` lists its media types) can be called only with `Call.FileSink`, a function that receives the file. Without it, the call returns `ErrFileOperation`, and nothing runs.
   - The function is called at most once, when the operation answers a file with a 2xx status. It receives the response headers and the file. `File.Data` is valid only during the call, and `Result.Body` is nil.
   - While the function runs, the file is counted in the memory budget of bodies (`HTTP_BODY_MEMORY`), as it is while an HTTP response is written. Return when the file is sent, and bound that time. With no room in the budget, the operation answers `503 overloaded` and the function is not called.
@@ -84,6 +84,48 @@ func convert(ctx context.Context, server *dovela.Server, csv []byte) ([]byte, er
 	return pdf, nil
 }
 ```
+
+### Streams of events with InvokeStream
+
+`Server.InvokeStream(ctx, call, sink)` runs an operation that streams events and returns when the stream has ended. The events go to the functions of a `dovela.EventSink`:
+
+```go
+func follow(ctx context.Context, server *dovela.Server, last string) (string, error) {
+	res, err := server.InvokeStream(ctx, dovela.Call{
+		Operation: "books.watchStock",
+		Header:    http.Header{"Last-Event-Id": {last}},
+		Transport: "cli",
+	}, dovela.EventSink{
+		Event: func(ctx context.Context, e live.Event[json.RawMessage]) error {
+			if e.ID != "" {
+				last = e.ID // where to resume from
+			}
+			if e.Kind != live.Data {
+				return nil // a position, a heartbeat or a reset
+			}
+			_, err := fmt.Printf("%s\n", e.Data)
+			return err
+		},
+	})
+	if err != nil {
+		return last, err // the call cannot be made: nothing ran
+	}
+	if p := res.Problem(); p != nil {
+		return last, fmt.Errorf("%d %s: %s", p.Status, p.Code, p.Detail)
+	}
+	return last, nil // res.StreamEnd tells why it ended
+}
+```
+
+- `Start` is optional. It is called once, with the response headers, before the first event. A call that is refused, for example for its credentials or its input, never reaches the sink. Its `Result` is the same problem that `Invoke` gives.
+- `Event` is called with each event, in order and one at a time. `e.Kind` is `live.Data` for an event, `live.Position` for a position to resume from, and `live.Reset` when events were lost. A `live.Position` without an ID is a heartbeat. Ignore the kinds that you do not know. `e.Data` is the JSON of the event and is valid only during the call.
+- `Event` must return when its context ends. That happens when the client takes too long to read, or when the call is canceled. Events that were waiting when the call was canceled still arrive, with a context that has ended.
+- An error of `Start` or `Event` ends the stream. A panic in them also ends it, and the result is a `500`.
+- `Result.StreamEnd` is why the stream ended, with the [same values as over HTTP](REALTIME.md#how-a-stream-ends). Only `done` means that every event was delivered. When a failure ended the stream (`error`, `credentials`), the `Result` is that problem.
+- The stream follows the same rules as over HTTP, including its limits, heartbeats and the check of the credentials every 30 seconds. It counts toward `HTTP_MAX_STREAMS` and `HTTP_MAX_STREAMS_PER_CLIENT`. With `HTTP_MAX_STREAMS=0`, at most 1000 streams of `InvokeStream` can be open at once in each replica.
+- When the server stops, these streams end first, with `shutdown`.
+
+### Registering a transport
 
 A `dovela.Transport` is any type with the methods `Name`, `Serve(ctx, srv)` and `Shutdown(ctx)`. Register it with `dovela.WithTransport(t)`, or with `svc.Use(dovela.WithTransport(t))` in the start function. `ListenAndServe` then does the following:
 
@@ -129,14 +171,15 @@ func (c *Config) Start(svc *dovela.Service) (*dovela.Server, error) {
 | `GRPC_READ_TIMEOUT` | `15s` | Time a call has to send its whole message. The message is read before authentication. When the time runs out, the call ends with `CANCELLED`. With `GRPC_FILES`, it is also the time that the rest of an upload has to arrive. |
 | `GRPC_FILES` | `false` | Publishes the operations that take an upload or answer with a file, as streaming methods. Unary interceptors do not run for these methods. See [Files and uploads](#files-and-uploads). |
 | `GRPC_WRITE_TIMEOUT` | `35s` | Time a client has to receive the file that a call answers with, from `1ms` to `5m`. When the time runs out, the call ends with `CANCELLED`. It is used only with `GRPC_FILES`. |
+| `GRPC_EVENTS` | `false` | Publishes the operations that stream events, as server-streaming methods. Unary interceptors do not run for these methods. See [Event streams](#event-streams). |
 
 At startup, the service checks these settings and stops if they cannot work. For example, it fails in production without TLS. The error message uses the language set in `APP_LANGUAGE`.
 
 The server also limits what any connection can use, whoever opens it. Request metadata can take at most 64 KiB. A connection has 10 seconds to complete its handshake. A connection that stays idle for 5 minutes is closed. A connection whose keepalive pings arrive more often than once every 10 seconds is also closed.
 
-`GRPC_FILES` keeps calls open while their clients may still send. For that reason, it also makes the server stricter with what it receives, for every method:
+`GRPC_FILES` and `GRPC_EVENTS` keep calls open while their clients may still send. For that reason, either of them also makes the server stricter with what it receives, for every method:
 
-- The flow-control window of each call is fixed at 64 KiB. Without the setting, gRPC lets the window grow with the speed of the connection, up to 16 MiB. A client therefore cannot make the server hold more than 64 KiB that the operation has not read.
+- The flow-control window of each call is fixed at 64 KiB. Without these settings, gRPC lets the window grow with the speed of the connection, up to 16 MiB. A client therefore cannot make the server hold more than 64 KiB that the operation has not read.
 - `GRPC_READ_TIMEOUT` also covers the time that a message waits to be decoded. A message that waits longer is dropped with its call.
 - The number of requests decoded at once also counts three times `GRPC_MAX_MESSAGE_BYTES` for each request. With the default `GRPC_MAX_MESSAGE_ELEMENTS`, this can change the number only when `GRPC_MAX_MESSAGE_BYTES` is above about 8 MiB.
 
@@ -144,7 +187,7 @@ Options given with `grpcdovela.WithServerOptions` come later and still win, as b
 
 ### The contract
 
-Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events or that are WebSockets are left out. Operations that answer with files or that take uploads are left out too, unless `GRPC_FILES` is set. They then become streaming methods (see [Files and uploads](#files-and-uploads)). A deprecated operation becomes a method with `option deprecated = true`.
+Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. WebSockets are left out. Operations that answer with files or that take uploads are left out too, unless `GRPC_FILES` is set, and so are operations that stream events, unless `GRPC_EVENTS` is set. They then become streaming methods (see [Files and uploads](#files-and-uploads) and [Event streams](#event-streams)). A deprecated operation becomes a method with `option deprecated = true`.
 
 - **Request message.** `<Method>Request` contains the path, query and header parameters as fields. The JSON body goes in a field named `body`. A parameter whose schema is an object or a map becomes a `string` field.
 - **Response message.** The response message is the named type of the output. For an unnamed object, it is `<Method>Response`. An array output is wrapped in a message with an `items` field. Any other output is wrapped in a message with a `value` field. An operation with no output returns `google.protobuf.Empty`. When an operation answers `null` and its output allows it, the operation returns the message without fields.
@@ -226,6 +269,39 @@ message ReportsExportResponse {
 - **Metadata.** The media type and the name of an upload come only from the first message. Metadata such as `content-disposition` never sets them. The media type and the name of a file travel in the messages, not as metadata. `File.Inline` is not sent.
 - **Interceptors.** For gRPC these methods are streams, so **unary interceptors do not run for them**. If a unary interceptor of your application enforces something, such as an authorization of its own or an audit record, add a stream interceptor that enforces the same before you set `GRPC_FILES`. Otherwise the upload and file methods are published without it. Authentication, scopes and rate limits of Dovela are not affected, because they run inside the operation. gRPC tells the server about unary interceptors only when a unary call arrives, so the server logs a notice at its first unary call, and not at startup. Stream interceptors given with `grpcdovela.WithServerOptions` run for these methods. An interceptor must keep the context of the call, or one derived from it. The transport uses that context to end a call whose client stalls, and it refuses the call with `INTERNAL` when it finds another one.
 
+#### Event streams
+
+With `GRPC_EVENTS=true`, an operation that [streams events](REALTIME.md) becomes a server-streaming method. The client sends one message with the parameters, and the server sends one message for each event. Publishing these operations never changes the method or the messages of another operation, and turning `GRPC_FILES` on or off does not rename their messages.
+
+```proto
+rpc BooksWatchStock(BooksWatchStockRequest) returns (stream BooksWatchStockEvent);
+
+message BooksWatchStockRequest {
+  optional string last_event_id = 249492 [json_name = "Last-Event-ID"]; // the parameter of the operation
+}
+
+message BooksWatchStockEvent {
+  optional string id = 30895;    // the position of the event
+  optional string event = 69676; // its name
+  StockChange data = 202946;     // typed as the output of the operation
+}
+```
+
+| Message | Meaning |
+|---|---|
+| With `event`, and `data` when the event has any | An event. `event` is `message` when the event has no name. |
+| With only `id` | A position to resume from. Store it, as you do with the `id` of an event. |
+| With `event` equal to `dovela.reset` | Events were lost. Load the state again, and store the `id` when there is one. |
+| Without fields | A heartbeat, sent every `HTTP_STREAM_HEARTBEAT` when there are no events. Ignore it. |
+
+- **Reconnecting.** gRPC clients do not reconnect a stream by themselves. Store the last `id` that you receive. When the call ends with `UNAVAILABLE`, or because the connection was lost, wait a random time between 1 and 5 seconds. Then call again with the stored value in `last_event_id`. Wait longer after each attempt that fails. The operation must declare the `Last-Event-ID` parameter for this to work (see [Resuming and resets](REALTIME.md#resuming-and-resets)).
+- **Planned ends.** A stream ends with `UNAVAILABLE` after about `HTTP_STREAM_MAX_DURATION` and when the server stops. With `GRPC_CLIENT_CA_RELOAD`, the server also closes each connection after about an hour, and its streams end with it.
+- **Limits.** Each stream takes one of the `HTTP_MAX_STREAMS` and `HTTP_MAX_STREAMS_PER_CLIENT`, which it shares with the streams over HTTP. It also takes one of the `GRPC_MAX_CONCURRENT_STREAMS` of its connection for as long as it is open. A client with many streams on one connection therefore has fewer calls left on it. Raise that setting, or use another connection for the streams.
+- **Slow clients.** A client that does not read delays only its own stream. At most 64 KiB of events wait in the server, and gRPC holds at most 64 KiB and one message more. After 15 seconds without room for the next message, the call is canceled. What gRPC holds is released when the client reads it or when its connection closes.
+- **Credentials.** They are checked before anything is sent, and again every 30 seconds. A stream whose key or token is no longer valid ends with `UNAUTHENTICATED`, or with `PERMISSION_DENIED` when a named key lost a scope that the operation requires.
+- **Data that does not fit.** An event that cannot be written as the contract says, for example with a date outside the range of `Timestamp` or an ID that is not valid UTF-8, ends the call with `INTERNAL`. The log says which field is wrong, without its value.
+- **Interceptors.** Everything that [Files and uploads](#files-and-uploads) says about interceptors applies to these methods too. **Unary interceptors do not run for them.** Add a stream interceptor for whatever your application enforces before you set `GRPC_EVENTS`.
+
 ### Calls
 
 - **Request metadata.** Request metadata becomes the request headers, for example `authorization`, the API key header, `x-request-id`, `accept-language`, `if-match` and `traceparent`. gRPC's own keys are dropped. These are the keys that start with `:`, `grpc-*`, `content-type`, `te` and `user-agent`. Binary values (`-bin`) are also dropped, and so is `if-none-match`, because gRPC has no "not modified" response.
@@ -265,6 +341,18 @@ A method with an upload or a file ([`GRPC_FILES`](#files-and-uploads)) ends as f
 | The call ended without a message | `INVALID_ARGUMENT`. For a method without an upload, gRPC itself answers `INTERNAL`. |
 | The client left, did not send the rest of its upload in time, or did not read its file in time | `CANCELLED` |
 | The server does not let the transport call the operation | `UNIMPLEMENTED` |
+
+A method that streams events ([`GRPC_EVENTS`](#event-streams)) ends as follows. The first column has the value of `stream_end` in the access log:
+
+| Outcome | gRPC code |
+|---|---|
+| `done`: the operation sent all its events | `OK` |
+| The stream did not start: a problem, such as `429 too_many_streams` or `503 overloaded` | The code of its status, with the same error details |
+| `error`, `credentials` | The code of the problem, with the same error details |
+| `max_duration`, `shutdown` | `UNAVAILABLE`. Call again to continue. |
+| `slow`: the client did not read in time | `CANCELLED` |
+| `client`: the client canceled the call, or its deadline passed | `CANCELLED` or `DEADLINE_EXCEEDED` |
+| An event does not match the contract, or an interceptor panicked | `INTERNAL` |
 
 ## Messaging: outbox, relay and consumer
 

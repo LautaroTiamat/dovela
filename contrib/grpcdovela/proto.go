@@ -32,7 +32,7 @@ func (c *contract) proto(app dovela.AppInfo) string {
 		if m.upload {
 			in = "stream " + in
 		}
-		if m.file {
+		if m.serverStreams() {
 			out = "stream " + out
 		}
 		fmt.Fprintf(&b, "  rpc %s(%s) returns (%s)", m.name, in, out)

@@ -3,6 +3,7 @@
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ClientCAFile string
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ClientCAReload time.Duration
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.DecodeMemoryBytes int64
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Events bool
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Files bool
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxConcurrentStreams int
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxMessageBytes int

@@ -33,7 +33,9 @@
 // Operations that take an upload or answer with a file are left out of the
 // contract unless GRPC_FILES publishes them, as streaming methods: the file
 // travels in parts, read and written under the limits and the memory budget
-// of HTTP bodies.
+// of HTTP bodies. Operations that send a stream of events are left out too
+// unless GRPC_EVENTS publishes them, as server-streaming methods with the
+// limits of the streams over HTTP. WebSockets are always left out.
 package grpcdovela
 
 import (
@@ -139,6 +141,11 @@ type Settings struct {
 	// call answers with. After it the call is canceled. Until then the file
 	// holds its room in the memory budget of bodies (HTTP_BODY_MEMORY).
 	WriteTimeout time.Duration `env:"GRPC_WRITE_TIMEOUT" default:"35s" min:"1ms" max:"5m"`
+	// Events publishes the operations that send a stream of events
+	// (live.Events) as server-streaming methods (see docs/TRANSPORTS.md). False,
+	// the default, leaves them out of the contract. WebSockets are never
+	// published.
+	Events bool `env:"GRPC_EVENTS"`
 }
 
 // Enabled reports whether gRPC is configured.
@@ -224,11 +231,12 @@ const maxWriteTimeout = 5 * time.Minute
 
 // carries reports whether the contract has a method for op. An operation
 // that takes an upload or answers with a file is carried, as a streaming
-// method, only with Files. Streams of events and WebSockets are not carried.
+// method, only with Files, and one that sends a stream of events only with
+// Events. WebSockets are not carried.
 func (s Settings) carries(op dovela.Operation) bool {
 	switch {
 	case op.Stream:
-		return false
+		return s.Events && op.Message == nil && len(op.UploadTypes) == 0
 	case len(op.FileTypes) > 0 || len(op.UploadTypes) > 0:
 		return s.Files
 	}
@@ -239,7 +247,7 @@ func (s Settings) carries(op dovela.Operation) bool {
 // while the client may still send: the receive path is then stricter for
 // every method (see Serve, decodeSlots and the handlers). Without them it is
 // the one of v1.2.0.
-func (s Settings) hardened() bool { return s.Files }
+func (s Settings) hardened() bool { return s.Files || s.Events }
 
 // bytesPerElement is what an element of a request takes in memory once
 // decoded and converted, at worst (an empty message in a list or a
@@ -296,9 +304,9 @@ func WithLogger(l *slog.Logger) Option { return func(o *options) { o.logger = l 
 // of the transport as a whole, the idle time and the connection age of
 // ClientCAReload included: set MaxConnectionIdle, and with the reload on
 // MaxConnectionAge and MaxConnectionAgeGrace, in the value that you pass.
-// Unary interceptors do not run for the upload and file methods of Files,
-// which are streams: what must run for every method goes in a stream
-// interceptor too.
+// Unary interceptors do not run for the methods of Files and Events, which
+// are streams: what must run for every method goes in a stream interceptor
+// too.
 func WithServerOptions(opts ...grpc.ServerOption) Option {
 	return func(o *options) { o.server = append(o.server, opts...) }
 }
@@ -539,9 +547,9 @@ func (t *Transport) Serve(ctx context.Context, srv *dovela.Server) error {
 	}
 	if s.hardened() {
 		// A method that stays open while the client may still send (an upload
-		// that is not read yet) would let the client make the server hold what
-		// it sends up to the window of the stream, which grows to 16 MiB on
-		// its own: the window is fixed at 64 KiB.
+		// that is not read yet, a stream of events) would let the client make
+		// the server hold what it sends up to the window of the stream, which
+		// grows to 16 MiB on its own: the window is fixed at 64 KiB.
 		opts = append(opts, grpc.InitialWindowSize(streamWindow))
 	}
 	if t.creds != nil {

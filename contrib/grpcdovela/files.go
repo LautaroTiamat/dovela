@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,7 +74,6 @@ type transfer struct {
 	data, typ, name, encoding protoreflect.FieldDescriptor
 
 	read, write time.Duration
-	untapped    sync.Once
 }
 
 func newTransfer(h *handler) *transfer {
@@ -97,44 +95,15 @@ func (h *handler) stream(_ any, stream grpc.ServerStream) (err error) {
 	ctx := stream.Context()
 	defer h.recovered(ctx, &err)
 	t := h.transfer
-	cancel := canceler(ctx)
-	if cancel == nil {
-		// The context is not the one of Transport.tap: a stream interceptor
-		// replaced it with one of its own. Nothing can end a call whose
-		// client stopped sending or reading, so the call is refused instead
-		// of served without a bound.
-		t.untapped.Do(func() {
-			h.log.ErrorContext(ctx, "grpcdovela: the context of the call is not the one of the transport (an interceptor replaced it): the call is refused, because its time cannot be bounded", "operation", h.m.op.ID)
-		})
-		return status.Error(codes.Internal, "internal error")
+	cancel, err := h.canceler(ctx)
+	if err != nil {
+		return err
 	}
-
-	// The first message, within the bounds of a unary call.
 	in := &request{Message: dynamicpb.NewMessage(h.in)}
 	defer in.free()
-	if err := stream.RecvMsg(in); err != nil {
-		if err == io.EOF {
-			return status.Error(codes.InvalidArgument, "grpcdovela: the call ended without a message")
-		}
-		return err
-	}
-	if err := h.gate.enter(ctx); err != nil {
-		return err
-	}
-	// After the gate: a message that waits for its slot longer than
-	// ReadTimeout is dropped with its call.
-	received(ctx)
-	err = in.decode()
-	if in.refused != nil || err != nil {
-		h.gate.leave()
-		if in.refused != nil {
-			return in.refused
-		}
-		return errNotProtobuf
-	}
-	call, err := h.convert(ctx, in)
+	call, err := h.first(ctx, stream, in)
 	if err != nil {
-		return status.Error(codes.InvalidArgument, err.Error())
+		return err
 	}
 
 	var up *uploadBody
@@ -182,6 +151,52 @@ func (h *handler) stream(_ any, stream grpc.ServerStream) (err error) {
 		return err
 	}
 	return stream.SendMsg(out)
+}
+
+// canceler returns the function that cancels the call of a streaming method,
+// or the status of a call that is refused for not having one.
+func (h *handler) canceler(ctx context.Context) (context.CancelFunc, error) {
+	if cancel := canceler(ctx); cancel != nil {
+		return cancel, nil
+	}
+	// The context is not the one of Transport.tap: a stream interceptor
+	// replaced it with one of its own. Nothing can end a call whose client
+	// stopped sending or reading, so the call is refused instead of served
+	// without a bound.
+	h.untapped.Do(func() {
+		h.log.ErrorContext(ctx, "grpcdovela: the context of the call is not the one of the transport (an interceptor replaced it): the call is refused, because its time cannot be bounded", "operation", h.m.op.ID)
+	})
+	return nil, status.Error(codes.Internal, "internal error")
+}
+
+// first receives the first message of the call of a streaming method into in,
+// within the bounds of a unary call, and converts it. Its error is a status.
+func (h *handler) first(ctx context.Context, stream grpc.ServerStream, in *request) (dovela.Call, error) {
+	if err := stream.RecvMsg(in); err != nil {
+		if err == io.EOF {
+			return dovela.Call{}, status.Error(codes.InvalidArgument, "grpcdovela: the call ended without a message")
+		}
+		return dovela.Call{}, err
+	}
+	if err := h.gate.enter(ctx); err != nil {
+		return dovela.Call{}, err
+	}
+	// After the gate: a message that waits for its slot longer than
+	// ReadTimeout is dropped with its call.
+	received(ctx)
+	err := in.decode()
+	if in.refused != nil || err != nil {
+		h.gate.leave()
+		if in.refused != nil {
+			return dovela.Call{}, in.refused
+		}
+		return dovela.Call{}, errNotProtobuf
+	}
+	call, err := h.convert(ctx, in)
+	if err != nil {
+		return dovela.Call{}, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return call, nil
 }
 
 // upload returns the body of the upload of a call, from its first message.

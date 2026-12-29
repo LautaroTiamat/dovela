@@ -28,7 +28,8 @@ import (
 //
 // HTTP is Dovela's own transport. Any other one (gRPC, a message broker, a
 // command line…) is built on two methods of the Server: Operations describes
-// every endpoint independently of HTTP, and Invoke runs one. Invoke goes
+// every endpoint independently of HTTP, and Invoke runs one (InvokeStream,
+// one that answers with a stream of events). Invoke goes
 // through the same chain as an HTTP request: authentication, rate limits,
 // load shedding, validation, the handler timeout, traces, observers, access
 // logs and error rendering. An endpoint therefore behaves the same whatever
@@ -70,7 +71,8 @@ type Operation struct {
 	// call (GET, HEAD, PUT, DELETE).
 	Idempotent bool
 	// Stream reports that the response is a stream of events, each with
-	// Output as its data. Only HTTP carries them: Invoke refuses the call.
+	// Output as its data. Invoke refuses the call: InvokeStream runs it,
+	// unless it is a WebSocket, which only HTTP carries.
 	Stream bool
 	// Message is the schema of the messages that the client sends; nil unless
 	// the stream is a WebSocket.
@@ -203,6 +205,11 @@ type Result struct {
 	// problem document (RFC 9457) otherwise. It is nil when the operation
 	// answered with a file, which went to Call.FileSink.
 	Body []byte
+	// StreamEnd is why a stream that InvokeStream started ended: "done",
+	// "error", "credentials", "max_duration", "shutdown", "slow" or "client"
+	// (see docs/REALTIME.md); other values may be added, and mean that the
+	// client may connect again. Empty when no stream started.
+	StreamEnd string
 }
 
 // OK reports whether the operation succeeded (2xx or 304).
@@ -311,7 +318,8 @@ func (s *Server) App() AppInfo {
 var ErrUnknownOperation = errors.New("dovela: unknown operation")
 
 // ErrStreamOperation is returned by Invoke for an operation whose response is a
-// stream of events, or a WebSocket (Operation.Stream).
+// stream of events, or a WebSocket (Operation.Stream), and by InvokeStream for
+// a WebSocket.
 var ErrStreamOperation = errors.New("dovela: the operation is a stream of events, which only HTTP carries")
 
 // Operations describes every operation of the application, in the order of
@@ -432,8 +440,9 @@ func (c *schemaConverter) resolve() {
 type invocation struct {
 	target    string // operation ID
 	transport string
-	internal  bool // no network peer: skip the rate limit per IP
-	message   bool // a message of a WebSocket, which may change anything
+	internal  bool         // no network peer: skip the rate limit per IP
+	message   bool         // a message of a WebSocket, which may change anything
+	events    *eventWriter // of InvokeStream; nil otherwise
 }
 
 type invocationKey struct{}
@@ -446,7 +455,8 @@ func invocationOf(ctx context.Context) *invocation {
 // Invoke runs an operation as if it had arrived over HTTP, through the
 // complete middleware chain, and returns its response. It does not use the
 // network. The error is non-nil only for a call that cannot be made: an
-// unknown operation, a stream of events (ErrStreamOperation), an operation
+// unknown operation, a stream of events (ErrStreamOperation: InvokeStream
+// runs those), an operation
 // that answers with a file called without Call.FileSink (ErrFileOperation)
 // or one that takes a file as its body called without Call.Upload
 // (ErrUploadOperation), a path parameter that is
@@ -906,6 +916,8 @@ func (s *Server) serveTransports(ctx context.Context, errc chan<- error) *sync.W
 
 // shutdownTransports stops every transport within ctx.
 func (s *Server) shutdownTransports(ctx context.Context) error {
+	// First the streams of events, which last until told to end.
+	s.invoked.stop()
 	var (
 		mu   sync.Mutex
 		errs []error

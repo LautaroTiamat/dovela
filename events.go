@@ -207,6 +207,12 @@ func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route
 		if p, ok := PrincipalFrom(ctx); ok {
 			client = p.Scheme + ":" + p.Subject
 		}
+		leave, err := s.invoked.enter(ctx, &s.settings.streams)
+		if err != nil {
+			s.writeError(w, req, err)
+			return
+		}
+		defer leave()
 		if err := s.streams.enter(client, &s.settings.streams); err != nil {
 			s.writeError(w, req, err)
 			return
@@ -345,8 +351,9 @@ func (st *stream) finish(failure error) {
 		st.reason = "error"
 	}
 	if failure != nil {
-		p, _ := st.s.describe(st.req, failure)
+		p, retryAfter := st.s.describe(st.req, failure)
 		st.s.report(st.req, p, failure)
+		invocationOf(st.ctx).streamFailed(p, retryAfter)
 		st.mu.Lock()
 		_ = st.format(&st.buf, "", "dovela.problem", p)
 		st.mu.Unlock()
@@ -356,6 +363,7 @@ func (st *stream) finish(failure error) {
 	if st.slow {
 		st.reason = "slow"
 	}
+	st.reason = invocationOf(st.ctx).streamEnded(st.reason)
 	if ri := info(st.ctx); ri != nil && ri.stream != nil {
 		ri.stream.Events, ri.stream.Reason, ri.stream.Duration = st.events, st.reason, time.Since(st.began)
 		if st.sock != nil {

@@ -1268,7 +1268,7 @@ func TestMessageNamesDoNotCollide(t *testing.T) {
 // of the wire contract, and changing it would break every generated client.
 func TestFieldNumbersAreFrozen(t *testing.T) {
 	for name, want := range map[string]int32{"id": 30895, "body": 176224, "title": 121635, "items": 82478, "value": 189538, "created_at": 40200,
-		"data": 202946, "content_type": 129257, "name": 123189, "content_encoding": 106144} {
+		"data": 202946, "content_type": 129257, "name": 123189, "content_encoding": 106144, "event": 69676} {
 		if got := fieldNumber(name, 0); got != want {
 			t.Errorf("fieldNumber(%q) = %d, want %d", name, got, want)
 		}

@@ -18,9 +18,10 @@ type receiveKey struct{}
 // end the call: canceling its context unblocks what waits for the client,
 // to send or to receive.
 type receive struct {
-	timer  *time.Timer
-	stop   func() bool
-	cancel context.CancelFunc
+	timer   *time.Timer
+	stop    func() bool
+	cancel  context.CancelFunc
+	closing context.Context // done when the transport stops
 }
 
 // tap runs when a call arrives, before its message does, and returns the
@@ -35,7 +36,7 @@ func (t *Transport) tap(ctx context.Context, info *tap.Info) (context.Context, e
 		return ctx, nil
 	}
 	timer := time.AfterFunc(t.settings.ReadTimeout, cancel)
-	return context.WithValue(ctx, receiveKey{}, receive{timer, context.AfterFunc(ctx, func() { timer.Stop() }), cancel}), nil
+	return context.WithValue(ctx, receiveKey{}, receive{timer, context.AfterFunc(ctx, func() { timer.Stop() }), cancel, t.closing}), nil
 }
 
 // canceler returns the function that cancels the call of ctx, or nil when
@@ -44,6 +45,12 @@ func (t *Transport) tap(ctx context.Context, info *tap.Info) (context.Context, e
 func canceler(ctx context.Context) context.CancelFunc {
 	r, _ := ctx.Value(receiveKey{}).(receive)
 	return r.cancel
+}
+
+// closingOf returns the context that ends when the transport of the call of
+// ctx stops. ctx comes from tap.
+func closingOf(ctx context.Context) context.Context {
+	return ctx.Value(receiveKey{}).(receive).closing
 }
 
 // received tells the timer of tap that the message arrived.
