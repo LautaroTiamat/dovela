@@ -11,6 +11,7 @@
 1 dovela.Route.ID
 1 dovela.Route.Method
 1 dovela.Route.Path
+1 dovela.Route.Scopes
 1 dovela.Route.Security
 1 dovela.ServeEvents
 1 dovela.ServeSocket
@@ -75,6 +76,7 @@
 2 dovela.ServeFile
 2 rt.Cookie
 3 dovela.ReadUpload
+4 dovela.Route.AnyScopes
 4 rt.Alnum
 4 rt.Alpha
 4 rt.Date
@@ -94,3 +96,4 @@
 4 rt.Violations.Elem
 4 rt.Violations.Full
 4 rt.Violations.Take
+4 rt.WriteResponseAs

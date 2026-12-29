@@ -18,8 +18,9 @@ import (
 // routeOptions is what the manifest says about one route, resolved once in
 // New. Each feature owns a named field; a feature never reads another's.
 type routeOptions struct {
-	ep     *model.Endpoint // nil when the manifest does not list the route
-	limits routeLimits
+	ep        *model.Endpoint // nil when the manifest does not list the route
+	lifecycle routeLifecycle  // //dovela:deprecation, //dovela:sunset
+	limits    routeLimits
 }
 
 // routeLimits are the limits of one route (//dovela:timeout,
@@ -49,6 +50,9 @@ func (s *Server) routeOptions(r Route) (*routeOptions, error) {
 	if ep, ok := s.manifest.Endpoint(r.ID); ok {
 		o.ep = ep
 	}
+	if err := s.lifecycleOptions(o); err != nil {
+		return nil, err
+	}
 	if err := s.limitOptions(o); err != nil {
 		return nil, err
 	}
@@ -70,6 +74,9 @@ func routeOptionsOf(ctx context.Context) *routeOptions {
 func runtimeOptions(ep *model.Endpoint) string {
 	if ep.Limits != nil {
 		return "limits"
+	}
+	if ep.Deprecation != "" || ep.Sunset != "" {
+		return "dates"
 	}
 	return ""
 }

@@ -123,7 +123,7 @@ func uploadedIn(t *testing.T, res *Result) uploaded {
 	return u
 }
 
-func codeOf(res *Result) string {
+func resultCode(res *Result) string {
 	if p := res.Problem(); p != nil {
 		return fmt.Sprintf("%d %s", p.Status, p.Code)
 	}
@@ -174,7 +174,7 @@ func TestInvokeUpload(t *testing.T) {
 		"encoded":          {Call{Header: http.Header{"Content-Encoding": {"gzip"}}, Upload: &Upload{ContentType: "text/csv", Data: []byte("x")}}, "415 unsupported_content_encoding"},
 		"wrong credential": {Call{Header: http.Header{"X-Api-Key": {"no"}}, Upload: &Upload{ContentType: "text/csv", Data: []byte("x")}}, "401 invalid_api_key"},
 	} {
-		if got := codeOf(a.put(ctx, tc.call)); got != tc.want {
+		if got := resultCode(a.put(ctx, tc.call)); got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
 		}
 	}
@@ -276,7 +276,7 @@ func TestInvokeUploadBody(t *testing.T) {
 	} {
 		body := &probeBody{r: strings.NewReader("id\n")}
 		tc.call.UploadBody = body
-		if got := codeOf(a.put(ctx, tc.call)); got != tc.want || body.reads.Load() != 0 || a.puts.Load() != 1 {
+		if got := resultCode(a.put(ctx, tc.call)); got != tc.want || body.reads.Load() != 0 || a.puts.Load() != 1 {
 			t.Errorf("%s: %s after %d reads, want %s and none", name, got, body.reads.Load(), tc.want)
 		}
 		event()
@@ -290,7 +290,7 @@ func TestInvokeUploadBody(t *testing.T) {
 		if i == 2 {
 			want, reads = "429 rate_limited", false
 		}
-		if got := codeOf(a.put(ctx, limited)); got != want || (body.reads.Load() > 0) != reads {
+		if got := resultCode(a.put(ctx, limited)); got != want || (body.reads.Load() > 0) != reads {
 			t.Errorf("call %d of a limited address: %s after %d reads", i, got, body.reads.Load())
 		}
 		event()
@@ -299,7 +299,7 @@ func TestInvokeUploadBody(t *testing.T) {
 	a.srv.mem.limit = 1 // as if it watched
 	memWatch.pressure.Store(true)
 	body = &probeBody{r: strings.NewReader("id\n")}
-	if got := codeOf(a.put(ctx, Call{Upload: csv, UploadBody: body})); got != "503 overloaded" || body.reads.Load() != 0 {
+	if got := resultCode(a.put(ctx, Call{Upload: csv, UploadBody: body})); got != "503 overloaded" || body.reads.Load() != 0 {
 		t.Errorf("under pressure: %s after %d reads", got, body.reads.Load())
 	}
 	memWatch.pressure.Store(false)
@@ -308,7 +308,7 @@ func TestInvokeUploadBody(t *testing.T) {
 
 	// Over the limit: at most one byte more than the limit is asked for.
 	body = &probeBody{r: bytes.NewReader(make([]byte, 1<<20))}
-	if got := codeOf(a.put(ctx, Call{Upload: csv, UploadBody: body})); got != "413 body_too_large" || body.bytes.Load() > 64<<10+1 {
+	if got := resultCode(a.put(ctx, Call{Upload: csv, UploadBody: body})); got != "413 body_too_large" || body.bytes.Load() > 64<<10+1 {
 		t.Errorf("over the limit: %s after %d bytes", got, body.bytes.Load())
 	}
 	if e := event(); e.Status != 413 {
@@ -317,14 +317,14 @@ func TestInvokeUploadBody(t *testing.T) {
 
 	// A file that stops arriving, as a transport reports it.
 	slow := fmt.Errorf("transport: the file did not arrive: %w", os.ErrDeadlineExceeded)
-	if got := codeOf(a.put(ctx, Call{Upload: csv, UploadBody: &errAfter{data: []byte("id\n"), err: slow}})); got != "400 body_timeout" {
+	if got := resultCode(a.put(ctx, Call{Upload: csv, UploadBody: &errAfter{data: []byte("id\n"), err: slow}})); got != "400 body_timeout" {
 		t.Errorf("a slow file: %s", got)
 	}
 	if e := event(); e.Status != 400 || e.Code != "body_timeout" {
 		t.Errorf("a slow file: %+v", e)
 	}
 	// Any other failure: the handler never gets part of a file.
-	if got := codeOf(a.put(ctx, Call{Upload: csv, UploadBody: &errAfter{data: []byte("id\n"), err: errors.New("connection reset")}})); got != "400 invalid_input" {
+	if got := resultCode(a.put(ctx, Call{Upload: csv, UploadBody: &errAfter{data: []byte("id\n"), err: errors.New("connection reset")}})); got != "400 invalid_input" {
 		t.Errorf("a broken file: %s", got)
 	}
 	event()
@@ -341,7 +341,7 @@ func TestInvokeUploadBody(t *testing.T) {
 		t.Errorf("a caller that left: %+v, result %d", e, res.Status)
 	}
 	// An end without bytes.
-	if got := codeOf(a.put(ctx, Call{Upload: csv, UploadBody: strings.NewReader("")})); got != "400 body_required" {
+	if got := resultCode(a.put(ctx, Call{Upload: csv, UploadBody: strings.NewReader("")})); got != "400 body_required" {
 		t.Errorf("an empty file: %s", got)
 	}
 	if a.puts.Load() != 3 || bodyUsed(a.srv) != 0 {
@@ -396,14 +396,14 @@ func TestInvokeUploadIdempotent(t *testing.T) {
 		}
 		// The same key arrives the other way too: it is the same request.
 		if other := send(key, file, !stream); other.Header.Get("Idempotent-Replayed") != "true" {
-			t.Errorf("stream %v: the same file given the other way: %s", stream, codeOf(other))
+			t.Errorf("stream %v: the same file given the other way: %s", stream, resultCode(other))
 		}
 		for name, other := range map[string]Upload{
 			"another file": {ContentType: "text/csv", Name: "a.csv", Data: []byte("id\n2\n")},
 			"another type": {ContentType: "text/plain", Name: "a.csv", Data: []byte("id\n1\n")},
 			"another name": {ContentType: "text/csv", Name: "b.csv", Data: []byte("id\n1\n")},
 		} {
-			if got := codeOf(send(key, other, stream)); got != "422 idempotency_key_reused" {
+			if got := resultCode(send(key, other, stream)); got != "422 idempotency_key_reused" {
 				t.Errorf("stream %v, %s: %s", stream, name, got)
 			}
 		}
@@ -492,7 +492,7 @@ func TestInvokeFile(t *testing.T) {
 	} {
 		a.reply = func(*http.Request) fileReply { return tc.reply }
 		res := get(Call{Header: tc.header})
-		if s := codeOf(res); s != tc.want || len(got) != 0 {
+		if s := resultCode(res); s != tc.want || len(got) != 0 {
 			t.Errorf("%s: %s with %d deliveries, want %s and none", name, s, len(got), tc.want)
 		}
 		if name == "file with a 404" && res.Body != nil {
@@ -560,7 +560,7 @@ func TestInvokeFileBudget(t *testing.T) {
 		t.Error("the second sink ran without room")
 		return nil
 	}})
-	if err != nil || codeOf(second) != "503 overloaded" || second.Problem().RetryAfter <= 0 {
+	if err != nil || resultCode(second) != "503 overloaded" || second.Problem().RetryAfter <= 0 {
 		t.Errorf("a second file: %v %v", second, err)
 	}
 	r := httptest.NewRequest("POST", "/files", strings.NewReader(strings.Repeat("y", 500)))
@@ -577,7 +577,7 @@ func TestInvokeFileBudget(t *testing.T) {
 	}
 	// Room again.
 	if res := a.put(ctx, Call{Upload: &Upload{ContentType: "text/csv", Data: bytes.Repeat([]byte("y"), 500)}}); res.Status != 200 {
-		t.Errorf("an upload after the file: %s", codeOf(res))
+		t.Errorf("an upload after the file: %s", resultCode(res))
 	}
 }
 
@@ -667,7 +667,7 @@ func TestInvokeFileIdempotentSlowSink(t *testing.T) {
 	}()
 	res, got := call("slow", 2*claim)
 	if res.Status != 200 || len(got) != 1 || got[0].data != string(data) || got[0].replayed != "" {
-		t.Fatalf("first call: %s, deliveries %+v", codeOf(res), got)
+		t.Fatalf("first call: %s, deliveries %+v", resultCode(res), got)
 	}
 	if !got[0].ended || got[0].counted != int64(len(data)) {
 		t.Errorf("the sink ran with the request ended: %v, and %d bytes counted (want %d)", got[0].ended, got[0].counted, len(data))
@@ -677,7 +677,7 @@ func TestInvokeFileIdempotentSlowSink(t *testing.T) {
 	}
 	res, got = call("slow", 0)
 	if res.Status != 200 || len(got) != 1 || got[0].replayed != "true" || got[0].data != string(data) || res.Header.Get("Idempotent-Replayed") != "true" {
-		t.Errorf("the retry: %s, deliveries %+v", codeOf(res), got)
+		t.Errorf("the retry: %s, deliveries %+v", resultCode(res), got)
 	}
 	if n := a.gets.Load() - runs; n != 1 {
 		t.Errorf("the handler ran %d times, want 1", n)
@@ -722,12 +722,12 @@ func TestInvokeFileIdempotentSlowSink(t *testing.T) {
 	a.reply = func(*http.Request) fileReply { return fileReply{file: File{ContentType: "text/csv", Data: big}} }
 	runs = a.gets.Load()
 	res, got = call("tight", 0)
-	if codeOf(res) != "503 overloaded" || res.Problem().RetryAfter <= 0 || len(got) != 0 || res.Header.Get("Content-Disposition") != "" {
-		t.Errorf("no room for the copy: %s %v, deliveries %+v", codeOf(res), res.Header, got)
+	if resultCode(res) != "503 overloaded" || res.Problem().RetryAfter <= 0 || len(got) != 0 || res.Header.Get("Content-Disposition") != "" {
+		t.Errorf("no room for the copy: %s %v, deliveries %+v", resultCode(res), res.Header, got)
 	}
 	res, got = call("tight", 0)
 	if res.Status != 200 || len(got) != 1 || got[0].replayed != "true" || got[0].data != string(big) || got[0].counted != int64(len(big)) || a.gets.Load() != runs+1 {
-		t.Errorf("the retry: %s, deliveries %d, runs %d", codeOf(res), len(got), a.gets.Load()-runs)
+		t.Errorf("the retry: %s, deliveries %d, runs %d", resultCode(res), len(got), a.gets.Load()-runs)
 	}
 	if bodyUsed(a.srv) != 0 || Memory().Bodies != before {
 		t.Errorf("at the end: %d bytes taken, %d counted", bodyUsed(a.srv), Memory().Bodies-before)
@@ -770,8 +770,8 @@ func TestInvokeFileSinkPanics(t *testing.T) {
 		if err != nil || res == nil {
 			t.Fatalf("%s: %v %v", name, res, err)
 		}
-		if p := res.Problem(); codeOf(res) != "500 internal_error" || p.RequestID == "" || res.Header.Get("Content-Disposition") != "" || res.OK() {
-			t.Errorf("%s: %s %v", name, codeOf(res), res.Header)
+		if p := res.Problem(); resultCode(res) != "500 internal_error" || p.RequestID == "" || res.Header.Get("Content-Disposition") != "" || res.OK() {
+			t.Errorf("%s: %s %v", name, resultCode(res), res.Header)
 		}
 		if bodyUsed(a.srv) != 0 || Memory().Bodies != before {
 			t.Errorf("%s: %d bytes taken, %d counted", name, bodyUsed(a.srv), Memory().Bodies-before)
@@ -806,7 +806,7 @@ func TestInvokeFileIdempotentPartialWrite(t *testing.T) {
 		n++
 		return nil
 	}})
-	if err != nil || codeOf(res) != "500 internal_error" || n != 0 {
+	if err != nil || resultCode(res) != "500 internal_error" || n != 0 {
 		t.Errorf("a file in parts with a key: %v %v, %d deliveries", res, err, n)
 	}
 }

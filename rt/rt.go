@@ -556,6 +556,27 @@ func WriteEmpty(w http.ResponseWriter, status int) error {
 // status over 999 is not an HTTP status: both are errors, and nothing is
 // written.
 func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http.Header, body any) error {
+	return writeResponse(w, jsonType, defaultStatus, status, header, body)
+}
+
+// WriteResponseAs is WriteResponse for an endpoint that declares the media
+// type of its JSON body (//dovela:produces): contentType is the Content-Type
+// of a response with a body. It must be a JSON type of the application:
+// "application/", a subtype in lower case that ends in "+json", and no
+// parameters. Any other value, the empty string included, is not sent: the
+// response then has the Content-Type of WriteResponse.
+func WriteResponseAs(w http.ResponseWriter, contentType string, defaultStatus, status int, header http.Header, body any) error {
+	if !respond.VendorJSON(contentType) {
+		// Never another type from a caller: a JSON body, which carries data
+		// of clients, must not be sent under a type that a browser runs.
+		contentType = jsonType
+	}
+	return writeResponse(w, contentType, defaultStatus, status, header, body)
+}
+
+// writeResponse is WriteResponse with the Content-Type of a response that
+// has a body.
+func writeResponse(w http.ResponseWriter, contentType string, defaultStatus, status int, header http.Header, body any) error {
 	if status == 0 {
 		status = defaultStatus
 	}
@@ -597,7 +618,7 @@ func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http
 	// The body sets its own length: a different one from the handler would
 	// make the write fail, or the client wait for bytes that never come.
 	delete(h, "Content-Length")
-	return encoded.Write(w, status, jsonType)
+	return encoded.Write(w, status, contentType)
 }
 
 // isZero reports whether v is nil or the zero value of its type.

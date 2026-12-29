@@ -618,6 +618,15 @@ func corsExposeHeaders(m *model.Manifest) string {
 				seen["Accept"] = true
 				declared = append(declared, "Accept")
 			}
+			// The dates of an endpoint (//dovela:deprecation, //dovela:sunset).
+			if ep.Deprecation != "" && !seen["Deprecation"] {
+				seen["Deprecation"] = true
+				declared = append(declared, "Deprecation")
+			}
+			if ep.Sunset != "" && !seen["Sunset"] {
+				seen["Sunset"] = true
+				declared = append(declared, "Sunset")
+			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
 					if c := http.CanonicalHeaderKey(h.Name); !seen[c] {

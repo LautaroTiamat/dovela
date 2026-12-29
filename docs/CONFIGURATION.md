@@ -165,7 +165,7 @@ Some settings work but need attention. The service logs them as warnings at star
 - A wide trusted proxy range outside production.
 - A key in `API_KEYS` that is easy to guess. This means fewer than 8 distinct characters, or a short pattern that repeats.
 - A named API key that has expired, or that expires within 14 days. An expired key is refused. The keys are checked again after each reload.
-- Named API keys with scopes while no endpoint declares `//dovela:scope`. In this case, the scopes restrict nothing.
+- Named API keys with scopes while no endpoint declares `//dovela:scope` or `//dovela:anyscope`. In this case, the scopes restrict nothing.
 - A unix socket listener without `unix` in `HTTP_TRUSTED_PROXIES`.
 - `HTTP_ENDPOINT_RATE_LIMITS=false` in production, when an endpoint declares `//dovela:ratelimit`.
 - A TLS certificate that expires within 14 days. An expired certificate is logged as an error.

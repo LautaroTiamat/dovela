@@ -22,6 +22,7 @@ package rt
 //	2: cookie inputs (rt.Cookie) and file responses (dovela.ServeFile)
 //	3: uploads (dovela.ReadUpload)
 //	4: limits of one endpoint in the manifest (//dovela:timeout, //dovela:maxbody, //dovela:ratelimit)
+//	4: dovela.Route.AnyScopes (//dovela:anyscope), rt.WriteResponseAs (//dovela:produces), and the deprecation and sunset dates in the manifest (//dovela:deprecation, //dovela:sunset)
 const (
 	// Generation is the generation of the code this release of Dovela
 	// generates. It grows when the generator starts to use runtime API that

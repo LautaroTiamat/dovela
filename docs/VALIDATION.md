@@ -197,7 +197,7 @@ The rules also appear in `dovela.openapi.json` as JSON Schema keywords. Examples
 JSON Schema cannot express every detail of the behavior described above. In these places, the document is slightly more permissive or slightly stricter than the service:
 
 - **Optional values.** Rules other than `required` are skipped for an empty string, list or map, but the schema still declares `minLength` or `minItems`. A client that follows the schema sends either a valid value or no value at all, and both are accepted.
-- **Required means present and not zero.** In JSON Schema, `required` only means that the property is present. Dovela also rejects `""`, `[]`, `{}`, `null`, `false` and, for numbers, `0`.
+- **Required means present and not zero.** In JSON Schema, `required` only means that the property is present. Dovela also rejects `""`, `[]`, `{}`, `null`, `false` and, for numbers, `0`. In a type that the service only sends, `required` may also come from `schemas.responseRequired` of `dovela.json`, where it means that the property is always written ([Required and nullable fields of responses](CONVENTIONS.md#required-and-nullable-fields-of-responses)).
 - **`maxutf16`.** `maxLength` counts characters. A string of n UTF-16 code units has at most n characters, so the schema accepts every value that the service accepts. It also accepts a string of n characters that takes more units, such as n emoji, which the service rejects.
 - **`hostname`.** The format does not exclude a name whose last label is a number, such as `127.0.0.1`, which the service rejects.
 - **`ip`.** The schema says only that the value is a string.

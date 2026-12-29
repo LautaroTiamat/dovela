@@ -115,6 +115,8 @@ func (a *analysis) dovelaCode(code string) bool {
 // manifest assembles the manifest from the collected information.
 func (a *analysis) manifest() *model.Manifest {
 	a.schemas.settleRules()
+	a.schemas.finish()
+	a.collectExtensions()
 	m := &model.Manifest{
 		Schema:    model.SchemaVersion,
 		Generator: "dovela " + a.opts.Version,
@@ -236,6 +238,7 @@ func (a *analysis) manifest() *model.Manifest {
 	}
 	m.Schemas = a.schemas.list()
 	m.Architecture = a.architecture()
+	m.ErrorExamples = a.cfg.Schemas.ErrorExamples
 	m.SourceDigest = a.digest()
 	// Routes keep pointers into the manifest for the generator.
 	for i := range a.routes {
@@ -303,7 +306,7 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 	if model.HasScheme(ep.Security, model.SecurityBearer) {
 		codes["invalid_token"], codes["auth_unavailable"] = true, true
 	}
-	if len(ep.Scopes) > 0 {
+	if len(ep.Scopes) > 0 || len(ep.AnyScopes) > 0 {
 		codes["insufficient_scope"] = true
 	}
 	codes["rate_limited"], codes["internal_error"], codes["timeout"] = true, true, true
@@ -551,7 +554,7 @@ func (a *analysis) usesBearer() bool {
 // usesScopes reports whether some endpoint requires scopes.
 func (a *analysis) usesScopes() bool {
 	for _, r := range a.routes {
-		if len(r.Endpoint.Scopes) > 0 {
+		if len(r.Endpoint.Scopes) > 0 || len(r.Endpoint.AnyScopes) > 0 {
 			return true
 		}
 	}

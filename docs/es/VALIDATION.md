@@ -197,7 +197,7 @@ Las reglas también aparecen en `dovela.openapi.json` como palabras clave de JSO
 JSON Schema no puede expresar todos los detalles del comportamiento descrito antes. En estos casos, el documento es un poco más permisivo o un poco más estricto que el servicio:
 
 - **Valores opcionales.** Las reglas distintas de `required` no se aplican a una cadena, lista o mapa vacíos, pero el esquema igual declara `minLength` o `minItems`. Un cliente que sigue el esquema envía un valor válido o no envía el campo, y ambos casos se aceptan.
-- **Obligatorio significa presente y distinto de cero.** En JSON Schema, `required` solo significa que la propiedad está presente. Dovela además rechaza `""`, `[]`, `{}`, `null`, `false` y, en los números, `0`.
+- **Obligatorio significa presente y distinto de cero.** En JSON Schema, `required` solo significa que la propiedad está presente. Dovela además rechaza `""`, `[]`, `{}`, `null`, `false` y, en los números, `0`. En un tipo que el servicio solo envía, `required` también puede venir de `schemas.responseRequired` de `dovela.json`, donde significa que la propiedad siempre se escribe ([Campos obligatorios y anulables de las respuestas](CONVENTIONS.md#campos-obligatorios-y-anulables-de-las-respuestas)).
 - **`maxutf16`.** `maxLength` cuenta caracteres. Una cadena de n unidades de código UTF-16 tiene como máximo n caracteres, así que el esquema acepta todo valor que acepta el servicio. También acepta una cadena de n caracteres que ocupa más unidades, como n emojis, que el servicio rechaza.
 - **`hostname`.** El formato no excluye un nombre cuya última etiqueta es un número, como `127.0.0.1`, que el servicio rechaza.
 - **`ip`.** El esquema solo dice que el valor es una cadena.

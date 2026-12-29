@@ -424,7 +424,7 @@ func TestInvokeStreamInput(t *testing.T) {
 
 // openStream starts a stream that lasts until cancel, and returns once it has
 // sent its first event; otherwise it returns its result.
-func openStream(t *testing.T, srv *Server, c Call) (cancel func() *Result, refused *Result) {
+func openInvokeStream(t *testing.T, srv *Server, c Call) (cancel func() *Result, refused *Result) {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	k, done := newTaken(), make(chan *Result, 1)
@@ -455,28 +455,28 @@ func TestInvokeStreamLimits(t *testing.T) {
 
 	resp, r := open(t, ts.URL+"/items/events")
 	block(t, r)
-	first, _ := openStream(t, srv, anonymous)
+	first, _ := openInvokeStream(t, srv, anonymous)
 	if first == nil {
 		t.Fatal("the second stream of the client was refused")
 	}
-	if _, res := openStream(t, srv, anonymous); res == nil || res.Status != 429 || res.Problem().Code != "too_many_streams" {
+	if _, res := openInvokeStream(t, srv, anonymous); res == nil || res.Status != 429 || res.Problem().Code != "too_many_streams" {
 		t.Errorf("%+v", res)
 	}
 	if resp, _ := open(t, ts.URL+"/items/events"); resp.StatusCode != 429 {
 		t.Error(resp.Status)
 	}
-	second, _ := openStream(t, srv, ana)
+	second, _ := openInvokeStream(t, srv, ana)
 	if second == nil {
 		t.Fatal("the stream of another client was refused")
 	}
-	if _, res := openStream(t, srv, ana); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
+	if _, res := openInvokeStream(t, srv, ana); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
 		t.Errorf("%+v", res)
 	}
 	if resp, _ := open(t, ts.URL+"/items"); resp.StatusCode != 200 {
 		t.Error("streams hold back the other requests", resp.Status)
 	}
 	first()
-	if third, res := openStream(t, srv, ana); third == nil {
+	if third, res := openInvokeStream(t, srv, ana); third == nil {
 		t.Errorf("a place that was left is not given: %+v", res)
 	} else {
 		third()
@@ -501,18 +501,18 @@ func TestInvokeStreamCapWithoutMaxStreams(t *testing.T) {
 		block(t, r)
 	}
 	c := Call{Operation: "items.watch"}
-	a, _ := openStream(t, srv, c)
-	b, _ := openStream(t, srv, c)
+	a, _ := openInvokeStream(t, srv, c)
+	b, _ := openInvokeStream(t, srv, c)
 	if a == nil || b == nil {
 		t.Fatal("refused under the limit")
 	}
-	if _, res := openStream(t, srv, c); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
+	if _, res := openInvokeStream(t, srv, c); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
 		t.Errorf("%+v", res)
 	}
 	_, r := open(t, ts.URL+"/items/events")
 	block(t, r)
 	a()
-	if a, _ = openStream(t, srv, c); a == nil {
+	if a, _ = openInvokeStream(t, srv, c); a == nil {
 		t.Fatal("a place that was left is not given")
 	}
 	a()
@@ -698,7 +698,7 @@ func TestInvokeStreamRequestLimits(t *testing.T) {
 		"a delete":         {header("a\x7f"), 400, "invalid_input", "Last-Event-Id"},
 		"a tab":            {header("a\tñ"), 200, "", ""},
 	} {
-		stop, res := openStream(t, srv, c.call)
+		stop, res := openInvokeStream(t, srv, c.call)
 		if c.status == 200 {
 			if res != nil {
 				t.Errorf("%s: %+v", name, res)
@@ -762,7 +762,7 @@ func TestInvokeStreamBodyMemory(t *testing.T) {
 	before := heap()
 	var stops []func() *Result
 	for range streams {
-		stop, res := openStream(t, srv, body())
+		stop, res := openInvokeStream(t, srv, body())
 		if res != nil {
 			t.Fatalf("%+v", res)
 		}
@@ -784,15 +784,15 @@ func TestInvokeStreamBodyMemory(t *testing.T) {
 	})
 	srv.bodies = newBodyBudget(2 * size)
 	srv.settings.queueTimeout = 0
-	one, res1 := openStream(t, srv, body())
-	two, res2 := openStream(t, srv, body())
+	one, res1 := openInvokeStream(t, srv, body())
+	two, res2 := openInvokeStream(t, srv, body())
 	if res1 != nil || res2 != nil {
 		t.Fatal(res1, res2)
 	}
 	if srv.bodies.used != 2*size {
 		t.Errorf("%d bytes counted", srv.bodies.used)
 	}
-	if _, res := openStream(t, srv, body()); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
+	if _, res := openInvokeStream(t, srv, body()); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
 		t.Errorf("over the budget: %+v", res)
 	}
 	one()

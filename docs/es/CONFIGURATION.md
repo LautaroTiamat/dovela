@@ -165,7 +165,7 @@ Algunos ajustes funcionan, pero requieren atención. El servicio los registra co
 - Un rango amplio de proxies de confianza fuera de producción.
 - Una clave de `API_KEYS` fácil de adivinar. Esto significa menos de 8 caracteres distintos, o un patrón corto que se repite.
 - Una clave de API con nombre que ya venció o que vence en los próximos 14 días. Una clave vencida se rechaza. Las claves se comprueban de nuevo después de cada recarga.
-- Claves de API con nombre que tienen alcances mientras ningún endpoint declara `//dovela:scope`. En este caso, los alcances no restringen nada.
+- Claves de API con nombre que tienen alcances mientras ningún endpoint declara `//dovela:scope` ni `//dovela:anyscope`. En este caso, los alcances no restringen nada.
 - Un listener de socket unix sin `unix` en `HTTP_TRUSTED_PROXIES`.
 - `HTTP_ENDPOINT_RATE_LIMITS=false` en producción, cuando un endpoint declara `//dovela:ratelimit`.
 - Un certificado TLS que vence en los próximos 14 días. Un certificado vencido se registra como error.

@@ -1,12 +1,14 @@
 package analyzer_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/LautaroTiamat/dovela/internal/analyzer"
+	"github.com/LautaroTiamat/dovela/internal/codegen"
 	"github.com/LautaroTiamat/dovela/internal/testmod"
 )
 
@@ -156,6 +158,19 @@ var ruleCases = []struct {
 	}},
 	{"DOV119", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, rest, "//dovela:route GET", "//dovela:ratelimit 5/day\n//dovela:route GET")
+		return nil
+	}},
+	{"DOV140", func(t *testing.T, f testmod.Files) []string {
+		f[rest] = strings.ReplaceAll(f[rest], "GetNoteInput", "getNoteInput")
+		return nil
+	}},
+	{"DOV141", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, "dovela.json", `"version": 1,`, `"version": 1, "schemas": {"responseRequired": true},`)
+		f["internal/rest/import.go"] = restSource("", importHandler("", "\t// Body is the note.\n\tBody Note `body:\"\"`"))
+		return nil
+	}},
+	{"DOV142", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, rest, "//dovela:route GET", "//dovela:anyscope orders:read\n//dovela:route GET")
 		return nil
 	}},
 	{"DOV116", func(t *testing.T, f testmod.Files) []string {
@@ -312,6 +327,19 @@ func TestRules(t *testing.T) {
 					return
 				}
 				got = append(got, d.String())
+			}
+			// A rule of the generator (DOV140): the analysis passes and
+			// generating the code reports it.
+			if !analyzer.HasErrors(res.Diagnostics) && res.Manifest != nil {
+				_, err := codegen.Generate(res)
+				if refused := (*codegen.Refused)(nil); errors.As(err, &refused) {
+					for _, d := range refused.Diagnostics {
+						if d.Rule == c.rule && d.Message != "" {
+							return
+						}
+						got = append(got, d.String())
+					}
+				}
 			}
 			t.Errorf("want a %s diagnostic, got:\n%s", c.rule, strings.Join(got, "\n"))
 		})

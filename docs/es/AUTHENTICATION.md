@@ -45,7 +45,7 @@ API_KEYS_NAMED='billing|orders:read orders:write|2026-06-30|<key>,reporting|orde
 Cada entrada tiene la forma `name|scopes|expiry|key`:
 
 - **name**: de 1 a 64 caracteres, con letras minúsculas, dígitos, `.`, `_` o `-`. El nombre debe ser único y no puede estar formado solo por dígitos. Quien llama es `Principal{Scheme: "apikey", Subject: "apikey:<name>"}`. Los logs, el log de auditoría y los límites de solicitudes por llamador usan este sujeto. Si cambias el nombre de una clave, cambia su sujeto.
-- **scopes**: una lista, separada por espacios, de lo que la clave puede hacer. Puede quedar vacía. Cada alcance es ASCII imprimible sin espacios, comillas dobles ni barras invertidas, de 128 caracteres como máximo, como en OAuth. Una clave con alcances debe otorgar cada alcance que un endpoint exige con `//dovela:scope`. Si no lo hace, la solicitud recibe `403 insufficient_scope`, igual que con un token. El handler ve los alcances en `Principal.Scopes`. Una clave sin alcances se comporta como una clave de `API_KEYS` y no se compara con los alcances.
+- **scopes**: una lista, separada por espacios, de lo que la clave puede hacer. Puede quedar vacía. Cada alcance es ASCII imprimible sin espacios, comillas dobles ni barras invertidas, de 128 caracteres como máximo, como en OAuth. Una clave con alcances debe otorgar cada alcance que un endpoint exige con `//dovela:scope`, y uno de los alcances de `//dovela:anyscope` cuando el endpoint tiene esa directiva. Si no lo hace, la solicitud recibe `403 insufficient_scope`, igual que con un token. El handler ve los alcances en `Principal.Scopes`. Una clave sin alcances se comporta como una clave de `API_KEYS` y no se compara con los alcances.
 - **expiry**: una fecha con la forma `YYYY-MM-DD`. Puede quedar vacía. La clave funciona hasta el final de ese día (UTC). Después, la clave recibe `401 invalid_api_key`, como una clave desconocida, y el log de acceso muestra `auth_error` "expired API key apikey:<name>". Al arrancar, el servicio registra una advertencia por cada clave vencida o que vence dentro de 14 días.
 - **key**: la clave en sí. Va al final, así que puede contener `|`, pero no puede contener `,`. Debe tener al menos 24 caracteres y no debe ser fácil de adivinar. Se rechazan las claves con menos de 8 caracteres distintos o formadas por un patrón corto repetido. Genera las claves con `openssl rand -base64 32`. Una clave con nombre no puede repetir otra clave con nombre ni una clave de `API_KEYS`. Tampoco puede ser igual a `DOCS_ACCESS_KEY`.
 
@@ -62,7 +62,7 @@ s.APIKeysNamed = []string{
 
 En cada solicitud, cada clave configurada se compara en tiempo constante. El tiempo que tarda la comprobación no revela qué clave coincidió, si alguna coincidió ni si la clave estaba vencida. En memoria solo se guardan los resúmenes SHA-256 de las claves.
 
-**Alcances en los endpoints.** `//dovela:scope` funciona en endpoints `apikey`, `bearer` y `apikey bearer`. No funciona en los endpoints públicos. Una clave con nombre y alcances debe otorgar cada alcance que el endpoint enumera. Las claves de `API_KEYS` y las claves con nombre sin alcances se tratan como credenciales de servicio de confianza. Nunca se comparan con los alcances. Por eso, asigna alcances a cada clave que deba quedar limitada. Si las claves con nombre tienen alcances pero ningún endpoint declara `//dovela:scope`, los alcances no tienen efecto, y el servidor registra una advertencia al arrancar.
+**Alcances en los endpoints.** `//dovela:scope` y `//dovela:anyscope` funcionan en endpoints `apikey`, `bearer` y `apikey bearer`. No funcionan en los endpoints públicos. Una clave con nombre y alcances debe otorgar cada alcance que enumera `//dovela:scope`, y uno de los alcances que enumera `//dovela:anyscope`. Las claves de `API_KEYS` y las claves con nombre sin alcances se tratan como credenciales de servicio de confianza. Nunca se comparan con los alcances. Por eso, asigna alcances a cada clave que deba quedar limitada. Si las claves con nombre tienen alcances pero ningún endpoint declara `//dovela:scope` ni `//dovela:anyscope`, los alcances no tienen efecto, y el servidor registra una advertencia al arrancar.
 
 **Rotación.** Agrega la clave nueva con otro nombre, como `billing-2026`. Cambia el cliente a la clave nueva y después quita la entrada vieja. Las fechas de vencimiento hacen que las claves olvidadas dejen de funcionar automáticamente. Con `API_KEYS_RELOAD`, ninguno de estos pasos necesita reiniciar el servicio (ver [Rotar y revocar claves](#rotar-y-revocar-claves)).
 
@@ -309,6 +309,20 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, in CreateOrderInput) (Or
 
 El token debe otorgar cada alcance enumerado. Si no lo hace, la solicitud recibe `403 insufficient_scope`. Para exigir varios alcances, repite la directiva o enumera varios alcances en una línea. Los alcances aparecen en OpenAPI y en la documentación. En OpenAPI, son los roles del requisito `bearer`. En los endpoints que solo aceptan claves de API, son los roles del requisito `apiKey`, como permite OpenAPI 3.1. En un endpoint `apikey`, la misma directiva limita las claves con nombre que tienen alcances (ver [Claves de API con nombre](#claves-de-api-con-nombre)). Si un endpoint con `//dovela:security none` tiene un alcance, el servicio no arranca.
 
+Para aceptar uno de varios alcances, enuméralos con `//dovela:anyscope`:
+
+```go
+// GetOrder returns one order.
+//
+//dovela:route GET /api/v1/orders/{id}
+//dovela:security bearer
+//dovela:scope orders
+//dovela:anyscope orders:read orders:admin
+func (h *OrderHandler) GetOrder(ctx context.Context, in GetOrderInput) (Order, error)
+```
+
+El llamador necesita `orders` y al menos uno de `orders:read` y `orders:admin`. La directiva enumera de 2 a 16 alcances en una línea, y se escribe una sola vez por handler. Solo agrega un requisito: todos los alcances de `//dovela:scope` siguen siendo necesarios. Un llamador que no tiene ninguna de las alternativas recibe `403 insufficient_scope`. La cabecera `WWW-Authenticate` de esa respuesta nombra los alcances de `//dovela:scope` y la primera alternativa, que juntos son un conjunto que el cliente puede solicitar. En OpenAPI, cada alternativa es un requisito de seguridad de la operación. Enumera las alternativas de la menos a la más privilegiada: el desafío nombra la primera, y una simulación se ejecuta con la primera. El handler sabe qué alternativa tiene el llamador con `caller.HasScope`.
+
 Los proveedores ubican los permisos en claims distintos. `OIDC_SCOPES_CLAIM` enumera los claims que se leen, y sus valores se combinan. Cada claim contiene una cadena separada por espacios o un arreglo. Un punto en el nombre lee un campo dentro de un objeto.
 
 | Proveedor | `OIDC_SCOPES_CLAIM` |
@@ -336,7 +350,7 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, in CreateOrderInput) (Or
 
 `apikey:N` sigue el orden de `API_KEYS`. Los logs y los límites de solicitudes por llamador lo usan. Para rotar una clave sin cambiar los sujetos de las demás claves, reemplaza la clave en su posición actual. También puedes agregar la clave nueva al final y quitar la anterior más adelante.
 
-Las simulaciones de la documentación omiten la autenticación. Se ejecutan como `Principal{Scheme: "simulation", Subject: "simulation"}` con los alcances del endpoint.
+Las simulaciones de la documentación omiten la autenticación. Se ejecutan como `Principal{Scheme: "simulation", Subject: "simulation"}` con los alcances del endpoint: todos los alcances de `//dovela:scope` y la primera alternativa de `//dovela:anyscope`, nunca las demás alternativas.
 
 ## Autorización a nivel de objeto
 

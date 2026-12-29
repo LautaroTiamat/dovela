@@ -403,6 +403,9 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 		}
 	}
 
+	a.anyScopeDirective(ep, ds)
+	a.lifecycleDirectives(ep, ds)
+
 	r := &Route{Endpoint: ep, Handler: handler, Method: fn, PtrRecv: ptr, decl: fd}
 	params, results := sig.Params(), sig.Results()
 	bad := func(msg string) *Route {
@@ -500,6 +503,7 @@ func (a *analysis) route(fn *types.Func, fd *funcDecl, ds []directive, rd direct
 	a.fileDirectives(r, fileDs)
 	a.uploadDirectives(r, acceptDs)
 	a.replyDirectives(r, replyDs, headerDs)
+	a.producesDirective(r, ds)
 	a.limitDirectives(r, ds)
 	if r.Input != nil {
 		a.checkPathParams(rd, ep, r.Input)
@@ -599,7 +603,7 @@ func (a *analysis) replyDirectives(r *Route, replies, headers []directive) {
 			if !r.File && jsonBodyHeader(name) {
 				// Still declared: removing it would change the OpenAPI
 				// document of an application that builds today.
-				a.d.warnf(d.pos, "DOV115", "remove the directive; to send another media type, return dovela.File with //dovela:file", "%s declares the header %s, which Dovela sets for the JSON body: the handler's value is replaced", ep.Handler, name)
+				a.d.warnf(d.pos, "DOV115", "remove the directive; to send another media type, return dovela.File with //dovela:file, or declare a JSON type of your own with //dovela:produces", "%s declares the header %s, which Dovela sets for the JSON body: the handler's value is replaced", ep.Handler, name)
 			}
 			names[key] = true
 			r.headers = append(r.headers, model.Header{Name: name, Description: unwrap(desc)})

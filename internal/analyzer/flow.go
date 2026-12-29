@@ -70,7 +70,7 @@ func (a *analysis) buildFlows() {
 		if model.HasScheme(ep.Security, model.SecurityBearer) {
 			gate = append(gate, "invalid_token")
 		}
-		if len(ep.Scopes) > 0 {
+		if len(ep.Scopes) > 0 || len(ep.AnyScopes) > 0 {
 			gate = append(gate, "insufficient_scope")
 		}
 		if r.Input != nil {

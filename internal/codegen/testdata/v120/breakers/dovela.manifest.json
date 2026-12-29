@@ -1,0 +1,509 @@
+{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {
+    "name": "Notes",
+    "version": "0.1.0",
+    "description": "Notes for tests.",
+    "module": "example.com/notes"
+  },
+  "security": {
+    "api_key_header": "X-API-Key"
+  },
+  "endpoints": [
+    {
+      "id": "notes.get",
+      "method": "GET",
+      "path": "/notes/{id}",
+      "summary": "Returns one note.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.GetNote",
+      "package": "internal/rest",
+      "source": "internal/rest/notes.go:37",
+      "status": 200,
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "field": "ID",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "go_type": "int64"
+          },
+          "required": true,
+          "description": "ID of the note."
+        }
+      ],
+      "output": {
+        "name": "Note",
+        "go_type": "rest.Note"
+      },
+      "use_cases": [
+        "Notes.Note"
+      ],
+      "errors": [
+        "note_not_found"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: returns one note.",
+          "body": {
+            "name": "Note",
+            "go_type": "rest.Note"
+          }
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The note does not exist.",
+          "codes": [
+            "note_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "dependency_unavailable",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "NoteHandler.GetNote",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input"
+          ],
+          "source": "internal/rest/notes.go:37"
+        },
+        {
+          "kind": "use_case",
+          "text": "Returns one note.",
+          "target": "Notes.Note",
+          "layer": "application",
+          "impl": "*app.Service.Note",
+          "source": "internal/rest/notes.go:38"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a note or fails with ErrNoteNotFound.",
+          "target": "NoteStore.Find",
+          "layer": "outbound",
+          "impl": "*memory.Store.Find",
+          "errors": [
+            "note_not_found"
+          ],
+          "depth": 1,
+          "source": "internal/app/service.go:23"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    }
+  ],
+  "use_cases": [
+    {
+      "id": "Notes.Note",
+      "port": "ports.Notes",
+      "method": "Note",
+      "summary": "Returns one note.",
+      "impl": "*app.Service.Note",
+      "package": "internal/app",
+      "source": "internal/app/service.go:22",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Loads a note or fails with ErrNoteNotFound.",
+          "target": "NoteStore.Find",
+          "layer": "outbound",
+          "impl": "*memory.Store.Find",
+          "errors": [
+            "note_not_found"
+          ],
+          "source": "internal/app/service.go:23"
+        }
+      ],
+      "errors": [
+        "note_not_found"
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "name": "ports.NoteStore",
+      "package": "internal/ports",
+      "direction": "outbound",
+      "doc": "NoteStore stores notes.",
+      "methods": [
+        {
+          "name": "Find",
+          "signature": "(ctx context.Context, id int64) (*domain.Note, error)",
+          "doc": "Find loads a note or fails with ErrNoteNotFound.",
+          "errors": [
+            "note_not_found"
+          ]
+        }
+      ],
+      "impls": [
+        "*memory.Store"
+      ],
+      "source": "internal/ports/ports.go:17"
+    },
+    {
+      "name": "ports.Notes",
+      "package": "internal/ports",
+      "direction": "inbound",
+      "doc": "Notes manages notes.",
+      "methods": [
+        {
+          "name": "Note",
+          "signature": "(ctx context.Context, id int64) (*domain.Note, error)",
+          "doc": "Note returns one note.",
+          "errors": [
+            "note_not_found"
+          ]
+        }
+      ],
+      "impls": [
+        "*app.Service"
+      ],
+      "source": "internal/ports/ports.go:11"
+    }
+  ],
+  "errors": [
+    {
+      "code": "note_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "The note does not exist.",
+      "var": "domain.ErrNoteNotFound",
+      "package": "internal/domain",
+      "source": "internal/domain/note.go:7"
+    },
+    {
+      "code": "invalid_input",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request input is not valid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_json",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is not valid JSON for this operation.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_required",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is required.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "unsupported_media_type",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body must be sent as application/json.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_too_large",
+      "kind": "too_large",
+      "status": 413,
+      "message": "The request body is too large.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_timeout",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body did not arrive in time.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_api_key",
+      "kind": "unauthenticated",
+      "status": 401,
+      "message": "The API key is missing or invalid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "rate_limited",
+      "kind": "rate_limited",
+      "status": 429,
+      "message": "Too many requests. Retry later.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "internal_error",
+      "kind": "internal",
+      "status": 500,
+      "message": "An unexpected error occurred.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "timeout",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The request took too long to complete.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "route_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "No route matches the request.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "method_not_allowed",
+      "kind": "invalid",
+      "status": 405,
+      "message": "The method is not allowed for this resource.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "cors_origin_not_allowed",
+      "kind": "forbidden",
+      "status": 403,
+      "message": "This origin may not call the API from a browser.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "dependency_unavailable",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "A service this operation needs is not available right now. Retry in a few seconds.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    }
+  ],
+  "tables": null,
+  "schemas": [
+    {
+      "name": "Note",
+      "type": "object",
+      "description": "Is a note as the API returns it.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID identifies the note.",
+            "example": 1,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "text",
+          "schema": {
+            "type": "string",
+            "description": "Text of the note.",
+            "example": "hello",
+            "go_type": "string"
+          }
+        }
+      ],
+      "go_type": "rest.Note"
+    }
+  ],
+  "architecture": {
+    "layers": [
+      {
+        "name": "domain",
+        "packages": [
+          "internal/domain"
+        ],
+        "components": [
+          {
+            "name": "Note",
+            "kind": "entity",
+            "package": "internal/domain",
+            "doc": "Is a short text."
+          }
+        ]
+      },
+      {
+        "name": "ports",
+        "packages": [
+          "internal/ports"
+        ],
+        "components": [
+          {
+            "name": "NoteStore",
+            "kind": "outbound port",
+            "package": "internal/ports",
+            "doc": "Stores notes."
+          },
+          {
+            "name": "Notes",
+            "kind": "inbound port",
+            "package": "internal/ports",
+            "doc": "Manages notes."
+          }
+        ]
+      },
+      {
+        "name": "application",
+        "packages": [
+          "internal/app"
+        ],
+        "components": [
+          {
+            "name": "Service",
+            "kind": "use case",
+            "package": "internal/app",
+            "doc": "Implements the Notes use cases."
+          }
+        ]
+      },
+      {
+        "name": "inbound",
+        "packages": [
+          "internal/rest"
+        ],
+        "components": [
+          {
+            "name": "NoteHandler",
+            "kind": "handler",
+            "package": "internal/rest",
+            "doc": "Serves the note endpoints."
+          }
+        ]
+      },
+      {
+        "name": "outbound",
+        "packages": [
+          "internal/memory"
+        ],
+        "components": [
+          {
+            "name": "Store",
+            "kind": "adapter",
+            "package": "internal/memory",
+            "doc": "Keeps notes in a map."
+          }
+        ]
+      }
+    ],
+    "rules": [
+      "domain imports no other layer.",
+      "ports import only the domain.",
+      "application (use cases) imports only ports and the domain.",
+      "inbound adapters import only ports and the domain.",
+      "outbound adapters import only ports and the domain.",
+      "No layer imports the generated package; only the composition root does.",
+      "Outbound adapters reach the database through the request's unit of work."
+    ],
+    "edges": [
+      {
+        "from": "application",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "application",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "inbound",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "outbound",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "ports",
+        "to": "domain",
+        "count": 1
+      }
+    ]
+  },
+  "simulation": {
+    "safe": false,
+    "reasons": [
+      "No supported database integration was found (contrib/gormdovela or sqldovela)."
+    ]
+  },
+  "source_digest": "sha256:9f15a18c7773583931019151d38b525ee85896fb5dc26662bdc8f935a6589ae5"
+}

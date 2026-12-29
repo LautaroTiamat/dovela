@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -402,5 +403,91 @@ func TestWriteResponseEmptyContentLength(t *testing.T) {
 	w := httptest.NewRecorder()
 	if err := rt.WriteResponse(w, 200, 303, h, struct{ A int }{1}); err != nil || w.Header().Get("Content-Length") == "10" || w.Body.Len() == 0 {
 		t.Errorf("303 with a body: %v %v %q", err, w.Header(), w.Body)
+	}
+}
+
+// WriteResponseAs is WriteResponse but for the Content-Type of a response
+// that has a body.
+func TestWriteResponseAs(t *testing.T) {
+	const vendor = "application/vnd.acme.book.v2+json"
+	type book struct {
+		ID int `json:"id"`
+	}
+	cases := []struct {
+		name            string
+		defaults, given int
+		header          http.Header
+		body            any
+		fails           bool
+	}{
+		{"default status", 200, 0, nil, book{ID: 1}, false},
+		{"created with headers", 201, 0, http.Header{"Location": {"/b/1"}, "Cache-Control": {"no-cache"}}, book{ID: 1}, false},
+		{"status of the handler", 200, 202, nil, []int{1, 2}, false},
+		{"no content", 200, 204, http.Header{"ETag": {`"v1"`}}, book{ID: 1}, false},
+		{"reset content", 200, 205, nil, book{ID: 1}, false},
+		{"not modified", 200, 304, http.Header{"ETag": {`"v1"`}}, book{ID: 1}, false},
+		{"redirect without a body", 200, 303, http.Header{"Location": {"/b/1"}}, book{}, false},
+		{"redirect with a body", 200, 302, http.Header{"Location": {"/b/1"}}, book{ID: 1}, false},
+		{"handler sets the type", 200, 0, http.Header{"Content-Type": {"text/html"}, "Content-Length": {"1"}}, book{ID: 1}, false},
+		{"null", 200, 0, nil, nil, false},
+		{"not a status", 200, 1000, nil, book{ID: 1}, true},
+		{"not final", 200, 103, nil, book{ID: 1}, true},
+		{"cannot be encoded", 200, 0, http.Header{"X-Set": {"1"}}, func() {}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			plain, as := httptest.NewRecorder(), httptest.NewRecorder()
+			for _, w := range []*httptest.ResponseRecorder{plain, as} {
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("X-Request-Id", "abc")
+			}
+			errPlain := rt.WriteResponse(plain, c.defaults, c.given, c.header.Clone(), c.body)
+			errAs := rt.WriteResponseAs(as, vendor, c.defaults, c.given, c.header.Clone(), c.body)
+			if (errPlain != nil) != c.fails || (errAs != nil) != c.fails || c.fails && errPlain.Error() != errAs.Error() {
+				t.Fatalf("errors %v and %v, want an error: %t", errPlain, errAs, c.fails)
+			}
+			if plain.Code != as.Code || plain.Body.String() != as.Body.String() || plain.Flushed != as.Flushed {
+				t.Errorf("%d %q, WriteResponse wrote %d %q", as.Code, as.Body, plain.Code, plain.Body)
+			}
+			if c.fails && (as.Body.Len() != 0 || as.Header().Get("Content-Type") != "") {
+				t.Errorf("an error wrote %q %v", as.Body, as.Header())
+			}
+			want := plain.Header().Clone()
+			if want.Get("Content-Type") != "" {
+				if want.Get("Content-Type") != "application/json; charset=utf-8" {
+					t.Fatalf("WriteResponse sent %q", want.Get("Content-Type"))
+				}
+				want.Set("Content-Type", vendor)
+			}
+			if got := as.Header(); !reflect.DeepEqual(got, want) {
+				t.Errorf("headers %v, want %v", got, want)
+			}
+		})
+	}
+
+	// Any other value is not sent: the response has the type of WriteResponse.
+	for _, refused := range []string{
+		"", "application/json", "application/problem+json", "text/html", "image/svg+xml", "application/xhtml+xml;a=+json",
+		"application/vnd.x+json; charset=utf-8", "Application/vnd.x+json", "application/vnd.X+json", "application/vnd x+json",
+		"application/vnd.x+json\r\nSet-Cookie: a=b", "application/vnd.x\r\n+json", "application/+json",
+		"application/" + strings.Repeat("a", 82) + "+json", "text/html+json", "text/javascript",
+	} {
+		w := httptest.NewRecorder()
+		if err := rt.WriteResponseAs(w, refused, 200, 0, nil, book{ID: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Header().Values("Content-Type"); len(got) != 1 || got[0] != "application/json; charset=utf-8" || w.Body.String() != "{\"id\":1}\n" {
+			t.Errorf("type %q: sent %q %q", refused, got, w.Body)
+		}
+		if len(w.Header()) != 1 {
+			t.Errorf("type %q: headers %v", refused, w.Header())
+		}
+	}
+
+	// The types that generated code never passes through this function keep
+	// their bytes.
+	w := httptest.NewRecorder()
+	if err := rt.WriteJSON(w, 200, book{ID: 1}); err != nil || w.Header().Get("Content-Type") != "application/json; charset=utf-8" || w.Body.String() != "{\"id\":1}\n" {
+		t.Errorf("WriteJSON: %v %v %q", err, w.Header(), w.Body)
 	}
 }

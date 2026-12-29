@@ -54,6 +54,9 @@ type Operation struct {
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them.
 	Scopes []string
+	// AnyScopes are scopes of which the caller must also be granted at
+	// least one (//dovela:anyscope).
+	AnyScopes []string
 	// Params are the path, query and header parameters. Cookie parameters
 	// (cookie:"name") are left out: Invoke never carries cookies.
 	Params []Parameter
@@ -367,7 +370,8 @@ func (s *Server) buildOperations() {
 		op := Operation{
 			ID: ep.ID, Summary: ep.Summary, Description: ep.Description, Tag: ep.Tag,
 			Method: ep.Method, Path: ep.Path, Security: ep.Security, Scopes: append([]string(nil), ep.Scopes...),
-			Body: ref(ep.Body), Output: ref(ep.Output), Status: ep.Status, Errors: append([]string(nil), ep.Errors...),
+			AnyScopes: append([]string(nil), ep.AnyScopes...),
+			Body:      ref(ep.Body), Output: ref(ep.Output), Status: ep.Status, Errors: append([]string(nil), ep.Errors...),
 			Deprecated: ep.Deprecated, Stream: ep.Stream, Message: ref(ep.Message),
 			FileTypes: append([]string(nil), ep.FileTypes...), UploadTypes: append([]string(nil), ep.UploadTypes...),
 		}

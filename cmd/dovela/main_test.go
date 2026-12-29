@@ -69,6 +69,46 @@ func TestGenerateCheckAndFailures(t *testing.T) {
 	}
 }
 
+// A program that passes the rules but that the generator refuses gets the
+// report of a rule from generate and check: the position, DOV140, the hint,
+// the summary and exit status 1. The commands that do not generate code keep
+// working for it.
+func TestGeneratorRefusal(t *testing.T) {
+	f := testmod.Base()
+	f["internal/rest/notes.go"] = strings.ReplaceAll(f["internal/rest/notes.go"], "GetNoteInput", "getNoteInput")
+	// One warning of the analysis, to see it counted in the summary.
+	f["internal/domain/note.go"] += "\ntype Tag struct{}\n"
+	dir := testmod.Write(t, f)
+	for _, cmd := range []string{"generate", "check"} {
+		code, out, errs := cli(cmd, "-C", dir)
+		if code != 1 || out != "" {
+			t.Errorf("%s: exit %d, output %q", cmd, code, out)
+		}
+		for _, want := range []string{
+			"internal/rest/notes.go:29:6: error DOV140: input type getNoteInput of NoteHandler.GetNote must be exported\n",
+			"\thint: export the type: the generated package declares a variable of it\n",
+			"warning DOV600",
+			"\ndovela: 1 error(s), 1 warning(s). Fix the errors above; `go tool dovela rules` explains each rule.\n",
+		} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%s: no %q in:\n%s", cmd, want, errs)
+			}
+		}
+		if strings.Contains(errs, "cannot generate code") {
+			t.Errorf("%s printed the plain error too:\n%s", cmd, errs)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "internal", "dovelagen")); err == nil {
+		t.Error("a refused program wrote generated code")
+	}
+	if code, out, errs := cli("openapi", "-C", dir); code != 0 || !strings.Contains(out, `"openapi": "3.1.0"`) {
+		t.Errorf("openapi of a refused program: %d %s", code, errs)
+	}
+	if code, out, _ := cli("rules"); code != 0 || !strings.Contains(out, "DOV140  Type that generated code cannot use") {
+		t.Errorf("rules does not list DOV140: %s", out)
+	}
+}
+
 func TestInit(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/fresh\n\ngo 1.26.0\n"), 0o644)
@@ -166,11 +206,13 @@ func TestParseInterspersed(t *testing.T) {
 // Errors of the code generator are printed with a single "dovela:" prefix.
 func TestErrorPrefixOnce(t *testing.T) {
 	f := testmod.Base()
-	// An unexported parameter type cannot be named by the generated package.
+	// An unexported parameter type cannot be named by the generated package:
+	// the report of a rule (DOV140), with the prefix of the summary once.
 	f.Replace(t, "internal/memory/store.go", "// NewStore returns a store with one note.\nfunc NewStore() *Store {", "type options struct{}\n\n// NewStore returns a store with one note.\nfunc NewStore(o options) *Store {")
 	dir := testmod.Write(t, f)
 	code, _, errs := cli("generate", "-C", dir)
-	if code == 0 || !strings.Contains(errs, "dovela: cannot generate code") || strings.Contains(errs, "dovela: dovela:") {
+	if code != 1 || !strings.Contains(errs, "error DOV140: dependency ") || !strings.Contains(errs, "has an unexported type") ||
+		strings.Count(errs, "dovela: ") != 1 || strings.Contains(errs, "dovela: dovela:") {
 		t.Errorf("generate: %d %s", code, errs)
 	}
 	if got := errorText(errors.New("dovela: invalid manifest")); got != "invalid manifest" {
