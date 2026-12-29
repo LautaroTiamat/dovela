@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"mime"
 	"net"
@@ -59,8 +60,12 @@ var (
 // single response instead of fixing one field per round trip.
 type Violations struct {
 	fields []fault.FieldError
+	sums   []uint64 // of the Field of each of the fields, see Add
 	lang   string
 }
+
+// pathSeed makes the sums of the paths differ from one process to another.
+var pathSeed = maphash.MakeSeed()
 
 // NewViolations returns an empty Violations whose messages use the language
 // the server attached to r (APP_LANGUAGE). Generated code calls it;
@@ -84,12 +89,19 @@ func (v *Violations) Add(field, rule, message string) {
 	if len(v.fields) >= maxViolations {
 		return
 	}
-	for _, f := range v.fields {
-		if f.Field == field {
+	// A request chooses its paths. It can send many problems for one path,
+	// next to 99 paths that differ from it in their last byte only: comparing
+	// the texts would read all of them for each problem. With the sums, a
+	// problem costs one reading of its own path.
+	v.sums = v.sums[:len(v.fields)] // Take empties the fields of a collector
+	sum := maphash.String(pathSeed, field)
+	for i, s := range v.sums {
+		if s == sum && v.fields[i].Field == field {
 			return
 		}
 	}
 	v.fields = append(v.fields, fault.FieldError{Field: field, Rule: rule, Message: message})
+	v.sums = append(v.sums, sum)
 }
 
 // Len returns the number of recorded problems.
