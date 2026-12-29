@@ -2,6 +2,7 @@ package analyzer_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/LautaroTiamat/dovela/internal/analyzer"
@@ -146,6 +147,132 @@ func TestTupleHelper(t *testing.T) {
 		}
 		if found != c.want {
 			t.Errorf("DOV500 = %v, want %v: %v", found, c.want, res.Diagnostics)
+		}
+	}
+}
+
+// TestRawSQLTables: the tables of constant SQL passed to GORM's Raw and Exec
+// have their real names, without the names that are aliases or that WITH
+// defines, and each one has the operation of the keyword in front of it.
+func TestRawSQLTables(t *testing.T) {
+	t.Parallel()
+	m, got := caseTables(t, tableAppNamed(t, "gorm_const"))
+	for name, want := range map[string]string{
+		"Schema":       "dbo.Authors: SELECT; dbo.Books: SELECT",
+		"Database":     "shop.dbo.notes: SELECT",
+		"Quoted":       "Notes: SELECT; tags: SELECT",
+		"With":         "notes: SELECT",
+		"Recursive":    "nodes: SELECT",
+		"Comma":        "notes: SELECT; tags: SELECT",
+		"UpdateAlias":  "authors: SELECT; books: UPDATE",
+		"UpdateAs":     "notes: UPDATE",
+		"DeleteAlias":  "notes: DELETE; tags: SELECT",
+		"InsertSelect": "archive: INSERT; notes: SELECT",
+		"InsertSelf":   "notes: INSERT",
+		"Merge":        "incoming: SELECT; stock: MERGE",
+		"Replace":      "stock: INSERT",
+		"Multi":        "notes: SELECT; tags: DELETE",
+		"WithWrites":   "archive: INSERT; notes: DELETE",
+		"InString":     "notes: UPDATE",
+		"InComment":    "notes: SELECT",
+		"Conflict":     "notes: INSERT",
+		"ForUpdate":    "notes: SELECT",
+		"Extract":      "-",
+		"Function":     "-",
+		"Call":         "-",
+		"CreateTable":  "-",
+		"Explain":      "notes: SELECT",
+		// Two calls of one method.
+		"RawScan":       "notes: SELECT; tags: SELECT",
+		"TwoStatements": "tags: DELETE, SELECT",
+		// What v1.2.0 found and the reader of traces does not is kept.
+		"Hint":         "notes: SELECT",
+		"Statistics":   "statistics: SELECT",
+		"WithShadow":   "notes: SELECT",
+		"NoCount":      "notes: UPDATE",
+		"Escaped":      "notes: SELECT",
+		"HashOperator": "notes: SELECT",
+		"Top":          "notes: DELETE; tags: SELECT",
+		"InsertNoInto": "notes: INSERT",
+	} {
+		if got[name] != want {
+			t.Errorf("%s: tables %q, want %q", name, got[name], want)
+		}
+	}
+	// A call of GORM reaches the database whatever tables its text lists:
+	// the endpoint that lost its only name, which was not a table, documents
+	// the same responses.
+	for _, name := range []string{"Extract", "Function", "Select", "Call"} {
+		if codes := databaseCodes(t, m, name); codes != "database_unavailable,transaction_conflict" {
+			t.Errorf("%s: the endpoint documents %q", name, codes)
+		}
+	}
+}
+
+// dynamicTables are the tables of dynamicCases: those of the constant parts
+// of the text, and none when the name of a table, or the word that says
+// what the statement does, is known only at run time.
+var dynamicTables = map[string]string{
+	"Where":       "notes: SELECT",
+	"OrderBy":     "notes: SELECT",
+	"BoundValue":  "notes: SELECT",
+	"Converted":   "notes: SELECT",
+	"Write":       "notes: UPDATE",
+	"Optional":    "notes: SELECT; tags: SELECT",
+	"Branches":    "archive: SELECT; notes: SELECT",
+	"Builder":     "notes: SELECT; tags: SELECT",
+	"Helper":      "notes: SELECT; tags: SELECT",
+	"Loop":        "notes: SELECT",
+	"ConstTable":  "notes: SELECT",
+	"LocalTable":  "notes: SELECT",
+	"PackageVar":  "tags: SELECT",
+	"Reassigned":  "notes: SELECT; tags: SELECT",
+	"Parameter":   "notes: SELECT",
+	"WriteTarget": "tags: SELECT",
+	"Table":       "-",
+	"Suffix":      "-",
+	"Prefix":      "-",
+	"Glued":       "-",
+	"Verb":        "-",
+	"Nine":        "-",
+	"Field":       "-",
+}
+
+// TestBuiltSQLTables: SQL text built at run time lists the tables of its
+// constant parts, through GORM and through database/sql, and the responses
+// of an endpoint do not depend on it.
+func TestBuiltSQLTables(t *testing.T) {
+	t.Parallel()
+	if len(dynamicTables) != len(dynamicCases) {
+		t.Fatalf("%d cases and %d expectations", len(dynamicCases), len(dynamicTables))
+	}
+	for _, app := range []string{"gorm_dynamic", "sql_dynamic"} {
+		a := tableAppNamed(t, app)
+		m, got := caseTables(t, a)
+		for name, want := range dynamicTables {
+			if got[name] != want {
+				t.Errorf("%s %s: tables %q, want %q", app, name, got[name], want)
+			}
+			if codes := databaseCodes(t, m, name); codes != "database_unavailable,transaction_conflict" {
+				t.Errorf("%s %s: the endpoint documents %q", app, name, codes)
+			}
+		}
+		// The order of the methods and of the declarations they use does
+		// not change what each one lists.
+		slices.Reverse(a.cases)
+		f, lines := a.build(t)
+		const store = "internal/memory/runs.go"
+		f[store] = strings.Replace(strings.Replace(f[store], a.extra, "", 1), "\n// RunStore runs statements.\ntype RunStore struct", a.extra+"\n// RunStore runs statements.\ntype RunStore struct", 1)
+		res := run(t, f, lines...)
+		if res.Manifest == nil {
+			t.Fatalf("%s: no manifest: %v", app, res.Diagnostics)
+		}
+		for _, p := range res.Manifest.Ports {
+			for _, pm := range p.Methods {
+				if name, ok := strings.CutPrefix(pm.Name, "Q"); ok && p.Name == "ports.RunStore" && accessText(pm.Tables) != dynamicTables[name] {
+					t.Errorf("%s %s, declared in the opposite order: tables %q, want %q", app, name, accessText(pm.Tables), dynamicTables[name])
+				}
+			}
 		}
 	}
 }

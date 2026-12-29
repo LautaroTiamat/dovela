@@ -154,6 +154,18 @@ type analysis struct {
 	constGlobals map[*types.Var]bool
 	// logFields caches logSecretFields.
 	logFields map[logFieldsKey]*typeutil.Map
+	// constTexts holds the text of the variables of constGlobals that are
+	// declared with one constant; it is made with constGlobals.
+	constTexts map[*types.Var]string
+	// sqlFlows caches sqlFlow; it is made on first use.
+	sqlFlows map[*types.Func]*textFlow
+	// joinTables are the join tables of the many2many relations that no
+	// model declares (joinTable), by name; collectModels fills it.
+	joinTables []model.Table
+	// manyToMany holds, for the table of each model, its many2many
+	// relations (the other table and the field): Preload and Joins of one
+	// of them read the other table.
+	manyToMany map[*model.Table][]model.Relation
 }
 
 // Run analyzes the module that contains opts.Dir.
@@ -185,6 +197,7 @@ func Run(opts Options) (*Result, error) {
 		calleesMemo:   map[*types.Func][]*types.Func{},
 		dbMemo:        map[*types.Func]bool{},
 		sqlHelpers:    map[*types.Func]*sqlHelperInfo{},
+		manyToMany:    map[*model.Table][]model.Relation{},
 	}
 	res := &Result{Root: root, Module: module}
 	cfg, err := config.Load(root)

@@ -154,7 +154,19 @@ El contexto que se pasa a `Conn` y a `WithinTx` debe ser el contexto de la solic
 
 Las simulaciones quedan desactivadas mientras algún adaptador incumpla la regla. La documentación lista los lugares que hay que corregir.
 
-Las tablas de cada endpoint se obtienen del texto SQL que se pasa como constante a `ExecContext`, `QueryContext`, `QueryRowContext` o `PrepareContext`, o a sus formas cortas. Esto incluye las constantes de consulta de sqlc. El SQL construido en tiempo de ejecución no se lee. La sentencia se ejecuta igual, y las trazas y las simulaciones la muestran, pero la página del endpoint no lista sus tablas.
+Las tablas de cada endpoint se obtienen del texto SQL que se pasa a `ExecContext`, `QueryContext`, `QueryRowContext` o `PrepareContext`, o a sus formas cortas. Esto incluye las constantes de consulta de sqlc. La documentación lista las tablas de las sentencias `SELECT`, `INSERT`, `UPDATE`, `DELETE` y `MERGE`. Un nombre se muestra como está escrito, con su esquema, como en `dbo.Books`. Un alias no es una tabla, y tampoco lo es un nombre definido con `WITH`, así que la documentación no los lista.
+
+Cada tabla tiene su propia operación. `INSERT INTO archive SELECT * FROM notes` muestra `INSERT` para `archive` y `SELECT` para `notes`. `UPDATE b SET … FROM books b JOIN authors a …` muestra `UPDATE` para `books` y `SELECT` para `authors`. Una tabla que una sentencia escribe muestra solo la escritura, también cuando la misma sentencia la lee. Cuando el analizador no puede saber qué tabla escribe una sentencia, como en `DELETE TOP (10) FROM notes`, las tablas de esa sentencia muestran su operación. Un texto con varias sentencias separadas por `;` lista las tablas de cada una.
+
+El texto SQL que se arma en tiempo de ejecución se lee en parte. El analizador lee las partes constantes que la función une, y lista una tabla solo cuando todo su nombre es constante. Sigue estas formas:
+
+- Constantes unidas con `+`, y `fmt.Sprintf` con un formato constante. Para `%s`, `%v` y `%d` usa el valor de un argumento constante, o el texto de una variable de tipo string de la función.
+- Una variable local. Cada valor que se le asigna es un texto posible. El texto que se agrega con `+=` se agrega a los valores asignados antes, también cuando está dentro de un `if`.
+- Un `strings.Builder` o un `bytes.Buffer` local, con lo que `WriteString`, `WriteByte`, `WriteRune` y `fmt.Fprintf` escriben en él.
+- Una llamada a una función de las capas que devuelve el texto, solo o como primer resultado. Los parámetros de esa función no se conocen.
+- Una variable de paquete que no está exportada, se declara con una constante y nunca cambia.
+
+Todo lo demás no se conoce: un parámetro, un campo, un elemento de una lista o de un mapa, el resultado de una función de otro paquete, y una llamada a través de una interfaz o de un valor de función. Con `"SELECT * FROM notes WHERE " + filter`, la documentación lista `notes`. Con `"SELECT * FROM " + table` o `"SELECT * FROM notes_" + suffix`, no lista ninguna tabla, porque el nombre solo se conoce en tiempo de ejecución. Una sentencia cuya primera palabra no se conoce no lista ninguna tabla. El analizador lee como máximo 8 textos posibles para una sentencia, 64 KiB para un texto y 4 funciones llamadas una dentro de otra. Pasados estos límites, la sentencia no lista ninguna tabla. Una sentencia así se ejecuta igual, y las trazas y las simulaciones muestran las tablas que usa.
 
 ### Dialectos
 
@@ -246,6 +258,16 @@ Para las listas, `gormdovela` ofrece estas funciones:
 
 Consulta [Paginación](CONVENTIONS.md#paginación). Para la concurrencia optimista con `If-Match`, consulta [Solicitudes condicionales](CONVENTIONS.md#solicitudes-condicionales-etag).
 
+La documentación obtiene las tablas de un adaptador de los modelos que usa y del texto SQL que se pasa a `Raw` y `Exec`. Este texto se lee como se describe en [Qué comprueba el analizador](#qué-comprueba-el-analizador): los nombres se muestran con su esquema, cada tabla tiene su propia operación, y el texto que se arma en tiempo de ejecución lista las tablas cuyo nombre es constante por completo. Para GORM, la documentación lista las tablas de todas las sentencias, sea cual sea su primera palabra.
+
+El modelo de datos se obtiene de los modelos de GORM de la capa de salida. El analizador lee lo siguiente:
+
+- El nombre que devuelve `TableName`, cuando es una constante, una variable local que contiene una sola constante, o una variable de paquete que no está exportada, se declara con una constante y nunca cambia. En cualquier otro caso, la tabla tiene el nombre por defecto: el nombre del tipo en snake case y en plural.
+- Las columnas, a partir de los campos y de sus etiquetas `gorm`. Los campos de un struct incrustado son columnas de la misma tabla.
+- Las relaciones entre modelos. Un campo con la etiqueta `many2many` agrega su tabla de unión, con una columna de clave para cada lado, salvo que un modelo ya declare esa tabla. Las columnas tienen los nombres que GORM les da, o los nombres indicados con `joinForeignKey` y `joinReferences`.
+
+El modelo de datos tiene estos límites. No se lee una `NamingStrategy`, así que los nombres de tablas y columnas son los nombres por defecto. El plural de un nombre sigue reglas simples del inglés, así que debes indicar un plural irregular como `people` con `TableName`. Un struct es un modelo solo cuando tiene un método `TableName`, una etiqueta `gorm` en uno de sus propios campos, o un `gorm.Model` incrustado.
+
 ## Simulaciones
 
 Una simulación ejecuta un endpoint desde la interfaz de documentación (`/_dovela`). Se ejecuta dentro de una transacción en cada base de datos que tiene un simulador. Cuando la simulación termina, todas esas transacciones se deshacen, sea cual sea la respuesta del endpoint. Cerrar la página también las deshace. `Setup` agrega el simulador cuando las simulaciones están activadas. La traza de una simulación muestra las sentencias con sus argumentos y una muestra de las filas que devolvió cada sentencia. Los límites son 500 filas y 40 columnas por sentencia, y 50.000 celdas y 4 MiB de texto por simulación. Los valores de las columnas cuyos nombres parecen credenciales (`password`, `secret`, `token`, `api_key`, `salt`, `cookie`, `session`…) se muestran como `••••••`. Los exportadores como `contrib/oteldovela` nunca reciben argumentos ni filas.
@@ -305,7 +327,7 @@ Los conflictos frecuentes indican un problema en la aplicación, como transaccio
 
 Define `"database": {"outages": true}` en `dovela.json` para documentar `503 database_unavailable` en cada endpoint que usa la base de datos. Define `"conflicts": true` en el mismo objeto para documentar `503 transaction_conflict`. Ambos ajustes funcionan con cualquiera de las dos integraciones.
 
-Un endpoint usa la base de datos cuando su flujo toca una tabla o abre una unidad de trabajo. También la usa cuando algo que alcanza ejecuta sentencias con `database/sql`, GORM, `sqldovela` o `gormdovela`, aunque el analizador no pueda saber las tablas, como con el texto SQL que se arma en tiempo de ejecución.
+Un endpoint usa la base de datos cuando su flujo toca una tabla o abre una unidad de trabajo. También la usa cuando algo que alcanza ejecuta sentencias con `database/sql`, GORM, `sqldovela` o `gormdovela`, aunque el analizador no pueda saber las tablas, como con un nombre de tabla que se arma en tiempo de ejecución.
 
 ## Ejemplos
 

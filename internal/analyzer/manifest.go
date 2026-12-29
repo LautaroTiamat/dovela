@@ -177,6 +177,7 @@ func (a *analysis) manifest() *model.Manifest {
 	for _, n := range a.modelList {
 		m.Tables = append(m.Tables, *a.models[n])
 	}
+	m.Tables = append(m.Tables, a.joinTables...)
 	m.Simulation = a.simulation()
 	own, builtin := map[string]model.ErrorDef{}, map[string]model.ErrorDef{}
 	for _, e := range m.Errors {

@@ -845,7 +845,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables of constant statements (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
+`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables whose whole name is constant in the text (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
 
 ## Generated package
 

@@ -185,3 +185,153 @@ func TestSQLSimulationDisabled(t *testing.T) {
 		t.Errorf("diagnostics %v", got)
 	}
 }
+
+// TestSQLStatementTables: the tables of constant SQL passed to database/sql
+// have no alias and one operation each, and the statements that listed no
+// table in v1.2.0 still list none.
+func TestSQLStatementTables(t *testing.T) {
+	t.Parallel()
+	m, got := caseTables(t, tableAppNamed(t, "sql_const"))
+	for name, want := range map[string]string{
+		"Select":       "notes: SELECT",
+		"Schema":       "dbo.Authors: SELECT; dbo.Books: SELECT",
+		"UpdateAlias":  "authors: SELECT; books: UPDATE",
+		"UpdateAs":     "notes: UPDATE",
+		"UpdateShadow": "b: UPDATE; other: SELECT",
+		"DeleteAlias":  "notes: DELETE; tags: SELECT",
+		"DeleteUsing":  "notes: SELECT; tags: DELETE",
+		"InsertSelect": "archive: INSERT; notes: SELECT",
+		"InsertSelf":   "notes: INSERT",
+		"Merge":        "incoming: SELECT; stock: MERGE",
+		"SelectInto":   "backup: INSERT; notes: SELECT",
+		"Multi":        "notes: SELECT; tags: DELETE",
+		"WithDelete":   "notes: SELECT; tags: DELETE",
+		"WithWrites":   "archive: INSERT; notes: DELETE",
+		"WithTarget":   "notes: DELETE",
+		"Top":          "notes: DELETE; tags: SELECT",
+		"Query":        "notes: SELECT; tags: SELECT",
+		"Row":          "notes: SELECT",
+		// As in v1.2.0: another verb, or no table for the reader of traces.
+		"Replace":    "-",
+		"Explain":    "-",
+		"Show":       "-",
+		"CreateAs":   "-",
+		"WithShadow": "-",
+		"Hint":       "-",
+		"Statistics": "-",
+		"NoCount":    "-",
+		"Extract":    "-",
+	} {
+		if got[name] != want {
+			t.Errorf("%s: tables %q, want %q", name, got[name], want)
+		}
+	}
+	// sqldovela.Conn reaches the database whatever the text lists.
+	for _, name := range []string{"Select", "Replace", "Extract"} {
+		if codes := databaseCodes(t, m, name); codes != "database_unavailable,transaction_conflict" {
+			t.Errorf("%s: the endpoint documents %q", name, codes)
+		}
+	}
+}
+
+// TestUnknownHandleKeepsItsResponses: a handle declared outside the layers,
+// which the analyzer knows only by the name of its method. Its endpoint
+// documents the responses of the database exactly when its statement lists a
+// table, so the statements that list one are those of v1.2.0: a statement
+// with another verb, or one in which v1.2.0 found no table, lists none.
+func TestUnknownHandleKeepsItsResponses(t *testing.T) {
+	t.Parallel()
+	m, got := caseTables(t, tableAppNamed(t, "sql_wrapper"))
+	for name, want := range map[string]string{
+		"Select":      "notes: SELECT",
+		"Insert":      "notes: INSERT",
+		"Update":      "notes: UPDATE",
+		"Delete":      "notes: DELETE",
+		"Merge":       "incoming: SELECT; stock: MERGE",
+		"UpdateAlias": "authors: SELECT; books: UPDATE",
+		"DeleteAlias": "notes: DELETE; tags: SELECT",
+		"Schema":      "dbo.Authors: SELECT; dbo.Books: SELECT",
+		"Replace":     "-",
+		"Explain":     "-",
+		"Show":        "-",
+		"CreateAs":    "-",
+		"Extract":     "-",
+		"Function":    "-",
+		"WithShadow":  "-",
+		"Hint":        "-",
+		"Statistics":  "-",
+		"NoCount":     "-",
+		"Event":       "-",
+		"Escaped":     "-",
+	} {
+		if got[name] != want {
+			t.Errorf("%s: tables %q, want %q", name, got[name], want)
+		}
+		codes := "database_unavailable,transaction_conflict"
+		if want == "-" {
+			codes = ""
+		}
+		if got := databaseCodes(t, m, name); got != codes {
+			t.Errorf("%s: the endpoint documents %q, want %q", name, got, codes)
+		}
+	}
+}
+
+// TestBuiltSQLOfOtherVerbs: for database/sql, text built at run time lists
+// its tables for the verbs that constant text lists them for; GORM lists
+// them for every verb, as it does for constant text.
+func TestBuiltSQLOfOtherVerbs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		app, call string
+		want      map[string]string
+	}{
+		{"gorm_dynamic", "gormdovela.Conn(ctx, s.db).Exec(", map[string]string{
+			"Explain": "notes: SELECT", "Replace": "stock: INSERT", "Select": "notes: SELECT", "Constant": "tags: SELECT",
+			"Hints": "notes: SELECT; tags: SELECT",
+		}},
+		{"sql_dynamic", "_, _ = sqldovela.Conn(ctx, s.db).ExecContext(ctx, ", map[string]string{
+			"Explain": "-", "Replace": "-", "Select": "notes: SELECT", "Constant": "tags: SELECT",
+			"Hints": "notes: SELECT",
+		}},
+	} {
+		a := tableAppNamed(t, c.app)
+		a.extra = ""
+		a.cases = []tableCase{
+			{"Explain", c.call + `"EXPLAIN SELECT * FROM notes WHERE " + s.filter)` + "\n\t_ = fmt.Sprint(s.table, s.text, s.strict, strings.ToUpper(\"\"))"},
+			{"Replace", c.call + `"REPLACE INTO stock (id) VALUES (" + s.filter + ")")`},
+			{"Select", c.call + `"SELECT * FROM notes WHERE " + s.filter)`},
+			// Constant text, and a value that is not: only the text is read.
+			{"Constant", c.call + `"SELECT * FROM tags WHERE id = ?", "FROM "+s.filter)`},
+			// A table with a hint and no WITH: GORM listed it in v1.2.0,
+			// and database/sql lists what the reader of traces lists.
+			{"Hints", c.call + `"SELECT * FROM notes WITH (NOLOCK) JOIN tags (NOLOCK) ON 1 = 1")`},
+		}
+		_, got := caseTables(t, a)
+		for name, want := range c.want {
+			if got[name] != want {
+				t.Errorf("%s %s: tables %q, want %q", c.app, name, got[name], want)
+			}
+		}
+	}
+}
+
+// TestBuiltSQLOnUnknownHandle: text built at run time lists no table for a
+// handle that the analyzer does not know to run statements, so its endpoint
+// documents no response of the database, as in v1.2.0.
+func TestBuiltSQLOnUnknownHandle(t *testing.T) {
+	t.Parallel()
+	a := tableAppNamed(t, "sql_wrapper")
+	a.fields += "\tfilter string\n"
+	a.cases = []tableCase{
+		{"Built", `_ = s.db.Exec(ctx, "SELECT * FROM notes WHERE "+s.filter)`},
+		{"Constant", `_ = s.db.Exec(ctx, "SELECT * FROM notes WHERE id = ?", s.filter)`},
+	}
+	m, got := caseTables(t, a)
+	if got["Built"] != "-" || databaseCodes(t, m, "Built") != "" {
+		t.Errorf("built text on an unknown handle: tables %q, codes %q", got["Built"], databaseCodes(t, m, "Built"))
+	}
+	if got["Constant"] != "notes: SELECT" || databaseCodes(t, m, "Constant") != "database_unavailable,transaction_conflict" {
+		t.Errorf("constant text on an unknown handle: tables %q, codes %q", got["Constant"], databaseCodes(t, m, "Constant"))
+	}
+}

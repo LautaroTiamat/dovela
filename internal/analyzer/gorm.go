@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -53,6 +52,7 @@ func (a *analysis) collectModels() {
 	for _, n := range a.modelList {
 		a.relationsOf(n, a.models[n])
 	}
+	sort.Slice(a.joinTables, func(i, j int) bool { return a.joinTables[i].Name < a.joinTables[j].Name })
 	for _, p := range a.pkgs {
 		for _, f := range p.Syntax {
 			for _, imp := range f.Imports {
@@ -182,6 +182,9 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 	st := n.Underlying().(*types.Struct)
 	for i := 0; i < st.NumFields(); i++ {
 		f := st.Field(i)
+		if f.Embedded() {
+			continue // its columns are columns of this table (tableOf): it is not a relation
+		}
 		ft := f.Type()
 		tags := parseGormTag(st.Tag(i))
 		target, many := a.relationTarget(ft)
@@ -190,6 +193,13 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 		}
 		other := a.models[target]
 		if other == nil {
+			continue
+		}
+		if join := tags["many2many"]; many && join != "" {
+			// The two tables are linked through a third one, and the other
+			// table has no foreign key to this one.
+			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
+			a.joinTable(join, n, t, f, tags, target, other)
 			continue
 		}
 		if many {
@@ -211,6 +221,117 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 			t.Relations = append(t.Relations, model.Relation{Kind: model.RelHasOne, Table: other.Name, Field: f.Name(), ForeignKey: snake(fk), References: "id"})
 		}
 	}
+}
+
+// joinTable adds the join table of a many2many relation: the field f of
+// the model owner, whose table is t, to the model target, whose table is
+// other. A join table that a model declares is the table of that model, and
+// one that both sides name is added once.
+//
+// The table has the columns that GORM gives it: one for each key of each
+// side, a foreign key to that side, all of them its primary key. The keys of
+// a side are its primary key, or the fields that foreignKey (this side) and
+// references (the other) name. GORM names each column after the type and
+// the key field ("user_id"), or as joinForeignKey and joinReferences say;
+// when the two sides would have the same name, as in a relation of a model
+// to itself, the other side takes the singular of the name of the field
+// ("friend_id" for Friends).
+func (a *analysis) joinTable(name string, owner *types.Named, t *model.Table, f *types.Var, tags map[string]string, target *types.Named, other *model.Table) {
+	for _, m := range a.modelList {
+		if a.models[m].Name == name {
+			return
+		}
+	}
+	for i := range a.joinTables {
+		if a.joinTables[i].Name == name {
+			return
+		}
+	}
+	ownKeys, otherKeys := keyColumns(t, tags["foreignkey"]), keyColumns(other, tags["references"])
+	if len(ownKeys) == 0 || len(otherKeys) == 0 {
+		return // a key that is not a column of the model: the columns are not known
+	}
+	join := model.Table{
+		Name: name, Model: t.Model + "." + f.Name(), Package: t.Package,
+		Doc: a.fieldDocs(owner)[f.Name()], Source: a.source(f.Pos()),
+	}
+	add := func(field string, key *model.Column, table, typ string) {
+		join.Columns = append(join.Columns, model.Column{
+			Name: snake(field), Field: field, Type: key.Type, GoType: key.GoType,
+			PrimaryKey: true, ForeignKey: table + "." + key.Name,
+		})
+		join.Relations = append(join.Relations, model.Relation{
+			Kind: model.RelBelongsTo, Table: table, Field: typ, ForeignKey: snake(field), References: key.Name,
+		})
+	}
+	ownName, otherName := upperFirst(owner.Obj().Name()), upperFirst(target.Obj().Name())
+	taken := map[string]bool{}
+	named := tagList(tags["joinforeignkey"])
+	for i, key := range ownKeys {
+		field := ownName + key.Field
+		if i < len(named) {
+			field = upperFirst(named[i])
+		}
+		taken[field] = true
+		add(field, key, t.Name, ownName)
+	}
+	named = tagList(tags["joinreferences"])
+	for i, key := range otherKeys {
+		side := otherName
+		field := side + key.Field
+		if taken[field] {
+			if f.Name() != otherName {
+				side = singular(f.Name())
+				field = side + key.Field
+			} else {
+				field += "Reference"
+			}
+		}
+		if i < len(named) {
+			field = upperFirst(named[i])
+		}
+		add(field, key, other.Name, side)
+	}
+	a.joinTables = append(a.joinTables, join)
+}
+
+// keyColumns returns the columns of t for the fields that a tag names, as
+// in foreignKey:TenantID,Code, or the primary key of t when the tag names
+// none. It returns nil when a name is not a column of t.
+func keyColumns(t *model.Table, fields string) []*model.Column {
+	var out []*model.Column
+	names := tagList(fields)
+	for _, name := range names {
+		found := false
+		for i := range t.Columns {
+			if t.Columns[i].Field == name || t.Columns[i].Name == name {
+				out, found = append(out, &t.Columns[i]), true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	if len(names) == 0 {
+		for i := range t.Columns {
+			if t.Columns[i].PrimaryKey {
+				out = append(out, &t.Columns[i])
+			}
+		}
+	}
+	return out
+}
+
+// tagList splits the value of a tag that holds names separated by commas.
+func tagList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func findColumnByField(t *model.Table, field string) *model.Column {
@@ -267,17 +388,28 @@ func (a *analysis) fieldDocs(n *types.Named) map[string]string {
 	return out
 }
 
-// tableName follows TableName() when it returns a literal, else GORM's default
-// naming (snake_case, pluralized).
+// tableName follows TableName() when it returns a constant, or text that
+// can only be one constant: a local variable that holds one, or a
+// package-level variable that nothing can change (constGlobal). Otherwise
+// it is GORM's default naming (snake_case, pluralized).
 func (a *analysis) tableName(n *types.Named) string {
 	obj, _, _ := types.LookupFieldOrMethod(n, true, n.Obj().Pkg(), "TableName")
 	if fn, ok := obj.(*types.Func); ok {
 		if fd, ok := a.funcs[fn]; ok && fd.decl.Body != nil {
+			var results []ast.Expr
 			for _, s := range fd.decl.Body.List {
 				if r, ok := s.(*ast.ReturnStmt); ok && len(r.Results) == 1 {
 					if v, ok := constString(fd.pkg.TypesInfo, r.Results[0]); ok {
 						return v
 					}
+					results = append(results, r.Results[0])
+				}
+			}
+			// No constant: the first return statement, when what it returns
+			// can only be one text.
+			if len(results) > 0 {
+				if texts := a.sqlTextsOf(fn, results[0]); len(texts) == 1 && texts[0] != "" && !strings.ContainsRune(texts[0], sqlUnknown) {
+					return texts[0]
 				}
 			}
 		}
@@ -347,6 +479,19 @@ func plural(s string) string {
 	}
 }
 
+// singular undoes plural for the name of a field ("Friends" → "Friend").
+func singular(s string) string {
+	switch {
+	case strings.HasSuffix(s, "ies") && len(s) > 3:
+		return s[:len(s)-3] + "y"
+	case strings.HasSuffix(s, "sses"), strings.HasSuffix(s, "xes"), strings.HasSuffix(s, "ches"), strings.HasSuffix(s, "shes"):
+		return s[:len(s)-2]
+	case strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") && len(s) > 1:
+		return s[:len(s)-1]
+	}
+	return s
+}
+
 func isInteger(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsInteger != 0
@@ -394,9 +539,6 @@ var gormOps = map[string]string{
 	"Delete": "DELETE",
 }
 
-var sqlTableRe = regexp.MustCompile(`(?i)\b(from|join|into|update)\s+["\x60\[]?([A-Za-z_][A-Za-z0-9_]*)`)
-var sqlOpRe = regexp.MustCompile(`(?i)^\s*(select|insert|update|delete|with)`)
-
 // tableAccess infers the tables an outbound method touches and how.
 func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 	if fn == nil {
@@ -427,7 +569,7 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 				a.noteModel(v.Type(), models)
 			}
 		case *ast.CallExpr:
-			raw = mergeAccess(raw, a.sqlStatementAccess(info, x))
+			raw = mergeAccess(raw, a.sqlStatementAccess(fn, info, x))
 			if helper := gormDovelaFunc(info, x); helper == "FindPage" || helper == "FindPageByKeys" || helper == "FindAfter" || helper == "Get" {
 				// Reads: the destination (FindPage, FindPageByKeys, FindAfter) or the type argument (Get[M])
 				// names the model.
@@ -473,7 +615,12 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 			case "Raw", "Exec":
 				if len(x.Args) > 0 {
 					if s, ok := constString(info, x.Args[0]); ok {
-						raw = mergeAccess(raw, sqlAccess(s))
+						raw = mergeAccess(raw, readSQL(s, true).tables)
+					} else {
+						// Text built at run time: its constant parts.
+						for _, s := range a.sqlTextsOf(fn, x.Args[0]) {
+							raw = mergeAccess(raw, readSQL(s, true).tables)
+						}
 					}
 				}
 			}
@@ -495,6 +642,11 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 			out = append(out, model.TableAccess{Table: t.Name, Operations: tOps})
 		}
 		for _, rel := range t.Relations {
+			if related[rel.Field] {
+				out = append(out, model.TableAccess{Table: rel.Table, Operations: []string{"SELECT"}})
+			}
+		}
+		for _, rel := range a.manyToMany[t] {
 			if related[rel.Field] {
 				out = append(out, model.TableAccess{Table: rel.Table, Operations: []string{"SELECT"}})
 			}
@@ -533,21 +685,6 @@ func (a *analysis) noteModel(t types.Type, into map[*types.Named]bool) {
 		}
 		return
 	}
-}
-
-func sqlAccess(sql string) []model.TableAccess {
-	op := "SQL"
-	if m := sqlOpRe.FindStringSubmatch(sql); m != nil {
-		op = strings.ToUpper(m[1])
-		if op == "WITH" {
-			op = "SELECT"
-		}
-	}
-	var out []model.TableAccess
-	for _, m := range sqlTableRe.FindAllStringSubmatch(sql, -1) {
-		out = mergeAccess(out, []model.TableAccess{{Table: m[2], Operations: []string{op}}})
-	}
-	return out
 }
 
 // mergeAccess unions table accesses.

@@ -154,7 +154,19 @@ The context passed to `Conn` and `WithinTx` must be the request's context or a c
 
 Simulations stay disabled while any adapter breaks the rule. The docs list the places to fix.
 
-The tables of each endpoint come from the SQL text passed as a constant to `ExecContext`, `QueryContext`, `QueryRowContext` or `PrepareContext`, or to their short forms. This includes sqlc's query constants. SQL built at run time is not read. The statement still runs, and traces and simulations still show it, but the endpoint page does not list its tables.
+The tables of each endpoint come from the SQL text passed to `ExecContext`, `QueryContext`, `QueryRowContext` or `PrepareContext`, or to their short forms. This includes sqlc's query constants. The docs list the tables of `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `MERGE` statements. A name is shown as it is written, with its schema, as in `dbo.Books`. An alias is not a table, and neither is a name defined by `WITH`, so the docs do not list them.
+
+Each table has its own operation. `INSERT INTO archive SELECT * FROM notes` shows `INSERT` for `archive` and `SELECT` for `notes`. `UPDATE b SET … FROM books b JOIN authors a …` shows `UPDATE` for `books` and `SELECT` for `authors`. A table that a statement writes shows only the write, also when the same statement reads it. When the analyzer cannot tell which table a statement writes, as in `DELETE TOP (10) FROM notes`, the tables of that statement show its operation. A text with several statements separated by `;` lists the tables of each one.
+
+SQL text built at run time is read in part. The analyzer reads the constant parts that the function puts together, and it lists a table only when the whole name is constant. It follows these forms:
+
+- Constants joined with `+`, and `fmt.Sprintf` with a constant format. For `%s`, `%v` and `%d`, it uses the value of a constant argument, or the text of a string variable of the function.
+- A local variable. Each value assigned to it is one possible text. Text added with `+=` is added to the values assigned before it, also when the addition is inside an `if`.
+- A local `strings.Builder` or `bytes.Buffer`, with what `WriteString`, `WriteByte`, `WriteRune` and `fmt.Fprintf` write into it.
+- A call of a function of the layers that returns the text, alone or as its first result. The parameters of that function are unknown.
+- A package-level variable that is not exported, is declared with a constant and is never changed.
+
+Everything else is unknown: a parameter, a field, an element of a list or a map, the result of a function of another package, and a call through an interface or a function value. With `"SELECT * FROM notes WHERE " + filter`, the docs list `notes`. With `"SELECT * FROM " + table` or `"SELECT * FROM notes_" + suffix`, they list no table, because the name is known only at run time. A statement whose first word is unknown lists no table. The analyzer reads at most 8 possible texts for one statement, 64 KiB for one text and 4 functions called one inside another. Past these limits, the statement lists no table. Such a statement still runs, and traces and simulations show the tables that it uses.
 
 ### Dialects
 
@@ -246,6 +258,16 @@ For lists, `gormdovela` provides these functions:
 
 See [Pagination](CONVENTIONS.md#pagination). For optimistic concurrency with `If-Match`, see [Conditional requests](CONVENTIONS.md#conditional-requests-etag).
 
+The docs take the tables of an adapter from the models that it uses and from the SQL text passed to `Raw` and `Exec`. This text is read as described in [What the analyzer checks](#what-the-analyzer-checks): names are shown with their schema, each table has its own operation, and text built at run time lists the tables whose whole name is constant. For GORM, the docs list the tables of every statement, whatever its first word.
+
+The data model comes from the GORM models of the outbound layer. The analyzer reads the following:
+
+- The name that `TableName` returns, when it is a constant, a local variable that holds one constant, or a package-level variable that is not exported, is declared with a constant and is never changed. In any other case, the table has the default name: the name of the type in snake case and in plural.
+- The columns, from the fields and their `gorm` tags. The fields of an embedded struct are columns of the same table.
+- The relations between models. A field with the `many2many` tag adds its join table, with a key column for each side, unless a model already declares that table. The columns have the names that GORM gives them, or the names set with `joinForeignKey` and `joinReferences`.
+
+The data model has these limits. A `NamingStrategy` is not read, so table and column names are the default ones. The plural of a name follows simple English rules, so set an irregular plural such as `people` with `TableName`. A struct is a model only when it has a `TableName` method, a `gorm` tag on one of its own fields, or an embedded `gorm.Model`.
+
 ## Simulations
 
 A simulation runs an endpoint from the docs UI (`/_dovela`). It runs inside a transaction on every database that has a simulator. When the simulation ends, all those transactions are rolled back, whatever the endpoint returned. Closing the page also rolls them back. `Setup` adds the simulator when simulations are enabled. The trace of a simulation shows the statements with their arguments and a sample of the rows that each statement returned. The limits are 500 rows and 40 columns per statement, and 50,000 cells and 4 MiB of text per simulation. Values of columns whose names look like credentials (`password`, `secret`, `token`, `api_key`, `salt`, `cookie`, `session`…) are shown as `••••••`. Exporters such as `contrib/oteldovela` never receive arguments or rows.
@@ -305,7 +327,7 @@ Frequent conflicts indicate a problem in the application, such as transactions t
 
 Set `"database": {"outages": true}` in `dovela.json` to document `503 database_unavailable` on every endpoint that uses the database. Set `"conflicts": true` in the same object to document `503 transaction_conflict`. Both settings work with either integration.
 
-An endpoint uses the database when its flow touches a table or opens a unit of work. It also uses it when anything it reaches runs statements through `database/sql`, GORM, `sqldovela` or `gormdovela`, even if the analyzer cannot tell the tables, as with SQL text built at run time.
+An endpoint uses the database when its flow touches a table or opens a unit of work. It also uses it when anything it reaches runs statements through `database/sql`, GORM, `sqldovela` or `gormdovela`, even if the analyzer cannot tell the tables, as with a table name built at run time.
 
 ## Examples
 

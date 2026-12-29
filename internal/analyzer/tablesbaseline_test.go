@@ -456,8 +456,8 @@ type Entry struct {
 }
 `
 
-// tableApps are the applications whose tables are compared with v1.2.0.
-func tableApps(t *testing.T) map[string]func() (testmod.Files, []string) {
+// tableAppList are the applications made of cases.
+func tableAppList() []tableApp {
 	lit := strconv.Quote
 	var gormCases, sqlCases, wrapCases []tableCase
 	for _, st := range tableStatements {
@@ -483,7 +483,7 @@ func tableApps(t *testing.T) map[string]func() (testmod.Files, []string) {
 	gormDynamic, gormExtra := run(dynamicCases, dynamicExtra, "gormdovela.Conn(ctx, s.db).Exec(")
 	sqlDynamic, sqlExtra := run(dynamicCases, dynamicExtra, "_, _ = sqldovela.Conn(ctx, s.db).ExecContext(ctx, ")
 	const dynamicFields = "\tfilter string\n\ttable  string\n\ttext   string\n\tstrict bool\n"
-	apps := []tableApp{
+	return []tableApp{
 		{name: "gorm_const", imports: []string{"github.com/LautaroTiamat/dovela/contrib/gormdovela", "gorm.io/gorm"},
 			fields: "\tdb *gorm.DB\n", cases: gormCases, stubs: tableGormStubs},
 		{name: "gorm_dynamic", imports: []string{"fmt", "strings", "github.com/LautaroTiamat/dovela/contrib/gormdovela", "gorm.io/gorm"},
@@ -502,6 +502,10 @@ func tableApps(t *testing.T) map[string]func() (testmod.Files, []string) {
 				return tableSQLStubs(f)
 			}},
 	}
+}
+
+// tableApps are the applications whose tables are compared with v1.2.0.
+func tableApps(t *testing.T) map[string]func() (testmod.Files, []string) {
 	out := map[string]func() (testmod.Files, []string){
 		"base": func() (testmod.Files, []string) { return testmod.Base(), nil },
 		"gorm_findpage": func() (testmod.Files, []string) {
@@ -524,10 +528,87 @@ func tableApps(t *testing.T) map[string]func() (testmod.Files, []string) {
 			return f, tableGormStubs(f)
 		},
 	}
-	for _, a := range apps {
+	for _, a := range tableAppList() {
 		out[a.name] = func() (testmod.Files, []string) { return a.build(t) }
 	}
 	return out
+}
+
+// tableAppNamed returns one of the applications of tableAppList.
+func tableAppNamed(t *testing.T, name string) tableApp {
+	t.Helper()
+	for _, a := range tableAppList() {
+		if a.name == name {
+			return a
+		}
+	}
+	t.Fatalf("no table application %q", name)
+	return tableApp{}
+}
+
+// caseTables runs the analyzer on a table application and returns the
+// manifest and the tables of each case, as accessText writes them: those of
+// the method of the port, which the step of the use case and the step of
+// the endpoint must repeat.
+func caseTables(t *testing.T, a tableApp) (*model.Manifest, map[string]string) {
+	t.Helper()
+	f, lines := a.build(t)
+	res := run(t, f, lines...)
+	if res.Manifest == nil {
+		t.Fatalf("%s: no manifest: %v", a.name, res.Diagnostics)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Severity == analyzer.Error {
+			t.Errorf("%s: %s", a.name, d)
+		}
+	}
+	m := res.Manifest
+	out := map[string]string{}
+	for _, p := range m.Ports {
+		if p.Name != "ports.RunStore" {
+			continue
+		}
+		for _, pm := range p.Methods {
+			out[strings.TrimPrefix(pm.Name, "Q")] = accessText(pm.Tables)
+		}
+	}
+	for _, ep := range m.Endpoints {
+		name, ok := strings.CutPrefix(ep.Handler, "RunHandler.Q")
+		if !ok {
+			continue
+		}
+		var tables []model.TableAccess
+		for _, s := range ep.Flow {
+			tables = append(tables, s.Tables...)
+		}
+		if got := accessText(tables); got != out[name] {
+			t.Errorf("%s: the endpoint of %s has the tables %q and the port has %q", a.name, name, got, out[name])
+		}
+	}
+	return m, out
+}
+
+// databaseCodes are the codes of the database that the endpoint of a case
+// documents, sorted.
+func databaseCodes(t *testing.T, m *model.Manifest, name string) string {
+	t.Helper()
+	for _, ep := range m.Endpoints {
+		if ep.Handler != "RunHandler.Q"+name {
+			continue
+		}
+		var codes []string
+		for _, r := range ep.Responses {
+			for _, code := range r.Codes {
+				if code == "database_unavailable" || code == "transaction_conflict" {
+					codes = append(codes, code)
+				}
+			}
+		}
+		sort.Strings(codes)
+		return strings.Join(codes, ",")
+	}
+	t.Fatalf("no endpoint for the case %s", name)
+	return ""
 }
 
 // tableExamples are the examples of the repository, by the name of their
@@ -541,7 +622,195 @@ var tableExamples = map[string]string{
 // tableChanges lists, for each file of testdata/tables_v120, the lines that
 // the analyzer no longer gives ("-") and the lines it gives instead ("+"),
 // with the reason. Everything else must be equal to v1.2.0.
-var tableChanges = map[string][]tableChange{}
+var tableChanges = map[string][]tableChange{
+	"gorm_const":   caseChanges(gormConstChanges),
+	"sql_const":    caseChanges(sqlConstChanges),
+	"sql_wrapper":  caseChanges(sqlConstChanges),
+	"gorm_dynamic": caseChanges(dynamicChanges),
+	"sql_dynamic":  caseChanges(dynamicChanges),
+	"gorm_models":  modelChanges,
+}
+
+// caseChange is the change of the tables of one case of a tableApp: the
+// tables of v1.2.0 and those of today, as accessText writes them.
+type caseChange struct{ name, was, today, why string }
+
+// caseChanges gives the lines of each change: the method of the port, the
+// step of the use case and the step of the endpoint. A step without tables
+// has no line.
+func caseChanges(list []caseChange) []tableChange {
+	var out []tableChange
+	for _, c := range list {
+		lines := func(tables string) []string {
+			l := []string{"port ports.RunStore.Q" + c.name + " tables " + tables}
+			if tables != "-" {
+				l = append(l,
+					"usecase Runs.Q"+c.name+" step 0 call RunStore.Q"+c.name+" tables "+tables,
+					"endpoint RunHandler.Q"+c.name+" step 2 call RunStore.Q"+c.name+" tables "+tables)
+			}
+			return l
+		}
+		out = append(out, tableChange{why: c.why, was: lines(c.was), today: lines(c.today)})
+	}
+	return out
+}
+
+// The reasons of the changes. Each one is a correction that the plan of
+// v1.3.0 names: the real name of a table (D1), no alias and one operation
+// for each table (D2), the constant parts of SQL built at run time (D3),
+// and the names and relations of models (D4).
+const (
+	whyRead     = "D2: a table that a statement only reads is shown with SELECT, not with the verb of the statement"
+	whyAlias    = "D2: an alias is not a table, and the table it stands for is the one written; a table only read is shown with SELECT"
+	whyInto     = "D2: SELECT INTO writes the table after INTO"
+	whyMerge    = "D2: MERGE writes the table after INTO and reads the one after USING"
+	whyEach     = "D2: each statement of a text has its own operation"
+	whyWith     = "D1: a name defined by WITH is not a table"
+	whyWithOps  = "D1 and D2: a name defined by WITH is not a table; each table has the operation of the statement that reaches it"
+	whyNotTable = "D1: a word that follows FROM or UPDATE without naming a table is not listed"
+	whyHidden   = "D1: words inside a string or a comment are not tables"
+	whyLabel    = "D1: the label SQL is not used: a table has the operation of the keyword in front of it"
+	whySchema   = "D1: a name keeps its database and its schema (the dbo.Books error)"
+	whyMore     = "D1: a table after a comma, after USING, or with a name that starts with # is listed"
+	whyBuilt    = "D3: the tables of the constant parts of SQL text built at run time are listed"
+)
+
+// gormConstChanges are the constant statements run through GORM.
+var gormConstChanges = []caseChange{
+	{"Comma", "notes: SELECT", "notes: SELECT; tags: SELECT", whyMore},
+	{"Conflict", "SET: INSERT; notes: INSERT", "notes: INSERT", whyNotTable},
+	{"CreateAs", "notes: SQL", "notes: SELECT", whyLabel},
+	{"Database", "shop: SELECT", "shop.dbo.notes: SELECT", whySchema},
+	{"DeleteAlias", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyAlias},
+	{"DeleteSub", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyRead},
+	{"DeleteUsing", "tags: DELETE", "notes: SELECT; tags: DELETE", whyMore},
+	{"Distinct", "b: SELECT; notes: SELECT", "notes: SELECT", whyNotTable},
+	{"Duplicate", "notes: INSERT; text: INSERT", "notes: INSERT", whyNotTable},
+	{"Event", "notes: SQL", "notes: UPDATE", whyLabel},
+	{"Explain", "notes: SQL", "notes: SELECT", whyLabel},
+	{"Extract", "now: SELECT", "-", whyNotTable},
+	{"ExtractFrom", "created_at: SELECT; notes: SELECT", "notes: SELECT", whyNotTable},
+	{"Function", "generate_series: SELECT", "-", whyNotTable},
+	{"InComment", "here: SELECT; notes: SELECT; there: SELECT", "notes: SELECT", whyHidden},
+	{"InString", "fake: UPDATE; notes: UPDATE; x: UPDATE", "notes: UPDATE", whyHidden},
+	{"InsertSelect", "archive: INSERT; notes: INSERT", "archive: INSERT; notes: SELECT", whyRead},
+	{"Merge", "SET: SQL; stock: SQL", "incoming: SELECT; stock: MERGE", whyMerge},
+	{"Multi", "notes: DELETE; tags: DELETE", "notes: SELECT; tags: DELETE", whyEach},
+	{"Named", "notes: SQL", "notes: SELECT", whyLabel},
+	{"NoCount", "notes: SQL", "notes: UPDATE", whyLabel},
+	{"Recursive", "nodes: SELECT; tree: SELECT", "nodes: SELECT", whyWith},
+	{"Replace", "stock: SQL", "stock: INSERT", whyLabel},
+	{"Schema", "dbo: SELECT", "dbo.Authors: SELECT; dbo.Books: SELECT", whySchema},
+	{"SelectInto", "backup: SELECT; notes: SELECT", "backup: INSERT; notes: SELECT", whyInto},
+	{"Show", "notes: SQL", "notes: SELECT", whyLabel},
+	{"Temp", "-", "#temp: SELECT", whyMore},
+	{"Top", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyRead},
+	{"Union", "notes: SQL; tags: SQL", "notes: SELECT; tags: SELECT", whyLabel},
+	{"UpdateAlias", "authors: UPDATE; b: UPDATE; books: UPDATE", "authors: SELECT; books: UPDATE", whyAlias},
+	{"UpdateSelf", "notes: UPDATE; tags: UPDATE", "notes: UPDATE; tags: SELECT", whyRead},
+	{"UpdateShadow", "b: UPDATE; other: UPDATE", "b: UPDATE; other: SELECT", whyRead},
+	{"UpdateSub", "notes: UPDATE; tags: UPDATE", "notes: UPDATE; tags: SELECT", whyRead},
+	{"With", "notes: SELECT; recent: SELECT", "notes: SELECT", whyWith},
+	{"WithDelete", "notes: SELECT; old: SELECT; tags: SELECT", "notes: SELECT; tags: DELETE", whyWithOps},
+	{"WithTarget", "d: SELECT; notes: SELECT", "notes: DELETE", whyWithOps},
+	{"WithWrites", "archive: SELECT; moved: SELECT; notes: SELECT", "archive: INSERT; notes: DELETE", whyWithOps},
+}
+
+// sqlConstChanges are the constant statements run through database/sql, and
+// through a handle that the analyzer does not know. Which statements list a
+// table does not change: only the names that are aliases and the operations.
+var sqlConstChanges = []caseChange{
+	{"DeleteAlias", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyRead},
+	{"DeleteSub", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyRead},
+	{"DeleteUsing", "notes: DELETE; tags: DELETE", "notes: SELECT; tags: DELETE", whyRead},
+	{"InsertSelect", "archive: INSERT; notes: INSERT", "archive: INSERT; notes: SELECT", whyRead},
+	{"Merge", "incoming: MERGE; stock: MERGE", "incoming: SELECT; stock: MERGE", whyMerge},
+	{"Multi", "notes: DELETE; tags: DELETE", "notes: SELECT; tags: DELETE", whyEach},
+	{"SelectInto", "backup: SELECT; notes: SELECT", "backup: INSERT; notes: SELECT", whyInto},
+	{"Top", "notes: DELETE; tags: DELETE", "notes: DELETE; tags: SELECT", whyRead},
+	{"UpdateAlias", "authors: UPDATE; b: UPDATE; books: UPDATE", "authors: SELECT; books: UPDATE", whyAlias},
+	{"UpdateSelf", "notes: UPDATE; tags: UPDATE", "notes: UPDATE; tags: SELECT", whyRead},
+	{"UpdateShadow", "b: UPDATE; other: UPDATE", "b: UPDATE; other: SELECT", whyRead},
+	{"UpdateSub", "notes: UPDATE; tags: UPDATE", "notes: UPDATE; tags: SELECT", whyRead},
+	{"WithDelete", "notes: DELETE; tags: DELETE", "notes: SELECT; tags: DELETE", whyWithOps},
+	{"WithWrites", "archive: INSERT; notes: INSERT", "archive: INSERT; notes: DELETE", whyWithOps},
+}
+
+// dynamicChanges are the statements built at run time: v1.2.0 listed no
+// table for any of them. The cases that are not here still list none.
+var dynamicChanges = []caseChange{
+	{"BoundValue", "-", "notes: SELECT", whyBuilt},
+	{"Branches", "-", "archive: SELECT; notes: SELECT", whyBuilt},
+	{"Builder", "-", "notes: SELECT; tags: SELECT", whyBuilt},
+	{"ConstTable", "-", "notes: SELECT", whyBuilt},
+	{"Converted", "-", "notes: SELECT", whyBuilt},
+	{"Helper", "-", "notes: SELECT; tags: SELECT", whyBuilt},
+	{"LocalTable", "-", "notes: SELECT", whyBuilt},
+	{"Loop", "-", "notes: SELECT", whyBuilt},
+	{"Optional", "-", "notes: SELECT; tags: SELECT", whyBuilt},
+	{"OrderBy", "-", "notes: SELECT", whyBuilt},
+	{"PackageVar", "-", "tags: SELECT", whyBuilt},
+	{"Parameter", "-", "notes: SELECT", whyBuilt},
+	{"Reassigned", "-", "notes: SELECT; tags: SELECT", whyBuilt},
+	{"Where", "-", "notes: SELECT", whyBuilt},
+	{"Write", "-", "notes: UPDATE", whyBuilt},
+	{"WriteTarget", "-", "tags: SELECT", whyBuilt},
+}
+
+// modelChanges are the changes of the data model of tableModels.
+var modelChanges = []tableChange{
+	{
+		why: "D4: TableName that returns a package-level variable that nothing can change",
+		was: []string{
+			`table items column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}`,
+			`table items model=memory.Item package=internal/memory soft_delete=false source=internal/memory/models.go:66 doc="Item is an item."`,
+		},
+		today: []string{
+			`table items_v2 column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}`,
+			`table items_v2 model=memory.Item package=internal/memory soft_delete=false source=internal/memory/models.go:66 doc="Item is an item."`,
+		},
+	},
+	{
+		why: "D4: an embedded struct is not a relation: its columns are columns of the table",
+		was: []string{
+			`table app_roles relation {"kind":"has_one","table":"app_roles","field":"Role","foreign_key":"role_id","references":"id"}`,
+			`table app_users relation {"kind":"has_one","table":"stampses","field":"Stamps","foreign_key":"stamps_id","references":"id"}`,
+		},
+	},
+	{
+		why: "D4: a many2many field is not a has_many with a foreign key in the other table, which does not exist; the join table has the keys",
+		was: []string{
+			`table app_users relation {"kind":"has_many","table":"app_roles","field":"Roles","foreign_key":"user_id","references":"id"}`,
+			`table app_users relation {"kind":"has_many","table":"app_users","field":"Friends","foreign_key":"user_id","references":"id"}`,
+			`table app_users relation {"kind":"has_many","table":"items","field":"Items","foreign_key":"user_id","references":"id"}`,
+			`table app_users relation {"kind":"has_many","table":"langs","field":"Languages","foreign_key":"user_id","references":"id"}`,
+			`table app_users relation {"kind":"has_many","table":"profile_rows","field":"Profiles","foreign_key":"refer","references":"id"}`,
+			`table langs relation {"kind":"has_many","table":"app_users","field":"Users","foreign_key":"language_id","references":"id"}`,
+		},
+		today: []string{
+			`table user_friends column {"name":"friend_id","field":"FriendID","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_users.id"}`,
+			`table user_friends column {"name":"user_id","field":"UserID","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_users.id"}`,
+			`table user_friends model=memory.User.Friends package=internal/memory soft_delete=false source=internal/memory/models.go:17 doc=""`,
+			`table user_friends relation {"kind":"belongs_to","table":"app_users","field":"Friend","foreign_key":"friend_id","references":"id"}`,
+			`table user_friends relation {"kind":"belongs_to","table":"app_users","field":"User","foreign_key":"user_id","references":"id"}`,
+			`table user_languages column {"name":"language_code","field":"LanguageCode","type":"text","go_type":"string","primary_key":true,"foreign_key":"langs.code"}`,
+			`table user_languages column {"name":"user_id","field":"UserID","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_users.id"}`,
+			`table user_languages model=memory.Language.Users package=internal/memory soft_delete=false source=internal/memory/models.go:30 doc=""`,
+			`table user_languages relation {"kind":"belongs_to","table":"app_users","field":"User","foreign_key":"user_id","references":"id"}`,
+			`table user_languages relation {"kind":"belongs_to","table":"langs","field":"Language","foreign_key":"language_code","references":"code"}`,
+			`table user_profiles column {"name":"profile_refer","field":"ProfileRefer","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"profile_rows.user_refer"}`,
+			`table user_profiles column {"name":"user_refer_id","field":"UserReferID","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_users.refer"}`,
+			`table user_profiles model=memory.User.Profiles package=internal/memory soft_delete=false source=internal/memory/models.go:18 doc=""`,
+			`table user_profiles relation {"kind":"belongs_to","table":"app_users","field":"User","foreign_key":"user_refer_id","references":"refer"}`,
+			`table user_profiles relation {"kind":"belongs_to","table":"profile_rows","field":"Profile","foreign_key":"profile_refer","references":"user_refer"}`,
+			`table user_roles column {"name":"role_refer","field":"RoleRefer","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_roles.id"}`,
+			`table user_roles column {"name":"user_refer","field":"UserRefer","type":"bigint","go_type":"uint","primary_key":true,"foreign_key":"app_users.id"}`,
+			`table user_roles model=memory.User.Roles package=internal/memory soft_delete=false source=internal/memory/models.go:16 doc=""`,
+			`table user_roles relation {"kind":"belongs_to","table":"app_roles","field":"Role","foreign_key":"role_refer","references":"id"}`,
+			`table user_roles relation {"kind":"belongs_to","table":"app_users","field":"User","foreign_key":"user_refer","references":"id"}`,
+		},
+	},
+}
 
 // tableChange is one correction: lines of v1.2.0 and the lines of today.
 type tableChange struct {

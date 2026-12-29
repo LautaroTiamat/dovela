@@ -1512,7 +1512,7 @@ func (a *analysis) constGlobal(v *types.Var) bool {
 		return false
 	}
 	if a.constGlobals == nil {
-		a.constGlobals = map[*types.Var]bool{}
+		a.constGlobals, a.constTexts = map[*types.Var]bool{}, map[*types.Var]string{}
 		for _, p := range a.pkgs {
 			a.findConstGlobals(p)
 		}
@@ -1630,6 +1630,9 @@ func (a *analysis) findConstGlobals(p *packages.Package) {
 		for v, value := range cand {
 			if !a.constGlobals[v] && !changed[v] && flow.safe(value) {
 				a.constGlobals[v], found = true, true
+				if s, ok := constString(info, value); ok {
+					a.constTexts[v] = s
+				}
 			}
 		}
 	}

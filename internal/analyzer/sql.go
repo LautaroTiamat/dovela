@@ -239,10 +239,18 @@ func deref(t types.Type) types.Type {
 	return t
 }
 
-// sqlStatementAccess returns the tables a call reaches with constant SQL text
-// among its arguments, as in db.QueryRowContext(ctx, getBook, id) with sqlc's
-// getBook constant.
-func (a *analysis) sqlStatementAccess(info *types.Info, call *ast.CallExpr) []model.TableAccess {
+// sqlStatementAccess returns the tables a call of the function fn reaches
+// with the SQL text among its arguments: a constant, as in
+// db.QueryRowContext(ctx, getBook, id) with sqlc's getBook constant, or
+// text that fn builds (sqlTextsOf).
+//
+// Which constant statements list tables is decided as in v1.2.0: a statement
+// whose verb is not one of the five below, or in which trace.DescribeSQL
+// finds no table, lists none. The call is matched by the name of its method
+// on any receiver, also one that runsStatements does not know, so listing a
+// table where v1.2.0 listed none would add the 503 responses of the
+// database to an endpoint that did not document them.
+func (a *analysis) sqlStatementAccess(fn *types.Func, info *types.Info, call *ast.CallExpr) []model.TableAccess {
 	if !a.usesSQL {
 		return nil
 	}
@@ -256,14 +264,57 @@ func (a *analysis) sqlStatementAccess(info *types.Info, call *ast.CallExpr) []mo
 		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 			continue
 		}
-		op, tables := trace.DescribeSQL(constant.StringVal(tv.Value))
-		switch op {
-		case "select", "insert", "update", "delete", "merge":
-		default:
+		text := constant.StringVal(tv.Value)
+		op, v12 := trace.DescribeSQL(text)
+		if !sqlListedVerb(op) || len(v12) == 0 {
 			continue
 		}
-		for _, t := range tables {
-			out = mergeAccess(out, []model.TableAccess{{Table: t, Operations: []string{strings.ToUpper(op)}}})
+		out = mergeAccess(out, sinceV12(readSQL(text, false), v12, strings.ToUpper(op)))
+	}
+	// Text built at run time: the argument that holds the SQL of a call
+	// that runs statements, so the endpoint already counts as one that
+	// reaches the database.
+	if text, _ := sqlTextArg(info, call); text != nil {
+		if tv, ok := info.Types[text]; !ok || tv.Value == nil {
+			for _, s := range a.sqlTextsOf(fn, text) {
+				if r := readSQL(s, false); sqlListedVerb(r.verb) {
+					out = mergeAccess(out, r.tables)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sqlListedVerb reports whether the tables of a statement with this verb
+// are listed for database/sql. The list is the one of v1.2.0.
+func sqlListedVerb(verb string) bool {
+	switch verb {
+	case "select", "insert", "update", "delete", "merge":
+		return true
+	}
+	return false
+}
+
+// sinceV12 returns the tables that the reader found in a constant statement,
+// and makes sure that none of the tables of v1.2.0 is missing: a table that
+// v1.2.0 listed (v12, with the operation op of the statement) and the reader
+// does not have, other than the aliases it left out, is added as v1.2.0 had
+// it. The reader has every such table by construction, and its tests
+// compare the two for every statement they know; this is the last guard.
+func sinceV12(r sqlRead, v12 []string, op string) []model.TableAccess {
+	out := r.tables
+	listed := make(map[string]bool, len(r.tables))
+	for _, t := range r.tables {
+		listed[t.Table] = true
+	}
+	aliases := make(map[string]bool, len(r.aliases))
+	for _, alias := range r.aliases {
+		aliases[alias] = true
+	}
+	for _, name := range v12 {
+		if !listed[name] && !aliases[strings.ToLower(name)] {
+			out = mergeAccess(out, []model.TableAccess{{Table: name, Operations: []string{op}}})
 		}
 	}
 	return out

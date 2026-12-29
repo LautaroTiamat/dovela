@@ -845,7 +845,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando y, con `database.outages`, sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas de las sentencias constantes (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
+`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando y, con `database.outages`, sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas cuyo nombre es constante por completo en el texto (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
 
 ## Paquete generado
 
