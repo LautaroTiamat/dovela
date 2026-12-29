@@ -21,7 +21,7 @@ Por eso, una operación se comporta igual sin importar qué la inició. Todo lo 
 
 ## El núcleo: operaciones, Invoke y Transport
 
-`Server.Operations()` describe cada operación. Indica su ID, su método y su ruta, su seguridad y sus alcances (scopes), sus parámetros, los esquemas JSON de su cuerpo y de su salida, su estado de éxito y sus códigos de error. Es la misma información que contiene el documento OpenAPI, expresada como valores de Go.
+`Server.Operations()` describe cada operación. Indica su ID, su método y su ruta, su seguridad y sus alcances (scopes: `Operation.Scopes`, y `Operation.AnyScopes` para los alcances de `//dovela:anyscope`, de los que basta uno), sus parámetros, los esquemas JSON de su cuerpo y de su salida, su estado de éxito y sus códigos de error. Es la misma información que contiene el documento OpenAPI, expresada como valores de Go.
 
 `Server.Invoke(ctx, call)` ejecuta una operación sin pasar por la red. Por ejemplo:
 
@@ -101,7 +101,7 @@ El servidor también limita lo que puede usar cualquier conexión, sin importar 
 
 ### El contrato
 
-Cada operación se convierte en un método unario, con el nombre de su ID. Por ejemplo, `books.get` se convierte en `BooksGet`. Las operaciones que transmiten eventos, que son WebSockets, que responden con archivos o que reciben subidas de archivos quedan fuera. Una operación obsoleta se convierte en un método con `option deprecated = true`.
+Cada operación se convierte en un método unario, con el nombre de su ID. Por ejemplo, `books.get` se convierte en `BooksGet`. Las operaciones que transmiten eventos, que son WebSockets, que responden con archivos o que reciben subidas de archivos quedan fuera. Una operación obsoleta se convierte en un método con `option deprecated = true`, también cuando es `//dovela:deprecation` la que la marca. El tipo de un campo sigue el esquema de la operación, así que un tipo con [`//dovela:schema`](CONVENTIONS.md#tipos-que-se-codifican-a-sí-mismos) tiene el tipo declarado en el contrato.
 
 - **Mensaje de solicitud.** `<Method>Request` contiene los parámetros de ruta, de consulta y de encabezado como campos. El cuerpo JSON va en un campo llamado `body`. Un parámetro cuyo esquema es un objeto o un mapa se convierte en un campo `string`.
 - **Mensaje de respuesta.** El mensaje de respuesta es el tipo con nombre de la salida. Para un objeto sin nombre, es `<Method>Response`. Una salida que es un array se envuelve en un mensaje con un campo `items`. Cualquier otra salida se envuelve en un mensaje con un campo `value`. Una operación sin salida devuelve `google.protobuf.Empty`. Cuando una operación responde `null` y su salida lo permite, la operación devuelve el mensaje sin campos.
@@ -130,7 +130,7 @@ El servicio de salud estándar (`grpc.health.v1.Health`) responde con el resulta
 ### Llamadas
 
 - **Metadatos de la solicitud.** Los metadatos de la solicitud se convierten en los encabezados de la solicitud, por ejemplo `authorization`, el encabezado de la clave de API, `x-request-id`, `accept-language`, `if-match` y `traceparent`. Las claves propias de gRPC se descartan. Son las claves que empiezan con `:`, `grpc-*`, `content-type`, `te` y `user-agent`. Los valores binarios (`-bin`) también se descartan, y también `if-none-match`, porque gRPC no tiene una respuesta "no modificado".
-- **Encabezados de la respuesta.** Los encabezados `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` e `idempotent-replayed` se devuelven como metadatos de encabezado.
+- **Encabezados de la respuesta.** Los encabezados `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` e `idempotent-replayed` se devuelven como metadatos de encabezado. `//dovela:deprecation` y `//dovela:sunset` llenan `deprecation` y `sunset` ([Declarar obsoleto un endpoint](CONVENTIONS.md#declarar-obsoleto-un-endpoint)).
 - **Problemas.** Un problema se convierte en un estado gRPC. El mensaje del estado es el detalle del problema, o su título cuando no tiene detalle. El estado lleva estos detalles de error estándar:
   - `ErrorInfo`, con el código del problema como motivo, el nombre de la aplicación como dominio y el ID de la solicitud. Cada [extensión](CONVENTIONS.md#extensiones-de-error) del problema se agrega a sus metadatos como `ext_<name>`, como `ext_legacy_code`. El prefijo evita que una extensión reemplace a `request_id`.
   - `BadRequest`, con los errores de los campos.

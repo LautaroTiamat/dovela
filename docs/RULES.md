@@ -2,7 +2,7 @@
 
 **English** · [Español](es/RULES.md)
 
-The commands `dovela generate` and `dovela check` enforce these rules. The commands `dovela openapi`, `dovela diagram` and `dovela build` also run them. An **error** makes the command fail. A **warning** is printed, but the command does not fail. Rule IDs are stable and are never reused. To print this list, run `go tool dovela rules`.
+The commands `dovela generate` and `dovela check` enforce these rules. The commands `dovela openapi`, `dovela diagram` and `dovela build` also run them. DOV140 is reported only by the commands that generate code: `dovela generate`, `dovela check` and `dovela build`. An **error** makes the command fail. A **warning** is printed, but the command does not fail. Rule IDs are stable and are never reused. To print this list, run `go tool dovela rules`.
 
 Diagnostics use the same format as compiler errors, so editors and CI tools can mark the correct line. Each diagnostic states its severity, its rule and the problem. Most diagnostics also include a hint:
 
@@ -39,6 +39,9 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV116 | Cookie header as input | warning | |
 | DOV117 | Invalid upload | error, or warning in some cases | |
 | DOV118 | Invalid endpoint limit | error, or warning in some cases | |
+| DOV140 | Type that generated code cannot use | error | |
+| DOV141 | Response type also read from requests | warning | |
+| DOV142 | Invalid API description directive | error, or warning on a type | |
 | DOV200 | Port without implementation | error | |
 | DOV201 | Ambiguous implementation | error | |
 | DOV202 | Unsupported port | error | |
@@ -79,7 +82,7 @@ When there are errors, the command prints the number of errors and warnings and 
 
 ## Endpoints
 
-**DOV100 — Malformed directive.** A `//dovela:` comment has an unknown name or invalid arguments. Examples are `//dovela:status 302`, `//dovela:rout`, and `//dovela:response 404`, which is invalid because errors are documented from `fault` values. Another example is `//dovela:header` on a handler that does not return `dovela.Response`. The arguments are invalid in these cases:
+**DOV100 — Malformed directive.** A `//dovela:` comment has an unknown name or invalid arguments. Examples are `//dovela:status 302`, `//dovela:rout`, and `//dovela:response 404`, which is invalid because errors are documented from `fault` values. Another example is `//dovela:header` on a handler that does not return `dovela.Response`. The arguments of the directives listed under DOV142 are reported with that rule. The arguments are invalid in these cases:
 
 - A route does not have the form `METHOD /path`, where the method is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`.
 - The path of a route contains spaces, `?` or `#`, a wildcard that does not fill a whole segment, a `{name...}` wildcard that is not the last segment, or a wildcard name that is not an identifier.
@@ -131,13 +134,31 @@ A `cookie` tag on a field that also has another binding tag, on an unexported fi
 
 **DOV114 — Output that JSON cannot carry** (warning). The handler output is, or contains, a reader, writer or closer, such as `io.Reader`, `io.ReadCloser`, `*os.File` or `*bytes.Buffer`. `encoding/json` writes it as `{}` or `null`, so the client never gets its content. To send bytes, return `dovela.File` with `//dovela:file`. Otherwise return the values themselves.
 
-**DOV115 — Header that Dovela sets** (warning). `//dovela:header` declares `Content-Type` or `Content-Length` on an endpoint that answers JSON. Dovela sets both headers for the JSON body, so the values that the handler sets are replaced. The header stays in the documentation. To send another media type, return a [file](CONVENTIONS.md#files).
+**DOV115 — Header that Dovela sets** (warning). `//dovela:header` declares `Content-Type` or `Content-Length` on an endpoint that answers JSON. Dovela sets both headers for the JSON body, so the values that the handler sets are replaced. The header stays in the documentation. To send JSON under a media type of your own, declare it with `//dovela:produces`. To send another media type, return a [file](CONVENTIONS.md#files).
 
 **DOV116 — Cookie header as input** (warning). An input field reads the whole `Cookie` header (`header:"Cookie"`). The handler then parses the header itself, and usually takes the first cookie with the right name. A cookie with the same name that a sibling subdomain set can come first. The header also holds every other cookie of the host. When the docs are on and served over HTTPS, this includes their session cookie `__Host-dovela_docs`, which is an administrator credential. Bind each cookie with `cookie:"name"` instead. The tag reads one cookie, rejects a cookie sent twice with different values, and documents it as a cookie parameter in OpenAPI and in the docs UI. A WebSocket whose handshake input reads the whole header is treated like one that reads a cookie: `*` in `HTTP_CORS_ORIGINS` does not apply to it (see [WebSockets](REALTIME.md#websockets)). In the same way, the whole header is part of the idempotency key of the endpoint (see [Idempotency keys](IDEMPOTENCY.md)), and the docs console has no field for it.
 
 **DOV117 — Invalid upload.** An input field of type `dovela.Upload`, bound with `body:""`, takes the whole request body as a [file](CONVENTIONS.md#uploads). The handler needs `//dovela:accepts` with the exact media types that it takes, such as `//dovela:accepts text/csv application/pdf`. A type has no wildcard and no parameters, and each type is declared once. Forms (`multipart/form-data` and `application/x-www-form-urlencoded`) cannot be accepted, because Dovela does not read them. The field is a `dovela.Upload` by value, not a pointer, and it has no `validate` tag: check the size or the content in the handler. `//dovela:accepts` on a handler whose input has no such field is also an error. Two warnings complete the rule. A `dovela.Upload` inside a JSON body, such as a struct field, is decoded from JSON with its data in base64, and gets no name or media type from the request. And `text/plain` accepted by an endpoint that reads a cookie can be sent by a page of any site with the user's cookies, without a preflight. Accept a type such as `text/csv` instead, or do not read cookies on that endpoint.
 
 **DOV118 — Invalid endpoint limit.** `//dovela:timeout` and `//dovela:maxbody` change the timeouts and the body size of one endpoint ([Limits of one endpoint](RESILIENCE.md#limits-of-one-endpoint)). `//dovela:timeout` takes a duration from `1ms` to `1h`, in whole milliseconds, and then `read=` and `write=` if needed, such as `//dovela:timeout 2m read=1m write=3m`. `read=` cannot be longer than the timeout, and it needs an endpoint that reads a body. `write=` must be longer than the timeout. Event streams and WebSockets take no timeout. `//dovela:maxbody` takes a size in whole bytes, or in `KiB`, `MiB` or `GiB`, on an endpoint that reads a body: a JSON body takes up to 32MiB and a dovela.Upload up to 1GiB. Each directive is written once for an endpoint. Two warnings complete the rule. A public endpoint whose timeout, `read=` or `write=` is over one minute lets any client hold a connection for that long. A public endpoint with a body limit over 1 MiB lets any client make the server hold that much memory for each request. Require authentication on such an endpoint.
+
+**DOV140 — Type that generated code cannot use.** The generated package is Go code in a package of its own, and it must name some types of the application: the type of each handler and of its input, the type of the messages that a WebSocket receives, the types of the fields of `Deps`, and each body type that has validation rules. Such a type must be exported, with its type arguments, and its package must not be an `internal` package that the generated package cannot import. The diagnostic points to the declaration of the type, or to the import. To fix it, export the type, move it out of the `internal` package, or move the output directory inside that package. Only the commands that generate code report this rule: the analysis of the layers passes, and writing the generated package finds the type.
+
+**DOV141 — Response type also read from requests** (warning). `schemas.responseRequired` and `schemas.responseNullable` of `dovela.json` describe exactly the struct types that the service only sends ([Required and nullable fields of responses](CONVENTIONS.md#required-and-nullable-fields-of-responses)). A type that is sent in a response and also read from a request body or from the messages of a WebSocket keeps the schema that it had, because what a client may send is not what the service sends. The rule names each such type once, at its declaration, and only when the two settings would have changed its schema. To document the response exactly, declare one type for the request and one for the response. Without the two settings the rule reports nothing.
+
+**DOV142 — Invalid API description directive.** The directives that describe an endpoint or a type beyond its route have invalid arguments, are repeated, or do not fit the place where they are written. On a handler it is an error:
+
+- `//dovela:anyscope` needs from 2 to 16 valid scopes on one line, such as `//dovela:anyscope orders:read orders:admin`. It is written once, on an endpoint that accepts bearer tokens or API keys. A scope cannot be listed twice, and it cannot be one that `//dovela:scope` already requires.
+- `//dovela:deprecation` and `//dovela:sunset` take one date: a day, such as `2027-01-01` (midnight UTC), or an RFC 3339 time with its zone and whole seconds, such as `2027-01-01T09:00:00-03:00`. The date is from 1970 to 9999. Each directive is written once, and the sunset date cannot be before the deprecation date.
+- `//dovela:produces` takes one media type of the form `application/<subtype>+json`, in lower case and without parameters, such as `//dovela:produces application/vnd.acme.book+json`. `application/problem+json` is the type of errors and cannot be declared. The handler must answer with a JSON body: not a file, an event stream, a WebSocket or an empty response.
+
+On a type declaration it is a warning, and the directive is ignored, so the schema of the type is the one that its Go definition gives:
+
+- `//dovela:schema` has the form `//dovela:schema TYPE [format=NAME] [nullable]`, where the type is one of `string`, `integer`, `number`, `boolean`, `object`, `array` or `any`. The format is a name of at most 32 lower-case letters, digits and hyphens that starts with a letter, and goes with `string`, `integer` and `number` only. `any` cannot be `nullable`. The type must have a `MarshalJSON` or `MarshalText` method, and the directive is written once.
+- `//dovela:enum` lists from 1 to 100 distinct values of at most 100 bytes each, written as they appear in JSON, on a type that is a string or a number in JSON: `//dovela:enum 1 2 3` on an integer, `//dovela:enum pending paid` on a string. Without values, the type needs exported constants and must not encode itself.
+- `//dovela:noenum` takes no arguments. A type cannot have both `//dovela:enum` and `//dovela:noenum`, or one of them twice.
+
+The three directives of types are also reported when they are written in another place, such as a field, an alias or a declaration of several types: as a warning, or as an error in the doc comment of a function. See [Types that encode themselves](CONVENTIONS.md#types-that-encode-themselves) and [Enumerations](CONVENTIONS.md#enumerations).
 
 ## Ports and wiring
 

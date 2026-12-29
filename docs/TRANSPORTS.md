@@ -21,7 +21,7 @@ As a result, an operation behaves the same way whatever started it. Everything o
 
 ## The core: operations, Invoke and Transport
 
-`Server.Operations()` describes every operation. It gives the operation ID, method and path, security and scopes, parameters, the JSON schemas of the body and the output, the success status and the error codes. This is the same information as the OpenAPI document, expressed as Go values.
+`Server.Operations()` describes every operation. It gives the operation ID, method and path, security and scopes (`Operation.Scopes`, and `Operation.AnyScopes` for the scopes of `//dovela:anyscope`, of which one is enough), parameters, the JSON schemas of the body and the output, the success status and the error codes. This is the same information as the OpenAPI document, expressed as Go values.
 
 `Server.Invoke(ctx, call)` runs one operation without going through the network. For example:
 
@@ -101,7 +101,7 @@ The server also limits what any connection can use, whoever opens it. Request me
 
 ### The contract
 
-Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events, that are WebSockets, that answer with files or that take uploads are left out. A deprecated operation becomes a method with `option deprecated = true`.
+Each operation becomes one unary method, named after the operation ID. For example, `books.get` becomes `BooksGet`. Operations that stream events, that are WebSockets, that answer with files or that take uploads are left out. A deprecated operation becomes a method with `option deprecated = true`, also when `//dovela:deprecation` is what marks it. The type of a field follows the schema of the operation, so a type with [`//dovela:schema`](CONVENTIONS.md#types-that-encode-themselves) has the declared type in the contract.
 
 - **Request message.** `<Method>Request` contains the path, query and header parameters as fields. The JSON body goes in a field named `body`. A parameter whose schema is an object or a map becomes a `string` field.
 - **Response message.** The response message is the named type of the output. For an unnamed object, it is `<Method>Response`. An array output is wrapped in a message with an `items` field. Any other output is wrapped in a message with a `value` field. An operation with no output returns `google.protobuf.Empty`. When an operation answers `null` and its output allows it, the operation returns the message without fields.
@@ -130,7 +130,7 @@ The standard health service (`grpc.health.v1.Health`) answers with the result of
 ### Calls
 
 - **Request metadata.** Request metadata becomes the request headers, for example `authorization`, the API key header, `x-request-id`, `accept-language`, `if-match` and `traceparent`. gRPC's own keys are dropped. These are the keys that start with `:`, `grpc-*`, `content-type`, `te` and `user-agent`. Binary values (`-bin`) are also dropped, and so is `if-none-match`, because gRPC has no "not modified" response.
-- **Response headers.** The headers `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` and `idempotent-replayed` are returned as header metadata.
+- **Response headers.** The headers `x-request-id`, `etag`, `location`, `last-modified`, `retry-after`, `content-language`, `deprecation`, `sunset` and `idempotent-replayed` are returned as header metadata. `//dovela:deprecation` and `//dovela:sunset` fill `deprecation` and `sunset` ([Deprecating an endpoint](CONVENTIONS.md#deprecating-an-endpoint)).
 - **Problems.** A problem becomes a gRPC status. The status message is the problem's detail, or its title when it has no detail. The status carries these standard error details:
   - `ErrorInfo`, with the problem code as the reason, the application name as the domain, and the request ID. Each [extension](CONVENTIONS.md#error-extensions) of the problem is added to its metadata as `ext_<name>`, such as `ext_legacy_code`. The prefix keeps an extension from replacing `request_id`.
   - `BadRequest`, with the field errors.

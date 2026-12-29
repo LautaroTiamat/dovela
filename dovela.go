@@ -68,6 +68,10 @@ type Route struct {
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them (//dovela:scope).
 	Scopes []string
+	// AnyScopes are scopes of which a bearer token, or a named API key that
+	// has scopes, must grant at least one, in addition to every one of
+	// Scopes (//dovela:anyscope). Empty means no such requirement.
+	AnyScopes []string
 	// Handle binds the input, calls the handler and writes the response.
 	// Returned errors are rendered as RFC 9457 problem details.
 	Handle func(w http.ResponseWriter, r *http.Request) error
@@ -594,6 +598,9 @@ func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handle
 			s.writeError(w, req, errNotFound)
 			return
 		}
+		// Before anything that the route itself answers, so that every one
+		// of its responses carries the dates, errors included.
+		opts.lifecycle.set(w.Header())
 		if socket {
 			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {

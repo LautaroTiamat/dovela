@@ -182,6 +182,10 @@ var client *redis.Client
 type Order struct{}
 type CreateOrderInput struct{}
 type OrderHandler struct{}
+-- docs/AUTHENTICATION.md: //dovela:anyscope orders:read orders:admin --
+type Order struct{}
+type GetOrderInput struct{}
+type OrderHandler struct{}
 -- docs/AUTHENTICATION.md: h.orders.Create(ctx, caller.Subject --
 type Order = struct{}
 type CreateOrderInput struct{}
@@ -231,6 +235,10 @@ type H struct{}
 type In struct{}
 type Out struct{}
 type Msg struct{}
+-- docs/CONVENTIONS.md: //dovela:deprecation 2026-06-01 --
+type OrderV1 struct{}
+type GetOrderInput struct{}
+type OrderHandler struct{}
 -- docs/CONVENTIONS.md: type SellBookInput struct --
 type SaleRequest struct{}
 -- docs/CONVENTIONS.md: etag.Versions[domain.Version](in.IfMatch) --

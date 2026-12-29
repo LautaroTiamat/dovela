@@ -285,6 +285,21 @@ func generate(dir string, stderr io.Writer) (*codegen.Output, *analyzer.Result, 
 		return nil, nil, err
 	}
 	out, err := codegen.Generate(res)
+	if refused := (*codegen.Refused)(nil); errors.As(err, &refused) {
+		// The rules pass, but the generated package could not compile
+		// (DOV140): the same report as for a rule.
+		warns := 0
+		for _, d := range res.Diagnostics {
+			if d.Severity == analyzer.Warning {
+				warns++
+			}
+		}
+		for _, d := range refused.Diagnostics {
+			fmt.Fprintln(stderr, relDiag(d, dir))
+		}
+		fmt.Fprintf(stderr, "\ndovela: %d error(s), %d warning(s). Fix the errors above; `go tool dovela rules` explains each rule.\n", len(refused.Diagnostics), warns)
+		return nil, nil, errFailed
+	}
 	if err != nil {
 		return nil, nil, err
 	}

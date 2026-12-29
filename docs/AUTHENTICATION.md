@@ -44,7 +44,7 @@ API_KEYS_NAMED='billing|orders:read orders:write|2026-06-30|<key>,reporting|orde
 Each entry has the form `name|scopes|expiry|key`:
 
 - **name**: from 1 to 64 characters, using lower-case letters, digits, `.`, `_` or `-`. The name must be unique and cannot consist only of digits. The caller is `Principal{Scheme: "apikey", Subject: "apikey:<name>"}`. Logs, the audit log and per-caller rate limits use this subject. Renaming a key changes its subject.
-- **scopes**: a space-separated list of what the key may do. It may be empty. Each scope is printable ASCII without spaces, double quotes or backslashes, with at most 128 characters, as in OAuth. A key with scopes must grant every scope that an endpoint requires with `//dovela:scope`. Otherwise the request receives `403 insufficient_scope`, as with a token. The handler sees the scopes in `Principal.Scopes`. A key without scopes behaves like a key from `API_KEYS` and is not checked against scopes.
+- **scopes**: a space-separated list of what the key may do. It may be empty. Each scope is printable ASCII without spaces, double quotes or backslashes, with at most 128 characters, as in OAuth. A key with scopes must grant every scope that an endpoint requires with `//dovela:scope`, and one of the scopes of `//dovela:anyscope` when the endpoint has that directive. Otherwise the request receives `403 insufficient_scope`, as with a token. The handler sees the scopes in `Principal.Scopes`. A key without scopes behaves like a key from `API_KEYS` and is not checked against scopes.
 - **expiry**: a date in the form `YYYY-MM-DD`. It may be empty. The key works until the end of that day (UTC). After that, the key receives `401 invalid_api_key`, like an unknown key, and the access log shows `auth_error` "expired API key apikey:<name>". At startup, the service logs a warning for each key that has expired or that expires within 14 days.
 - **key**: the key itself. It comes last, so it may contain `|`, but it may not contain `,`. It must have at least 24 characters and must not be easy to guess. Keys with fewer than 8 distinct characters, or made of a short repeated pattern, are rejected. Generate keys with `openssl rand -base64 32`. A named key cannot repeat another named key or a key of `API_KEYS`. It also cannot be equal to `DOCS_ACCESS_KEY`.
 
@@ -61,7 +61,7 @@ s.APIKeysNamed = []string{
 
 On each request, every configured key is compared in constant time. The time the check takes does not reveal which key matched, whether any key matched, or whether the key had expired. Only the SHA-256 digests of the keys are kept in memory.
 
-**Scopes on endpoints.** `//dovela:scope` works on `apikey`, `bearer` and `apikey bearer` endpoints. It does not work on public endpoints. A named key with scopes must grant every scope that the endpoint lists. The keys in `API_KEYS` and the named keys without scopes are treated as trusted service credentials. They are never checked against scopes. For this reason, give scopes to every key that must be limited. If named keys have scopes but no endpoint declares `//dovela:scope`, the scopes have no effect, and the server logs a warning at startup.
+**Scopes on endpoints.** `//dovela:scope` and `//dovela:anyscope` work on `apikey`, `bearer` and `apikey bearer` endpoints. They do not work on public endpoints. A named key with scopes must grant every scope that `//dovela:scope` lists, and one of the scopes that `//dovela:anyscope` lists. The keys in `API_KEYS` and the named keys without scopes are treated as trusted service credentials. They are never checked against scopes. For this reason, give scopes to every key that must be limited. If named keys have scopes but no endpoint declares `//dovela:scope`, the scopes have no effect, and the server logs a warning at startup.
 
 **Rotation.** Add the new key under a new name, such as `billing-2026`. Move the client to the new key, and then remove the old entry. Expiry dates make forgotten keys stop working automatically. With `API_KEYS_RELOAD`, none of these steps needs a restart (see [Rotating and revoking keys](#rotating-and-revoking-keys)).
 
@@ -172,6 +172,20 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, in CreateOrderInput) (Or
 
 The token must grant every listed scope. Otherwise the request receives `403 insufficient_scope`. To require several scopes, repeat the directive or list several scopes on one line. Scopes appear in OpenAPI and in the docs. In OpenAPI, they are the roles of the `bearer` requirement. On endpoints that accept only API keys, they are the roles of the `apiKey` requirement, as OpenAPI 3.1 allows. On an `apikey` endpoint, the same directive limits the named keys that have scopes (see [Named API keys](#named-api-keys)). If an endpoint with `//dovela:security none` has a scope, the service does not start.
 
+To accept one of several scopes, list them with `//dovela:anyscope`:
+
+```go
+// GetOrder returns one order.
+//
+//dovela:route GET /api/v1/orders/{id}
+//dovela:security bearer
+//dovela:scope orders
+//dovela:anyscope orders:read orders:admin
+func (h *OrderHandler) GetOrder(ctx context.Context, in GetOrderInput) (Order, error)
+```
+
+The caller needs `orders` and at least one of `orders:read` and `orders:admin`. The directive lists from 2 to 16 scopes on one line, and it is written once for a handler. It only adds a requirement: every scope of `//dovela:scope` is still needed. A caller that holds none of the alternatives receives `403 insufficient_scope`. The `WWW-Authenticate` header of that response names the scopes of `//dovela:scope` and the first alternative, which together are a set that the client can request. In OpenAPI, each alternative is one security requirement of the operation. List the alternatives from the least to the most privileged: the challenge names the first one, and a simulation runs with the first one. The handler tells which alternative the caller holds with `caller.HasScope`.
+
 Providers place permissions in different claims. `OIDC_SCOPES_CLAIM` lists the claims to read, and their values are merged. Each claim holds either a space-separated string or an array. A dot in the name reads a field inside an object.
 
 | Provider | `OIDC_SCOPES_CLAIM` |
@@ -199,7 +213,7 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, in CreateOrderInput) (Or
 
 `apikey:N` follows the order of `API_KEYS`. Logs and per-caller rate limits use it. To rotate a key without changing the subjects of the other keys, replace the key in its current position. You can also add the new key at the end and remove the old one later.
 
-Docs simulations skip authentication. They run as `Principal{Scheme: "simulation", Subject: "simulation"}` with the scopes of the endpoint.
+Docs simulations skip authentication. They run as `Principal{Scheme: "simulation", Subject: "simulation"}` with the scopes of the endpoint: every scope of `//dovela:scope` and the first alternative of `//dovela:anyscope`, never the other alternatives.
 
 ## Object-level authorization
 

@@ -60,6 +60,12 @@ type Result struct {
 	Fset        *token.FileSet
 }
 
+// Position returns the position of pos with its file relative to the root
+// of the module, as the diagnostics of the analysis have it.
+func (r *Result) Position(pos token.Pos) token.Position {
+	return (&diags{fset: r.Fset, root: r.Root}).at(pos)
+}
+
 type funcDecl struct {
 	decl *ast.FuncDecl
 	pkg  *packages.Package
@@ -200,6 +206,7 @@ func Run(opts Options) (*Result, error) {
 	a.edges = a.checkImports()
 	a.checkIndirectImports()
 	a.checkStrayDirectives()
+	a.checkTypeDirectives()
 	a.collectErrors()
 	a.collectPorts()
 	a.collectModels()

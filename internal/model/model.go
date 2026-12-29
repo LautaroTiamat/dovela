@@ -35,7 +35,11 @@ type Manifest struct {
 	Schemas      []Schema     `json:"schemas"`
 	Architecture Architecture `json:"architecture"`
 	Simulation   Simulation   `json:"simulation"`
-	SourceDigest string       `json:"source_digest,omitempty"`
+	// ErrorExamples says that the documentation shows an example of every
+	// error code and the names of the extension members of each error
+	// (schemas.errorExamples of dovela.json).
+	ErrorExamples bool   `json:"error_examples,omitempty"`
+	SourceDigest  string `json:"source_digest,omitempty"`
 }
 
 // AppInfo is the application identity from dovela.json.
@@ -122,14 +126,18 @@ type Endpoint struct {
 	Security    string `json:"security"`
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them.
-	Scopes  []string `json:"scopes,omitempty"`
-	Handler string   `json:"handler"`
-	Package string   `json:"package"`
-	Source  string   `json:"source,omitempty"`
-	Status  int      `json:"status"`
-	Params  []Param  `json:"params,omitempty"`
-	Body    *TypeRef `json:"body,omitempty"`
-	Output  *TypeRef `json:"output,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
+	// AnyScopes are scopes of which the caller must also be granted at least
+	// one (//dovela:anyscope). The first one is the alternative that the
+	// challenge of a 403 names and that a simulation runs with.
+	AnyScopes []string `json:"any_scopes,omitempty"`
+	Handler   string   `json:"handler"`
+	Package   string   `json:"package"`
+	Source    string   `json:"source,omitempty"`
+	Status    int      `json:"status"`
+	Params    []Param  `json:"params,omitempty"`
+	Body      *TypeRef `json:"body,omitempty"`
+	Output    *TypeRef `json:"output,omitempty"`
 	// Stream reports that the response is a stream of events (text/event-stream)
 	// with Output as the data of each.
 	Stream bool `json:"stream,omitempty"`
@@ -148,7 +156,17 @@ type Endpoint struct {
 	Responses   []Reply  `json:"responses"`
 	Flow        []Step   `json:"flow"`
 	Deprecated  bool     `json:"deprecated,omitempty"`
-	Simulable   bool     `json:"simulable"`
+	// Deprecation is when the endpoint was or will be deprecated
+	// (//dovela:deprecation), as RFC 3339 in UTC ("2026-06-01T00:00:00Z").
+	// Deprecated is then true. The runtime sends it in the Deprecation header.
+	Deprecation string `json:"deprecation,omitempty"`
+	// Sunset is when the endpoint may stop working (//dovela:sunset), as
+	// RFC 3339 in UTC. The runtime sends it in the Sunset header.
+	Sunset string `json:"sunset,omitempty"`
+	// Produces is the media type of the JSON bodies of the success responses
+	// (//dovela:produces); empty is application/json.
+	Produces  string `json:"produces,omitempty"`
+	Simulable bool   `json:"simulable"`
 	// NoIdempotency reports //dovela:noidempotency on a POST or PATCH
 	// endpoint: the Idempotency-Key header is ignored, so every request runs.
 	NoIdempotency bool `json:"no_idempotency,omitempty"`
@@ -319,6 +337,17 @@ type ErrorDef struct {
 	Package string `json:"package"`
 	Source  string `json:"source,omitempty"`
 	Builtin bool   `json:"builtin,omitempty"`
+	// Extensions are the extension members that the code sets on this error
+	// with a constant name (fault.Error.WithExtension), sorted by name. The
+	// analyzer lists them with schemas.errorExamples of dovela.json.
+	Extensions []ErrorExtension `json:"extensions,omitempty"`
+}
+
+// ErrorExtension is one extension member of an error. Its value is never
+// recorded: the manifest and the OpenAPI document reach more readers than
+// the callers that receive the error.
+type ErrorExtension struct {
+	Name string `json:"name"`
 }
 
 // Table is a persistence model (a GORM model).

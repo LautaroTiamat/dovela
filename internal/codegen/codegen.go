@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
+	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
@@ -68,16 +69,16 @@ func Generate(res *analyzer.Result) (*Output, error) {
 	if err := g.plan(); err != nil {
 		return nil, err
 	}
-	routes, err := g.routesFile()
-	if err != nil {
-		return nil, err
+	// Every file is rendered even after a refusal, so that one run reports
+	// all of them. A refusal wins over another error of a file: a program
+	// that is refused may not render.
+	routes, routesErr := g.routesFile()
+	trace, traceErr := g.traceFile()
+	app, appErr := g.appFile()
+	if len(g.refused) > 0 {
+		return nil, g.refusal()
 	}
-	trace, err := g.traceFile()
-	if err != nil {
-		return nil, err
-	}
-	app, err := g.appFile()
-	if err != nil {
+	if err := errors.Join(routesErr, traceErr, appErr); err != nil {
 		return nil, err
 	}
 	out := &Output{Dir: res.OutDir}
@@ -90,6 +91,51 @@ func Generate(res *analyzer.Result) (*Output, error) {
 	}
 	out.Files = append(out.Files, File{ManifestFile, manifest}, File{OpenAPIFile, spec})
 	return out, nil
+}
+
+// Refused is the error of Generate for an application that passes the rules
+// but whose generated package could not compile. Its diagnostics say why
+// (rule DOV140).
+type Refused struct{ Diagnostics []analyzer.Diagnostic }
+
+// Error lists the messages of the diagnostics, one on each line.
+func (e *Refused) Error() string {
+	var b strings.Builder
+	b.WriteString("cannot generate code:")
+	for _, d := range e.Diagnostics {
+		b.WriteString("\n  ")
+		b.WriteString(d.Message)
+	}
+	return b.String()
+}
+
+// refuse records that the generated package could not compile. pos is where
+// the application must change, when the generator knows it.
+func (g *generator) refuse(pos token.Pos, hint, format string, args ...any) {
+	d := analyzer.Diagnostic{Severity: analyzer.Error, Rule: "DOV140", Message: fmt.Sprintf(format, args...), Hint: hint}
+	if pos.IsValid() {
+		d.Pos = g.res.Position(pos)
+	}
+	for _, o := range g.refused {
+		if o.Pos == d.Pos && o.Message == d.Message {
+			return // the same package, needed by two files
+		}
+	}
+	g.refused = append(g.refused, d)
+}
+
+// refusal returns the refusals of this run, sorted as the analyzer sorts its
+// diagnostics.
+func (g *generator) refusal() *Refused {
+	ds := g.refused
+	sort.SliceStable(ds, func(i, j int) bool {
+		a, b := ds[i], ds[j]
+		if a.Pos.Filename != b.Pos.Filename {
+			return a.Pos.Filename < b.Pos.Filename
+		}
+		return a.Pos.Line < b.Pos.Line
+	})
+	return &Refused{Diagnostics: ds}
 }
 
 // isGenerated reports whether name is a file this generator owns.

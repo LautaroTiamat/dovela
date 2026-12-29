@@ -328,6 +328,9 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 		"cookieHeader": slices.ContainsFunc(ep.Params, model.Param.CookieHeader),
 		"flow":         d.consoleFlow(ep, p.Lang),
 	}
+	if len(ep.AnyScopes) > 0 {
+		console["anyScopes"] = ep.AnyScopes
+	}
 	raw, _ := json.Marshal(console)
 	p.Console = template.JS(raw)
 	d.render(w, r, http.StatusOK, "endpoint", p)
@@ -1099,4 +1102,40 @@ func limitSize(n int64) string {
 		return "1 byte"
 	}
 	return strconv.FormatInt(n, 10) + " bytes"
+}
+
+// DeprecatedText is the text of the chip of a deprecated endpoint: with the
+// date of //dovela:deprecation when it has one.
+func (p *page) DeprecatedText(ep *model.Endpoint) string {
+	if day := lifecycleDate(ep.Deprecation); day != "" {
+		return tr(p.Lang, "ep.deprecatedSince", day)
+	}
+	return tr(p.Lang, "ep.deprecated")
+}
+
+// SunsetText is the text of the chip of an endpoint with //dovela:sunset, or
+// "" when it has none.
+func (p *page) SunsetText(ep *model.Endpoint) string {
+	if day := lifecycleDate(ep.Sunset); day != "" {
+		return tr(p.Lang, "ep.sunset", day)
+	}
+	return ""
+}
+
+// lifecycleDate writes a date of the manifest (RFC 3339) for a chip: the day
+// alone when it is midnight UTC, the whole time otherwise. It returns "" for
+// no date and for one that cannot be read.
+func lifecycleDate(s string) string {
+	if s == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return ""
+	}
+	t = t.UTC()
+	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
+		return t.Format("2006-01-02")
+	}
+	return t.Format(time.RFC3339)
 }

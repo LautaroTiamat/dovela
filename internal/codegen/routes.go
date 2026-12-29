@@ -61,6 +61,13 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 		}
 		fmt.Fprintf(b, "\t\tScopes: []string{%s},\n", strings.Join(q, ", "))
 	}
+	if len(ep.AnyScopes) > 0 {
+		q := make([]string, len(ep.AnyScopes))
+		for i, s := range ep.AnyScopes {
+			q[i] = strconv.Quote(s)
+		}
+		fmt.Fprintf(b, "\t\tAnyScopes: []string{%s},\n", strings.Join(q, ", "))
+	}
 	fmt.Fprintf(b, "\t\tHandle: func(w %s.ResponseWriter, r *%s.Request) error {\n", httpN, httpN)
 
 	var body strings.Builder
@@ -128,8 +135,12 @@ func (g *generator) route(b *bytes.Buffer, vg *validation, r *analyzer.Route, fn
 		}
 	case r.Stream:
 		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.ServeEvents(w, r, out)\n", method, call, dovelaN)
+	case r.Response && ep.Produces != "":
+		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.WriteResponseAs(w, %q, %d, out.Status, out.Header, out.Body)\n", method, call, rt, ep.Produces, ep.Status)
 	case r.Response:
 		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.WriteResponse(w, %d, out.Status, out.Header, out.Body)\n", method, call, rt, ep.Status)
+	case ep.Produces != "":
+		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.WriteResponseAs(w, %q, %d, 0, nil, out)\n", method, call, rt, ep.Produces, ep.Status)
 	default:
 		fmt.Fprintf(&body, "out, err := h.%s(%s)\nspan.End(err)\nif err != nil {\nreturn err\n}\nreturn %s.WriteJSON(w, %d, out)\n", method, call, rt, ep.Status)
 	}
@@ -530,8 +541,9 @@ func (vg *validation) validator(n *types.Named) string {
 	name := "dovelaValidate" + strconv.Itoa(len(vg.funcs)+1)
 	vg.funcs[key] = name
 	vg.queue = append(vg.queue, n)
-	if !vg.g.nameable(n) && vg.err == nil {
-		vg.err = fmt.Errorf("cannot generate a validator for %s: the type must be exported", types.TypeString(n, pkgName))
+	if bad := vg.g.offender(n); bad != nil {
+		vg.g.refuse(at(bad, nil), "export the type: the generated package validates its fields",
+			"body type %s has validation rules, so it must be exported", types.TypeString(n, pkgName))
 	}
 	return name
 }

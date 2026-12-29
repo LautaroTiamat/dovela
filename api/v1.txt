@@ -159,6 +159,7 @@ github.com/LautaroTiamat/dovela/rt: func Values(net/url.Values, string) []string
 github.com/LautaroTiamat/dovela/rt: func WriteEmpty(net/http.ResponseWriter, int) error
 github.com/LautaroTiamat/dovela/rt: func WriteJSON(net/http.ResponseWriter, int, any) error
 github.com/LautaroTiamat/dovela/rt: func WriteResponse(net/http.ResponseWriter, int, int, net/http.Header, any) error
+github.com/LautaroTiamat/dovela/rt: func WriteResponseAs(net/http.ResponseWriter, string, int, int, net/http.Header, any) error
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Add(string, string, string)
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Err() error
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Len() int
@@ -462,6 +463,7 @@ github.com/LautaroTiamat/dovela: field Observer.RequestStart func(r *net/http.Re
 github.com/LautaroTiamat/dovela: field Observer.Spans *github.com/LautaroTiamat/dovela/trace.Hooks
 github.com/LautaroTiamat/dovela: field Observer.StreamEnd func(ctx context.Context, e StreamEvent)
 github.com/LautaroTiamat/dovela: field Observer.StreamStart func(ctx context.Context, e StreamEvent)
+github.com/LautaroTiamat/dovela: field Operation.AnyScopes []string
 github.com/LautaroTiamat/dovela: field Operation.Body *Schema
 github.com/LautaroTiamat/dovela: field Operation.Deprecated bool
 github.com/LautaroTiamat/dovela: field Operation.Description string
@@ -521,6 +523,7 @@ github.com/LautaroTiamat/dovela: field Response.Status int
 github.com/LautaroTiamat/dovela: field Result.Body []byte
 github.com/LautaroTiamat/dovela: field Result.Header net/http.Header
 github.com/LautaroTiamat/dovela: field Result.Status int
+github.com/LautaroTiamat/dovela: field Route.AnyScopes []string
 github.com/LautaroTiamat/dovela: field Route.Handle func(w net/http.ResponseWriter, r *net/http.Request) error
 github.com/LautaroTiamat/dovela: field Route.ID string
 github.com/LautaroTiamat/dovela: field Route.Method string

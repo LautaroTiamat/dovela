@@ -123,7 +123,7 @@ Every input problem receives a problem document (`application/problem+json`) wit
 The rules also appear in `dovela.openapi.json` as JSON Schema keywords. Examples are `minLength`, `maxItems`, `minProperties` for maps, `enum`, `pattern`, `format: email` and `format: uri`. JSON Schema cannot express every detail of the behavior described above. In three places, the document is slightly more permissive or slightly stricter than the service:
 
 - **Optional values.** Rules other than `required` are skipped for an empty string, list or map, but the schema still declares `minLength` or `minItems`. A client that follows the schema sends either a valid value or no value at all, and both are accepted.
-- **Required means present and not zero.** In JSON Schema, `required` only means that the property is present. Dovela also rejects `""`, `[]`, `{}`, `null`, `false` and, for numbers, `0`.
+- **Required means present and not zero.** In JSON Schema, `required` only means that the property is present. Dovela also rejects `""`, `[]`, `{}`, `null`, `false` and, for numbers, `0`. In a type that the service only sends, `required` may also come from `schemas.responseRequired` of `dovela.json`, where it means that the property is always written ([Required and nullable fields of responses](CONVENTIONS.md#required-and-nullable-fields-of-responses)).
 - **Wildcard paths.** OpenAPI has no notation for `{$}` or `{name...}`. `GET /files/{$}` is documented as `/files/`, and `GET /files/{path...}` is documented as `/files/{path}`. If two routes with the same method would have the same documented path, analysis fails (DOV103).
 
 ## Business rules belong in the domain
