@@ -327,24 +327,88 @@ type SellBookInput struct {
 
 | Tag | Source | Types |
 |---|---|---|
-| `path:"name"` | path segment `{name}` | strings, booleans, numbers, `time.Time` |
+| `path:"name"` | path segment `{name}` | strings, booleans, numbers, `time.Time`, types with `UnmarshalText` |
 | `query:"name"` | query parameter | the same types, plus pointers (optional values) and slices (`?tag=a&tag=b`) |
-| `header:"Name"` | request header | the same types as query, except slices |
-| `cookie:"name"` | one cookie of the request | the same types as header |
+| `header:"Name"` | request header | the same types as query; a slice reads a list header (`X-Tags: a, b`) |
+| `cookie:"name"` | one cookie of the request | the same types as query, except slices |
 | `body:""` | JSON body (one per input) | any type that can be decoded from JSON, or `dovela.Upload` for a file (see [Uploads](#uploads)) |
 
-Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored. Cookie names are tokens (letters, digits and ``!#$%&'*+-.^_`|~``) and are case-sensitive. A cookie sent more than once with different values is rejected with the rule `duplicate`. A cookie with an empty value counts as missing. The docs console does not send cookies, and transports never carry them ([TRANSPORTS.md](TRANSPORTS.md)). Read cookies with this tag, not with `header:"Cookie"` (DOV116).
+Numbers are the Go integer and floating-point types. `time.Time` values use the RFC 3339 format. Named types based on these types also work. Query and path names are identifiers made of letters, digits and `_`. Query names may also contain `-`. After the first character, they may also contain `.`, `[` and `]`, as in `filter[name]`, `ids[]` and `page.size`. Such a name is one parameter, matched exactly as it is written, and not a structure. Over gRPC, a parameter is a field named in snake_case (`filter[name]` becomes `filter_name`), and two parameters of an operation that become the same field stop the gRPC server at startup ([TRANSPORTS.md](TRANSPORTS.md#the-contract)). Header names are matched without regard to case. Each parameter is bound to one field. An embedded struct without a binding tag adds its fields to the input. Unexported fields without a tag are ignored. Cookie names are tokens (letters, digits and ``!#$%&'*+-.^_`|~``) and are case-sensitive. A cookie sent more than once with different values is rejected with the rule `duplicate`. A cookie with an empty value counts as missing. The docs console does not send cookies, and transports never carry them ([TRANSPORTS.md](TRANSPORTS.md)). Read cookies with this tag, not with `header:"Cookie"` (DOV116).
 
 Other tags are available:
 
 - `default:"v"` sets a value for a missing query parameter, header or cookie. An empty header counts as missing. The value must parse as the field type. Pointer fields and path fields cannot have a default value.
 - `example:"v"` provides an example for the documentation and the try-it console.
 - `doc:"…"` sets the documentation of the field. A comment on the field also works.
-- `validate:"…"` adds validation rules. See [VALIDATION.md](VALIDATION.md).
+- `validate:"…"` adds validation rules. A list takes rules for itself and, after `each`, for its elements, as in `validate:"max=20,unique,each,uuid"`. See [VALIDATION.md](VALIDATION.md).
 
 Each `{param}` in the path needs exactly one `path` field, and each `path` field needs a `{param}` in the path (DOV105). Path parameters are always required. `GET`, `HEAD` and `DELETE` endpoints cannot have a body (DOV109).
 
 The JSON body must be sent with the media type `application/json` or another `+json` type. Any other type, or a missing `Content-Type`, receives `400 unsupported_media_type`. An empty body receives `400 body_required`. The same applies to `null` when the body is a pointer. A body larger than the size limit receives `413 body_too_large`. A body that does not arrive within `HTTP_READ_TIMEOUT` receives `400 body_timeout`. Unknown fields, duplicate names, invalid UTF-8, trailing data and malformed JSON are rejected with `400 invalid_json`. The response names the field when there is one. Names that differ only in case, such as `{"role":"user","Role":"admin"}`, count as duplicates. The reason is that `encoding/json` matches fields without regard to case. The option `dovela.WithJSONCaseSensitiveNames()` allows these names. Parameters that cannot be parsed and all validation problems are reported together, in a single `400 invalid_input` response.
+
+#### Options
+
+A `path`, `query` or `cookie` tag may carry options after the name, separated by commas.
+
+| Option | Where | Effect |
+|---|---|---|
+| `comma` | `query`, on a slice | The elements may arrive in one value, separated by commas (`?ids=1,2,3`). |
+| `date` | `path`, `query` and `cookie`, on a `time.Time` | The value is a date without a time (`2024-02-29`). |
+
+```go
+// ListVisitsInput is the input of ListVisits.
+type ListVisitsInput struct {
+	// IDs are the visits to return.
+	IDs []int64 `query:"ids,comma" validate:"max=100"`
+	// Day is the day of the visits.
+	Day time.Time `query:"day,date"`
+	// Tags are the labels that the client accepts.
+	Tags []string `header:"X-Tags" validate:"max=10"`
+	// From is the address of the visitor.
+	From *netip.Addr `query:"from"`
+}
+```
+
+- **`comma`.** `?ids=1,2&ids=3` and `?ids=1,,2, 3` are both the list 1, 2, 3. The parameter may still be repeated. Spaces and tabs around an element are removed, and empty elements are dropped. An element cannot contain a comma. Without the option, a query slice takes one element from each repeated parameter and does not split its values, as before.
+- **`date`.** The value is a full date of RFC 3339: four digits for the year, two for the month and two for the day. The field holds midnight UTC of that day. A date with a time is refused, and so is a day that does not exist, such as `2024-02-30`. The `default` and the `example` of the field use the same form. In the OpenAPI document, the parameter has the format `date`. A slice of `time.Time` may combine both options (`query:"days,comma,date"`).
+- **Header lists.** A slice in a `header` tag reads the header as an HTTP list (RFC 9110). `X-Tags: a, b` and two `X-Tags` lines are the same list. A comma inside a double-quoted string does not separate elements, and a quoted element keeps its quotes.
+- **Header tags take no options.** The whole tag is the name of the header. `header:"X-Day,date"` therefore names a header that no HTTP request can carry, and the analyzer reports it with a warning (DOV106). For a date in a header, use a type that reads it:
+
+```go
+// Day is a day, written as 2006-01-02.
+type Day struct{ time.Time }
+
+// UnmarshalText reads a day.
+func (d *Day) UnmarshalText(text []byte) error {
+	t, err := time.Parse(time.DateOnly, string(text))
+	d.Time = t
+	return err
+}
+
+// ReportInput is the input of Report.
+type ReportInput struct {
+	// Since is the first day of the report.
+	Since Day `header:"X-Since"`
+}
+```
+
+A `comma` list, a header list and a slice of types with `UnmarshalText` must say how long they may be, with `validate:"max=n"` or `len=n` (DOV106). The client chooses how many elements it sends. The generated code counts them before it converts any of them. A list over its bound is reported with the rule `max` or `len`, and none of its elements is read. The `default` of a `comma` list or of a header list is written as a client sends it (`default:"1, 2"`), and its number of elements must pass the `min`, `max` and `len` of the list. A repeated query slice of the basic types needs no rule, as before, so nothing limits its length. It is recommended to declare `max` on every list.
+
+A `comma` list and a header list do not take a slice of bytes, nor a slice of a type based on a number or a boolean that encodes itself (`MarshalText`, `MarshalJSON`), such as `slog.Level` (DOV106). The documents describe these types as strings, not as the list that the endpoint would read. Use a slice of a basic type, or of a type with `UnmarshalText`.
+
+#### Types with `UnmarshalText`
+
+A parameter may have a named type whose pointer has the method `UnmarshalText([]byte) error`, such as `netip.Addr`, a UUID or a decimal. The method receives the value as the client sent it, with its spaces. This applies to types that are not based on a basic type. A named type based on a string, a boolean or a number is read as that basic type even when it has the method, and `time.Time` keeps the RFC 3339 format, as before.
+
+- A value longer than 1024 bytes is refused before the method runs.
+- A value that the method refuses is reported with the rule `type`. The error of the method is neither sent to the client nor logged, because it may quote the value. If the method panics, the value is refused in the same way, and the first panic of each type is logged at `ERROR` with the name of the type.
+- `required` is the only rule that applies to the value: it must be present, and it must not be the zero value of the type. A slice of these types takes the rules of a list (`required`, `min`, `max`, `len`).
+- `default` is not available, because the analyzer cannot run the method. Use a pointer and set the value in the handler.
+- In the OpenAPI document, the parameter is a `string`, and with a pointer it also allows `null`, as with the other types. Its format is `uuid` for the `UUID` of `github.com/google/uuid` and of `github.com/gofrs/uuid`, `date` for the `Date` of `cloud.google.com/go/civil`, `decimal` for the `Decimal` of `github.com/shopspring/decimal`, and `date-time` for a type that embeds `time.Time` and reads text as it does.
+
+Inside a JSON body, these types are decoded by `encoding/json` and keep the schema they had.
+
+Release v1.3.0 added the options and these types. An older release reports them with DOV106.
 
 ### Output
 

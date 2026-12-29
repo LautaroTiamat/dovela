@@ -102,23 +102,29 @@ An unknown name on a statement, a field or a type produces a warning. A `//dovel
 
 **DOV104 — Duplicate endpoint ID.** Two endpoints have the same ID. This usually happens because of `//dovela:id`.
 
-**DOV105 — Path parameter mismatch.** A `{param}` in the route has no input field tagged `path:"param"`, or such a field names a parameter that is not in the route. The rule also reports a handler that has no input when its route has parameters. If that route ends in `{$}`, the report is a warning.
+**DOV105 — Path parameter mismatch.** A `{param}` in the route has no input field tagged `path:"param"`, or such a field names a parameter that is not in the route. The rule also reports a handler that has no input when its route has parameters. If that route ends in `{$}`, the report is a warning. A `path` field that names a parameter of the route and that DOV106 or DOV107 rejects is reported by that rule only: its parameter does not also count as missing.
 
 **DOV106 — Invalid input field.** An input field has one of these problems:
 
 - It has a binding tag but is unexported, or it is shadowed or promoted from more than one embedded struct.
 - It has no binding tag, or it has more than one.
-- Its parameter name is empty or invalid. A cookie name must be a token: letters, digits and ``!#$%&'*+-.^_`|~``.
-- Its source does not support its type (see [Input](CONVENTIONS.md#input)), or its element type is unexported.
+- Its parameter name is empty or invalid. A cookie name must be a token: letters, digits and ``!#$%&'*+-.^_`|~``. A query name may contain `.`, `[` and `]` after its first character.
+- Its tag has an option that is unknown or repeated, or that does not fit the field. `comma` applies to query slices, and `date` applies to `time.Time` in `path`, `query` and `cookie` tags.
+- Its source does not support its type (see [Input](CONVENTIONS.md#input)), or its element type is unexported. For a type with `UnmarshalText`, this includes its type arguments.
+- It is a `comma` list, a header list or a slice of types with `UnmarshalText`, and it has neither `max` nor `len`.
+- It is a `comma` list or a header list of bytes, or of a type based on a number or a boolean that encodes itself (`MarshalText`, `MarshalJSON`), such as `slog.Level`. The documents describe these types as strings, not as the list that the endpoint would read.
 - It binds a parameter that another field already binds.
-- It sets a default value on a pointer or on a path field, or it sets a default value that cannot be parsed as the field type.
+- It sets a default value on a pointer, on a path field or on a type with `UnmarshalText`. Or it sets a default value that cannot be parsed as the field type. On a `comma` list and on a header list, the default must also hold a number of elements that the `min`, `max` and `len` of the list accept. The example of a `date` field must be a date too.
+- Its default does not pass its own rules, in a `validate` tag that uses a rule of v1.3.0, such as `default:"0" validate:"gt=0"`. This is a warning: every request without the parameter is refused. An older tag is not checked for this.
 - It is a body that cannot be decoded from JSON, or it is a second body field.
 
 This rule also reports the message type of a WebSocket when that type cannot be decoded from JSON.
 
 A `cookie` tag on a field that also has another binding tag, on an unexported field, on an embedded struct, or on a field that is shadowed produces a warning, and the tag is ignored. Before v1.1.0, the tag bound nothing, so such code keeps its meaning.
 
-**DOV107 — Invalid validation rule.** A `validate` tag uses an unknown rule, or a rule that does not fit the field type, such as `email` on an `int`. Some rules are accepted but never checked, and these produce a warning. This happens in two cases. The first case is a rule that does not fit, placed on the body field itself or inside a named list (`type Items []Item`). The second case is a rule on a field of an embedded unexported struct, when the outer type has another field or method with the same Go name. See [VALIDATION.md](VALIDATION.md).
+A `header` tag whose name is not a valid header name, such as `header:"X-Day,date"`, also produces a warning. Header tags take no options, so the whole tag is the name, and no HTTP request can carry such a header. The field keeps binding that name, as it did before v1.3.0.
+
+**DOV107 — Invalid validation rule.** A `validate` tag uses an unknown rule, or a rule that does not fit the field type, such as `email` on an `int`. Some rules are accepted but never checked, and these produce a warning. This happens in two cases. The first case is a rule that does not fit, placed on the body field itself or inside a named list (`type Items []Item`). The second case is a rule on a field of an embedded unexported struct, when the outer type has another field or method with the same Go name. A parameter of a type with `UnmarshalText` takes only `required`, and any other rule on it is an error. A tag that uses a rule of v1.3.0 (`each`, `gt`, `lt`, `uuid`, `date`, `ip`, `ipv4`, `ipv6`, `hostname`, `alpha`, `alnum`, `unique`, `maxutf16`) is checked in full, and every problem in it is an error, never a warning. This includes `each` without a rule after it, `each` on a value that is not a list or a map, a rule that does not fit the field or the element, `unique` on a list without `max` or `len`, and a rule other than `required` on a type that writes its own JSON and is not based on a string. A type that is only sent is not checked: such a tag has no effect there. See [VALIDATION.md](VALIDATION.md).
 
 **DOV108 — Missing documentation.** An endpoint, a port or a port method has no doc comment. These comments become the documentation of your API. To turn this error into a warning, set `rules.allowUndocumented`. When a port gets a method by embedding another interface, the method takes its doc comment from that interface. A missing comment is reported there, only once. Methods of interfaces from other packages, such as `io.Reader`, are not checked, because their documentation belongs to those packages.
 

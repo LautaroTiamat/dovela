@@ -126,19 +126,30 @@ github.com/LautaroTiamat/dovela/rt: embedded (Float) ~float32 | ~float64
 github.com/LautaroTiamat/dovela/rt: embedded (Integer) ~int | ~int8 | ~int16 | ~int32 | ~int64
 github.com/LautaroTiamat/dovela/rt: embedded (Number) Integer | Unsigned | Float
 github.com/LautaroTiamat/dovela/rt: embedded (Unsigned) ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
+github.com/LautaroTiamat/dovela/rt: func Alnum(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func Alpha(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func CircuitStart(context.Context, string) (Circuit, error)
 github.com/LautaroTiamat/dovela/rt: func Cookie(*Violations, *net/http.Request, string) (string, bool)
+github.com/LautaroTiamat/dovela/rt: func Date(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func DecodeJSON(*net/http.Request, any) error
 github.com/LautaroTiamat/dovela/rt: func DecodeMessage(*net/http.Request, []byte, any) error
 github.com/LautaroTiamat/dovela/rt: func Email(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Field(string, string) string
+github.com/LautaroTiamat/dovela/rt: func Gt[T Number](*Violations, string, T, T)
+github.com/LautaroTiamat/dovela/rt: func HeaderValues(net/http.Header, string, int) ([]string, int)
+github.com/LautaroTiamat/dovela/rt: func Hostname(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IP(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IPv4(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IPv6(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Index(string, int) string
 github.com/LautaroTiamat/dovela/rt: func Key[K comparable](string, K) string
 github.com/LautaroTiamat/dovela/rt: func Len(*Violations, string, string, int)
 github.com/LautaroTiamat/dovela/rt: func LenItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func Lookup(net/url.Values, string) (string, bool)
+github.com/LautaroTiamat/dovela/rt: func Lt[T Number](*Violations, string, T, T)
 github.com/LautaroTiamat/dovela/rt: func MaxItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func MaxLen(*Violations, string, string, int)
+github.com/LautaroTiamat/dovela/rt: func MaxUTF16(*Violations, string, string, int)
 github.com/LautaroTiamat/dovela/rt: func Max[T Number](*Violations, string, T, T)
 github.com/LautaroTiamat/dovela/rt: func MinItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func MinLen(*Violations, string, string, int)
@@ -146,22 +157,30 @@ github.com/LautaroTiamat/dovela/rt: func Min[T Number](*Violations, string, T, T
 github.com/LautaroTiamat/dovela/rt: func NewViolations(*net/http.Request) *Violations
 github.com/LautaroTiamat/dovela/rt: func OneOf[T comparable](*Violations, string, T, ...T)
 github.com/LautaroTiamat/dovela/rt: func ParseBool[T ~bool](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseDate(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseFloat[T Float](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseInt[T Integer](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseString[T ~string](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseText(*Violations, string, string, encoding.TextUnmarshaler) bool
 github.com/LautaroTiamat/dovela/rt: func ParseTime(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseUint[T Unsigned](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func Pattern(*Violations, string, string, *regexp.Regexp)
 github.com/LautaroTiamat/dovela/rt: func RequiredLen(*Violations, string, int)
 github.com/LautaroTiamat/dovela/rt: func Required[T comparable](*Violations, string, T)
+github.com/LautaroTiamat/dovela/rt: func SplitValues(net/url.Values, string, string, int) ([]string, int)
 github.com/LautaroTiamat/dovela/rt: func URL(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func UUID(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func Unique[T comparable](*Violations, string, []T)
 github.com/LautaroTiamat/dovela/rt: func Values(net/url.Values, string) []string
 github.com/LautaroTiamat/dovela/rt: func WriteEmpty(net/http.ResponseWriter, int) error
 github.com/LautaroTiamat/dovela/rt: func WriteJSON(net/http.ResponseWriter, int, any) error
 github.com/LautaroTiamat/dovela/rt: func WriteResponse(net/http.ResponseWriter, int, int, net/http.Header, any) error
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Add(string, string, string)
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Elem() *Violations
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Err() error
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Full() bool
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Len() int
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Take(*Violations, string)
 github.com/LautaroTiamat/dovela/rt: method (Circuit) End(context.Context, error)
 github.com/LautaroTiamat/dovela/rt: type Circuit struct
 github.com/LautaroTiamat/dovela/rt: type EnforceGeneration uint

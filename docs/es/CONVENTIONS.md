@@ -327,24 +327,88 @@ type SellBookInput struct {
 
 | Etiqueta | Origen | Tipos |
 |---|---|---|
-| `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time` |
+| `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time`, tipos con `UnmarshalText` |
 | `query:"name"` | parámetro de consulta | los mismos tipos, más punteros (valores opcionales) y slices (`?tag=a&tag=b`) |
-| `header:"Name"` | cabecera de la solicitud | los mismos tipos que query, salvo slices |
-| `cookie:"name"` | una cookie de la solicitud | los mismos tipos que header |
+| `header:"Name"` | cabecera de la solicitud | los mismos tipos que query; un slice lee una cabecera de lista (`X-Tags: a, b`) |
+| `cookie:"name"` | una cookie de la solicitud | los mismos tipos que query, salvo slices |
 | `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON, o `dovela.Upload` para un archivo (ver [Subidas de archivos](#subidas-de-archivos)) |
 
-Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación no envía cookies, y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
+Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Después del primer carácter, también pueden contener `.`, `[` y `]`, como en `filter[name]`, `ids[]` y `page.size`. Un nombre así es un solo parámetro, que se compara tal como está escrito, y no una estructura. En gRPC, un parámetro es un campo con nombre en snake_case (`filter[name]` pasa a ser `filter_name`), y dos parámetros de una operación que dan el mismo campo impiden que el servidor gRPC arranque ([TRANSPORTS.md](TRANSPORTS.md#el-contrato)). Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación no envía cookies, y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
 
 También hay otras etiquetas:
 
 - `default:"v"` fija un valor para un parámetro de query, una cabecera o una cookie que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
 - `example:"v"` aporta un ejemplo para la documentación y la consola de prueba.
 - `doc:"…"` fija la documentación del campo. Un comentario en el campo también sirve.
-- `validate:"…"` agrega reglas de validación. Consulta [VALIDATION.md](VALIDATION.md).
+- `validate:"…"` agrega reglas de validación. Una lista admite reglas para sí misma y, después de `each`, para sus elementos, como en `validate:"max=20,unique,each,uuid"`. Consulta [VALIDATION.md](VALIDATION.md).
 
 Cada `{param}` de la ruta necesita exactamente un campo `path`, y cada campo `path` necesita un `{param}` en la ruta (DOV105). Los parámetros de path siempre son obligatorios. Los endpoints `GET`, `HEAD` y `DELETE` no pueden tener cuerpo (DOV109).
 
 El cuerpo JSON debe enviarse con el tipo de contenido `application/json` u otro tipo `+json`. Cualquier otro tipo, o la falta de `Content-Type`, recibe `400 unsupported_media_type`. Un cuerpo vacío recibe `400 body_required`. Lo mismo ocurre con `null` cuando el cuerpo es un puntero. Un cuerpo que supera el límite de tamaño recibe `413 body_too_large`. Un cuerpo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Los campos desconocidos, los nombres duplicados, el UTF-8 inválido, los datos sobrantes y el JSON mal formado se rechazan con `400 invalid_json`. La respuesta nombra el campo cuando lo hay. Los nombres que solo difieren en mayúsculas y minúsculas, como `{"role":"user","Role":"admin"}`, cuentan como duplicados. El motivo es que `encoding/json` asocia los campos sin distinguir mayúsculas de minúsculas. La opción `dovela.WithJSONCaseSensitiveNames()` permite esos nombres. Los parámetros que no se pueden interpretar y todos los problemas de validación se informan juntos, en una única respuesta `400 invalid_input`.
+
+#### Opciones
+
+Una etiqueta `path`, `query` o `cookie` puede llevar opciones después del nombre, separadas por comas.
+
+| Opción | Dónde | Efecto |
+|---|---|---|
+| `comma` | `query`, en un slice | Los elementos pueden llegar en un solo valor, separados por comas (`?ids=1,2,3`). |
+| `date` | `path`, `query` y `cookie`, en un `time.Time` | El valor es una fecha sin hora (`2024-02-29`). |
+
+```go
+// ListVisitsInput is the input of ListVisits.
+type ListVisitsInput struct {
+	// IDs are the visits to return.
+	IDs []int64 `query:"ids,comma" validate:"max=100"`
+	// Day is the day of the visits.
+	Day time.Time `query:"day,date"`
+	// Tags are the labels that the client accepts.
+	Tags []string `header:"X-Tags" validate:"max=10"`
+	// From is the address of the visitor.
+	From *netip.Addr `query:"from"`
+}
+```
+
+- **`comma`.** `?ids=1,2&ids=3` y `?ids=1,,2, 3` son la misma lista: 1, 2, 3. El parámetro se puede seguir repitiendo. Los espacios y las tabulaciones alrededor de un elemento se quitan, y los elementos vacíos se descartan. Un elemento no puede contener una coma. Sin la opción, un slice de query toma un elemento de cada parámetro repetido y no separa sus valores, como antes.
+- **`date`.** El valor es una fecha completa de RFC 3339: cuatro dígitos para el año, dos para el mes y dos para el día. El campo guarda la medianoche UTC de ese día. Una fecha con hora se rechaza, y también un día que no existe, como `2024-02-30`. El `default` y el `example` del campo usan la misma forma. En el documento OpenAPI, el parámetro tiene el formato `date`. Un slice de `time.Time` puede combinar las dos opciones (`query:"days,comma,date"`).
+- **Listas en cabeceras.** Un slice en una etiqueta `header` lee la cabecera como una lista de HTTP (RFC 9110). `X-Tags: a, b` y dos líneas `X-Tags` son la misma lista. Una coma dentro de una cadena entre comillas dobles no separa elementos, y un elemento entre comillas conserva sus comillas.
+- **Las etiquetas `header` no llevan opciones.** Toda la etiqueta es el nombre de la cabecera. Por eso, `header:"X-Day,date"` nombra una cabecera que ninguna solicitud HTTP puede llevar, y el analizador lo informa con una advertencia (DOV106). Para una fecha en una cabecera, usa un tipo que la lea:
+
+```go
+// Day is a day, written as 2006-01-02.
+type Day struct{ time.Time }
+
+// UnmarshalText reads a day.
+func (d *Day) UnmarshalText(text []byte) error {
+	t, err := time.Parse(time.DateOnly, string(text))
+	d.Time = t
+	return err
+}
+
+// ReportInput is the input of Report.
+type ReportInput struct {
+	// Since is the first day of the report.
+	Since Day `header:"X-Since"`
+}
+```
+
+Una lista con `comma`, una lista de cabecera y un slice de tipos con `UnmarshalText` deben indicar cuántos elementos admiten, con `validate:"max=n"` o `len=n` (DOV106). El cliente elige cuántos elementos envía. El código generado los cuenta antes de convertir alguno. Una lista que supera su límite se informa con la regla `max` o `len`, y no se lee ninguno de sus elementos. El `default` de una lista con `comma` o de una lista de cabecera se escribe como lo envía un cliente (`default:"1, 2"`), y su cantidad de elementos debe cumplir el `min`, el `max` y el `len` de la lista. Un slice de query repetido de los tipos básicos no necesita ninguna regla, como antes, así que nada limita su longitud. Se recomienda declarar `max` en todas las listas.
+
+Una lista con `comma` y una lista de cabecera no admiten un slice de bytes, ni un slice de un tipo basado en un número o en un booleano que se codifica a sí mismo (`MarshalText`, `MarshalJSON`), como `slog.Level` (DOV106). Los documentos describen estos tipos como cadenas, no como la lista que leería el endpoint. Usa un slice de un tipo básico, o de un tipo con `UnmarshalText`.
+
+#### Tipos con `UnmarshalText`
+
+Un parámetro puede tener un tipo con nombre cuyo puntero tiene el método `UnmarshalText([]byte) error`, como `netip.Addr`, un UUID o un decimal. El método recibe el valor tal como lo envió el cliente, con sus espacios. Esto vale para los tipos que no se basan en un tipo básico. Un tipo con nombre basado en una cadena, un booleano o un número se lee como ese tipo básico aunque tenga el método, y `time.Time` conserva el formato RFC 3339, como antes.
+
+- Un valor de más de 1024 bytes se rechaza antes de ejecutar el método.
+- Un valor que el método rechaza se informa con la regla `type`. El error del método no se envía al cliente ni se registra, porque puede citar el valor. Si el método entra en pánico, el valor se rechaza de la misma manera, y el primer pánico de cada tipo se registra con nivel `ERROR` y el nombre del tipo.
+- `required` es la única regla que se aplica al valor: debe estar presente y no debe ser el valor cero del tipo. Un slice de estos tipos admite las reglas de una lista (`required`, `min`, `max`, `len`).
+- `default` no está disponible, porque el analizador no puede ejecutar el método. Usa un puntero y fija el valor en el handler.
+- En el documento OpenAPI, el parámetro es un `string`, y con un puntero también admite `null`, como con los demás tipos. Su formato es `uuid` para el `UUID` de `github.com/google/uuid` y de `github.com/gofrs/uuid`, `date` para el `Date` de `cloud.google.com/go/civil`, `decimal` para el `Decimal` de `github.com/shopspring/decimal`, y `date-time` para un tipo que incrusta `time.Time` y lee el texto como él.
+
+Dentro de un cuerpo JSON, estos tipos se decodifican con `encoding/json` y conservan el esquema que tenían.
+
+La versión v1.3.0 agregó las opciones y estos tipos. Una versión anterior los informa con DOV106.
 
 ### Salida
 

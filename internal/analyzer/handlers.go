@@ -47,6 +47,10 @@ type Route struct {
 type Input struct {
 	Type   *types.Named
 	Fields []*InputField
+	// claimed are the path parameters that a field names in its path tag,
+	// whether or not the field was accepted: a rejected field has its own
+	// diagnostic, and the route is not also reported as lacking the field.
+	claimed map[string]bool
 }
 
 // Binding sources.
@@ -74,6 +78,18 @@ type InputField struct {
 	// Upload reports a body of type dovela.Upload: the whole body is a file
 	// of one of the endpoint's UploadTypes, not JSON.
 	Upload bool
+	// Text reports a parameter whose values are read with the UnmarshalText
+	// of their type (see isTextParam).
+	Text bool
+	// Date reports the option date: a time.Time read as a day, 2006-01-02.
+	Date bool
+	// Split is the separator of a list that arrives in one value: "," with
+	// the option comma, and empty otherwise.
+	Split string
+	// ElemRules are the levels of the validate tag after the first rule each:
+	// the rules of the elements of the list or the map, then those of their
+	// elements, and so on. Rules is the first level, the rules of the field.
+	ElemRules [][]ValidationRule
 }
 
 // ValidationRule is one rule of a validate tag.
@@ -687,7 +703,9 @@ func (a *analysis) checkPathParams(rd directive, ep *model.Endpoint, in *Input) 
 		}
 	}
 	for name := range want {
-		if !have[name] {
+		// A field that names the parameter and was rejected has its own
+		// diagnostic.
+		if !have[name] && !in.claimed[name] {
 			a.d.errorf(rd.pos, "DOV105", "add a field such as `ID int64 `path:\""+name+"\"`` to the input struct", "route parameter {%s} has no input field tagged path:%q", name, name)
 		}
 	}
@@ -776,17 +794,29 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 			}
 			src := sources[0]
 			param, _ := tag.Lookup(src)
+			var bound binding
+			var boundErr error
+			if src != InBody {
+				bound, boundErr = parseBinding(src, param)
+				if src == InPath && bound.Name != "" {
+					if in.claimed == nil {
+						in.claimed = map[string]bool{}
+					}
+					in.claimed[bound.Name] = true
+				}
+			}
 			field := &InputField{GoPath: gopath, Source: src, Param: param, Type: f.Type(), Default: tag.Get("default"), Example: tag.Get("example")}
 			field.Doc = tag.Get("doc")
 			if field.Doc == "" && docs != nil {
 				field.Doc = docs[f.Name()]
 			}
-			rules, err := ParseRules(tag.Get("validate"))
+			levels, err := ParseRuleLevels(tag.Get("validate"))
 			if err != nil {
 				a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%s.%s: %v", n.Obj().Name(), f.Name(), err)
 				continue
 			}
-			field.Rules = rules
+			rules := firstLevel(levels)
+			field.Rules, field.ElemRules = rules, elemLevels(levels)
 			switch src {
 			case InBody:
 				if ep.Method == "GET" || ep.Method == "HEAD" || ep.Method == "DELETE" {
@@ -795,7 +825,8 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 				}
 				if isUpload(f.Type()) || isUploadPointer(f.Type()) {
 					// The bytes of a file, not JSON: no schema.
-					if !a.checkUploadField(f, n.Obj().Name(), rules) {
+					// A file takes no rule at any level.
+					if !a.checkUploadField(f, n.Obj().Name(), slices.Concat(levels...)) {
 						continue
 					}
 					if slices.ContainsFunc(in.Fields, func(o *InputField) bool { return o.Source == InBody }) {
@@ -814,32 +845,59 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 						a.d.errorf(f.Pos(), "DOV106", "group the body in one struct", "input %s has more than one body field", n.Obj().Name())
 					}
 				}
-				if err := checkRules(f.Type(), rules); err != nil {
+				if err := checkTag(f.Type(), levels); err != nil {
 					report, bad := a.d.errorf, errMisfit("")
 					if errors.As(err, &bad) {
 						report = a.d.warnf // accepted before, and never checked
 					}
 					report(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%s.%s: %v", n.Obj().Name(), f.Name(), err)
 				}
-				ep.Body = a.schemas.bodyRef(f.Type(), rules)
+				ep.Body = a.schemas.readBodyRef(f.Type(), levels)
 				if err := a.checkBodyRules(f.Type(), map[types.Type]bool{}); err != nil {
 					a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%v", err)
 				}
 			default:
-				if src == InCookie {
-					if !cookieNameRe.MatchString(param) {
-						a.d.errorf(f.Pos(), "DOV106", "a cookie name is a token: letters, digits and !#$%&'*+-.^_`|~, as in cookie:\"session\"", "input field %s.%s has an empty or invalid cookie name %q", n.Obj().Name(), f.Name(), param)
-						continue
-					}
-				} else if param == "" || (src != InHeader && !identRe.MatchString(strings.ReplaceAll(param, "-", "_"))) {
+				switch {
+				case errors.Is(boundErr, errBindingName) && src == InCookie:
+					name, _, _ := strings.Cut(param, ",")
+					a.d.errorf(f.Pos(), "DOV106", "a cookie name is a token: letters, digits and !#$%&'*+-.^_`|~, as in cookie:\"session\"", "input field %s.%s has an empty or invalid cookie name %q", n.Obj().Name(), f.Name(), name)
+					continue
+				case errors.Is(boundErr, errBindingName):
 					a.d.errorf(f.Pos(), "DOV106", "name the parameter: query:\"page\"", "input field %s.%s has an empty or invalid %s name", n.Obj().Name(), f.Name(), src)
 					continue
+				case boundErr != nil:
+					a.d.errorf(f.Pos(), "DOV106", bindingOptionsHint, "input field %s.%s: %v", n.Obj().Name(), f.Name(), boundErr)
+					continue
+				}
+				// The name without its options, for every reader of the field.
+				param = bound.Name
+				field.Param = param
+				if src == InHeader && !cookieNameRe.MatchString(param) {
+					// It built before, and Server.Invoke can carry such a name:
+					// the field keeps binding it.
+					a.d.warnf(f.Pos(), "DOV106", "a header name is letters, digits and !#$%&'*+-.^_`|~; header tags take no options", "the header name %q of input field %s.%s is not a valid header name: no HTTP request can carry it", param, n.Obj().Name(), f.Name())
 				}
 				if src == InHeader && strings.EqualFold(strings.TrimSpace(param), "Cookie") {
 					a.d.warnf(f.Pos(), "DOV116", "bind each cookie with cookie:\"name\": it reads one cookie, refuses one sent twice with different values, and documents it as a cookie parameter", "input field %s.%s reads the whole Cookie header", n.Obj().Name(), f.Name())
 				}
+				if byteList(f.Type()) && (src == InHeader || bound.Comma) {
+					a.d.errorf(f.Pos(), "DOV106", undocumentedListHint, "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
+					continue
+				}
 				if !paramTypeOK(src, f.Type()) {
-					a.d.errorf(f.Pos(), "DOV106", "parameters support strings, booleans, numbers and time.Time (query also pointers and slices of them; path no pointers)", "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
+					a.d.errorf(f.Pos(), "DOV106", "parameters support strings, booleans, numbers, time.Time and types with UnmarshalText (query and header also slices of them; path no pointers)", "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
+					continue
+				}
+				if err := checkBindingOptions(src, f.Type(), bound); err != nil {
+					a.d.errorf(f.Pos(), "DOV106", bindingOptionsHint, "input field %s.%s: %v", n.Obj().Name(), f.Name(), err)
+					continue
+				}
+				field.Text, field.Date = isTextParam(scalarOf(f.Type())), bound.Date
+				if bound.Comma {
+					field.Split = ","
+				}
+				if !field.Text && field.CountFirst() && !a.schemas.listAsDocumented(f.Type()) {
+					a.d.errorf(f.Pos(), "DOV106", undocumentedListHint, "%s parameter %q of %s.%s has unsupported type %s", src, param, n.Obj().Name(), f.Name(), typeName(f.Type()))
 					continue
 				}
 				if elem := scalarOf(f.Type()); elem != f.Type() {
@@ -848,13 +906,24 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 						a.d.errorf(f.Pos(), "DOV106", "export the type, so that generated code can name it", "%s parameter %q of %s.%s uses the unexported type %s", src, param, n.Obj().Name(), f.Name(), typeName(elem))
 						continue
 					}
+					// A text type may be generic: its type arguments are named too.
+					if bad := unnameable(elem); field.Text && bad != nil {
+						a.d.errorf(f.Pos(), "DOV106", "export the type, so that generated code can name it", "%s parameter %q of %s.%s uses the unexported type %s", src, param, n.Obj().Name(), f.Name(), typeName(bad))
+						continue
+					}
 				}
 				if other := in.bound(src, param); other != nil {
 					a.d.errorf(f.Pos(), "DOV106", "bind each parameter to one field", "input fields %s and %s of %s both bind the %s parameter %q", other.GoPath, gopath, n.Obj().Name(), src, param)
 					continue
 				}
-				if err := checkRules(f.Type(), rules); err != nil {
+				if err := checkParamRules(field); err != nil {
 					a.d.errorf(f.Pos(), "DOV107", "see docs/VALIDATION.md for the supported rules", "%s.%s: %v", n.Obj().Name(), f.Name(), err)
+					continue
+				}
+				if _, _, ok := field.ListBound(); field.CountFirst() && !ok {
+					// The forms of lists that came with v1.3.0 declare how long
+					// they may be: nothing else bounds them on every transport.
+					a.d.errorf(f.Pos(), "DOV106", "add validate:\"max=100\" (or len=n): the client chooses how many elements it sends", "%s parameter %q of %s.%s is a list without an upper bound", src, param, n.Obj().Name(), f.Name())
 					continue
 				}
 				if field.Default != "" {
@@ -862,13 +931,32 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 						a.d.errorf(f.Pos(), "DOV106", "defaults apply to non-pointer query, header and cookie parameters", "%s.%s cannot have a default", n.Obj().Name(), f.Name())
 						continue
 					}
-					if err := checkLiteral(scalarOf(f.Type()), field.Default); err != nil {
+					if field.Text {
+						a.d.errorf(f.Pos(), "DOV106", "use a pointer and set the default in the handler", "%s.%s cannot have a default: %s is read with UnmarshalText, which analysis cannot run", n.Obj().Name(), f.Name(), typeName(scalarOf(f.Type())))
+						continue
+					}
+					if err := field.checkTagValue(field.Default); err != nil {
 						a.d.errorf(f.Pos(), "DOV106", "the default must parse as the field type", "%s.%s: invalid default %q: %v", n.Obj().Name(), f.Name(), field.Default, err)
+						continue
+					}
+					// Only for a tag of v1.3.0: an older tag with such a
+					// default passes without a word, as it did.
+					if rule := field.defaultBreaks(field.Default); rule != "" && V130Tag(levels) {
+						a.d.warnf(f.Pos(), "DOV106", "change the default or the rule", "%s.%s: the default %q does not pass the rule %s of the field, so a request without the parameter is refused", n.Obj().Name(), f.Name(), field.Default, rule)
+					}
+				}
+				if field.Date && field.Example != "" {
+					if err := field.checkTagValue(field.Example); err != nil {
+						a.d.errorf(f.Pos(), "DOV106", "the example of a date is a day such as 2024-01-31", "%s.%s: invalid example %q: %v", n.Obj().Name(), f.Name(), field.Example, err)
 						continue
 					}
 				}
 				p := model.Param{Name: param, In: src, Field: gopath, Description: field.Doc, Required: src == InPath || hasRule(rules, "required")}
-				p.Schema = a.schemas.paramSchema(f.Type(), rules, field.Example, field.Default)
+				if src == InQuery {
+					p.Separator = field.Split
+				}
+				p.Schema = a.schemas.paramSchemaOf(field)
+				applyElemRules(&p.Schema, field.Type, levels)
 				ep.Params = append(ep.Params, p)
 				// DOV703: cookies usually carry credentials, and the whole
 				// Cookie header carries every cookie of the host.
@@ -920,14 +1008,23 @@ func isScalar(t types.Type) bool {
 	return ok && b.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat|types.IsString) != 0 && b.Kind() != types.Uintptr && b.Kind() != types.UnsafePointer
 }
 
+// paramTypeOK reports whether a parameter of the source src may have the
+// type t: a scalar or a text type, a pointer to one except in the path, or a
+// slice of them in a query, a header or a form.
 func paramTypeOK(src string, t types.Type) bool {
+	one := func(t types.Type) bool { return isScalar(t) || isTextParam(t) }
 	switch x := types.Unalias(t).(type) {
 	case *types.Pointer:
-		return src != InPath && isScalar(x.Elem())
+		return src != InPath && one(x.Elem())
 	case *types.Slice:
-		return src == InQuery && isScalar(x.Elem())
+		if !one(x.Elem()) {
+			return false
+		}
+		// A repeated query parameter takes any slice, as it always has. The
+		// forms that came later refuse a slice of bytes (see byteList).
+		return src == InQuery || (src == InHeader || src == InForm) && !byteList(t)
 	}
-	return isScalar(t)
+	return one(t)
 }
 
 // notJSON explains why t cannot be encoded/decoded as JSON, or returns "".
@@ -1001,44 +1098,13 @@ func hasMarshal(n *types.Named) bool {
 	return false
 }
 
-// ParseRules parses a validate tag ("required,min=1,max=100"). A pattern
+// ParseRules parses a validate tag ("required,min=1,max=100") and returns the
+// rules of the field itself: the ones before the first rule each (see
+// ParseRuleLevels, which also returns the rules of the elements). A pattern
 // rule must come last: everything after "pattern=" is the expression.
 func ParseRules(tag string) ([]ValidationRule, error) {
-	tag = strings.TrimSpace(tag)
-	if tag == "" {
-		return nil, nil
-	}
-	var out []ValidationRule
-	for tag != "" {
-		var part string
-		if strings.HasPrefix(tag, "pattern=") {
-			part, tag = tag, ""
-		} else {
-			part, tag, _ = strings.Cut(tag, ",")
-		}
-		name, arg, hasArg := strings.Cut(strings.TrimSpace(part), "=")
-		switch name {
-		case "required", "email", "url":
-			if hasArg {
-				return nil, fmt.Errorf("rule %q takes no argument", name)
-			}
-		case "min", "max", "len", "oneof", "pattern":
-			if !hasArg || arg == "" {
-				return nil, fmt.Errorf("rule %q needs an argument (%s=...)", name, name)
-			}
-			if name == "pattern" {
-				if _, err := regexp.Compile(arg); err != nil {
-					return nil, fmt.Errorf("invalid pattern: %v", err)
-				}
-			}
-		case "":
-			return nil, fmt.Errorf("empty rule in %q", tag)
-		default:
-			return nil, fmt.Errorf("unknown validation rule %q", name)
-		}
-		out = append(out, ValidationRule{Name: name, Arg: arg})
-	}
-	return out, nil
+	levels, err := ParseRuleLevels(tag)
+	return firstLevel(levels), err
 }
 
 // RuleKind classifies a type for validation: "string", "number", "bool",
@@ -1180,7 +1246,7 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 		if name == "-" && opts == "" {
 			continue
 		}
-		rules, err := ParseRules(tag.Get("validate"))
+		levels, err := ParseRuleLevels(tag.Get("validate"))
 		if err != nil {
 			return fmt.Errorf("%s.%s: %w", owner, f.Name(), err)
 		}
@@ -1191,7 +1257,7 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 				}
 			}
 			if es, ok := f.Type().Underlying().(*types.Struct); ok {
-				if len(rules) > 0 {
+				if len(levels) > 0 {
 					return fmt.Errorf("%s.%s: rules on an unexported embedded struct are never checked; put them on its fields", owner, f.Name())
 				}
 				if err := a.structRules(es, self, true, owner, seen, shadowed, at+f.Name()+"."); err != nil {
@@ -1210,14 +1276,14 @@ func (a *analysis) structRules(st *types.Struct, self types.Type, promoted bool,
 			}
 			if obj != f {
 				// In JSON both fields exist unless their names are equal too.
-				if !shadowed[at+f.Name()] && (len(rules) > 0 || HasRules(f.Type())) {
+				if !shadowed[at+f.Name()] && (len(levels) > 0 || HasRules(f.Type())) {
 					a.warnRule(f.Pos(), "rename the Go field; its json name can stay", fmt.Sprintf(
 						"%s: the rules of the embedded field %s are never checked, because %s.%s is something else in Go", owner, f.Name(), owner, f.Name()))
 				}
 				continue
 			}
 		}
-		if err := checkRules(f.Type(), rules); err != nil {
+		if err := checkTag(f.Type(), levels); err != nil {
 			return fmt.Errorf("%s.%s: %w", owner, f.Name(), err)
 		}
 		if err := a.bodyRules(f.Type(), owner+"."+f.Name(), seen); err != nil {

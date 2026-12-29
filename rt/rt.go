@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"mime"
 	"net"
@@ -58,9 +59,14 @@ var (
 // Violations accumulates input problems so that a client sees all of them in a
 // single response instead of fixing one field per round trip.
 type Violations struct {
-	fields []fault.FieldError
-	lang   string
+	fields  []fault.FieldError
+	sums    []uint64 // of the Field of each of the fields, see Add
+	repeats int      // problems of elements that were not kept, see Take
+	lang    string
 }
+
+// pathSeed makes the sums of the paths differ from one process to another.
+var pathSeed = maphash.MakeSeed()
 
 // NewViolations returns an empty Violations whose messages use the language
 // the server attached to r (APP_LANGUAGE). Generated code calls it;
@@ -84,12 +90,19 @@ func (v *Violations) Add(field, rule, message string) {
 	if len(v.fields) >= maxViolations {
 		return
 	}
-	for _, f := range v.fields {
-		if f.Field == field {
+	// A request chooses its paths. It can send many problems for one path,
+	// next to 99 paths that differ from it in their last byte only: comparing
+	// the texts would read all of them for each problem. With the sums, a
+	// problem costs one reading of its own path.
+	v.sums = v.sums[:len(v.fields)] // Take empties the fields of a collector
+	sum := maphash.String(pathSeed, field)
+	for i, s := range v.sums {
+		if s == sum && v.fields[i].Field == field {
 			return
 		}
 	}
 	v.fields = append(v.fields, fault.FieldError{Field: field, Rule: rule, Message: message})
+	v.sums = append(v.sums, sum)
 }
 
 // Len returns the number of recorded problems.
@@ -104,24 +117,123 @@ func (v *Violations) Err() error {
 	return ErrInvalidInput.WithFieldErrors(v.fields...)
 }
 
+// maxPath is the length, in bytes, from which a path is not extended. The
+// body decides how deep a value of a recursive type is (encoding/json reads
+// 10 000 levels), and the path of each level is built on the one above it:
+// without a limit the paths of one deep value take a time and a memory that
+// grow with the square of its depth, and each of the 100 problems of a
+// response may be as long as the body. No path of a real request comes near:
+// 1024 bytes are 90 levels of "replies[0].", or 15 maps inside one another
+// with the longest keys.
+const maxPath = 1024
+
+// deepPath returns the path of everything under prefix, a path of maxPath
+// bytes or more: prefix itself, closed with "…" once.
+func deepPath(prefix string) string {
+	if strings.HasSuffix(prefix, "…") {
+		return prefix
+	}
+	return prefix + "…"
+}
+
 // Field joins a parent path and a field name ("item" + "name" = "item.name").
+// A path of 1024 bytes or more is not extended: it ends with "…" and stands
+// for everything under it.
 func Field(prefix, name string) string {
 	if prefix == "" {
 		return name
+	}
+	if len(prefix) >= maxPath {
+		return deepPath(prefix)
 	}
 	return prefix + "." + name
 }
 
 // Index returns the path of the i-th element of a list field ("items[2]").
-func Index(prefix string, i int) string { return prefix + "[" + strconv.Itoa(i) + "]" }
+// Like Field, it does not extend a path of 1024 bytes or more.
+func Index(prefix string, i int) string {
+	if len(prefix) >= maxPath {
+		return deepPath(prefix)
+	}
+	return prefix + "[" + strconv.Itoa(i) + "]"
+}
 
 // Key returns the path of the value of key k in a map field ("prices[eur]").
-// A long key is shortened, as the client chose it.
+// A long key is shortened, as the client chose it: a key that is a string is
+// cut to 64 bytes before anything of it is copied or formatted, so the cost
+// of a path does not grow with the key. Generated code builds the path of
+// the same key once for each element under it. Like Field, it does not
+// extend a path of 1024 bytes or more.
 func Key[K comparable](prefix string, k K) string {
-	return prefix + "[" + clipField(fmt.Sprint(k)) + "]"
+	if len(prefix) >= maxPath {
+		return deepPath(prefix)
+	}
+	return prefix + "[" + keyText(k) + "]"
+}
+
+// keyText returns the text of a map key in a path: what fmt.Sprint writes
+// for it, cut to 64 bytes.
+func keyText[K comparable](k K) string {
+	if s, ok := any(k).(string); ok {
+		return clipField(s)
+	}
+	v := reflect.ValueOf(k)
+	switch v.Kind() {
+	case reflect.String:
+		if v.Len() <= maxFieldEcho {
+			return clipField(fmt.Sprint(k))
+		}
+	case reflect.Struct, reflect.Array:
+		// A key that writes itself (encoding.TextMarshaler), such as
+		// netip.Addr: its text may be as long as the client wants.
+		if v.Comparable() {
+			return writtenKey(k)
+		}
+		return clipField(fmt.Sprint(k))
+	default:
+		return clipField(fmt.Sprint(k))
+	}
+	// A long key of a named string type. fmt.Sprint would copy all of it,
+	// or give all of it to a method of the type (String, Error, Format), so
+	// it gets a key with the first 64 bytes only.
+	short := reflect.New(v.Type()).Elem()
+	short.SetString(strings.TrimSuffix(clipField(v.String()), "…"))
+	text := fmt.Sprint(short.Interface())
+	if len(text) > maxFieldEcho {
+		return clipField(text)
+	}
+	return text + "…" // the key was cut, whatever the method made of it
 }
 
 // ───────────────────────────── Parameters ─────────────────────────────
+
+// lastKey is a key that writes itself and its text in a path.
+type lastKey struct {
+	key  any
+	text string
+}
+
+// lastKeys holds the key that was written last, one for each processor that
+// runs requests. Generated code asks for the path of the same key once for
+// each element under it, and the text of such a key cannot be cut before it
+// is written, so it is written once and kept while the key stays the same:
+// the elements under a key of a megabyte do not write a megabyte each.
+var lastKeys sync.Pool
+
+// writtenKey returns the text of k, a comparable struct or array, cut to 64
+// bytes.
+func writtenKey(k any) string {
+	m, _ := lastKeys.Get().(*lastKey)
+	if m == nil {
+		m = new(lastKey)
+	}
+	if m.key != k {
+		m.key, m.text = k, clipField(fmt.Sprint(k))
+	}
+	text := m.text
+	lastKeys.Put(m)
+	return text
+}
 
 // Integer, Unsigned and Float constrain the numeric helpers. Named types with a
 // numeric underlying type (type BookID int64) are accepted.

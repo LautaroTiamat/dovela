@@ -68,15 +68,15 @@ func Generate(res *analyzer.Result) (*Output, error) {
 	if err := g.plan(); err != nil {
 		return nil, err
 	}
-	routes, err := g.routesFile()
+	routes, err := g.settled(g.routesFile)
 	if err != nil {
 		return nil, err
 	}
-	trace, err := g.traceFile()
+	trace, err := g.settled(g.traceFile)
 	if err != nil {
 		return nil, err
 	}
-	app, err := g.appFile()
+	app, err := g.settled(g.appFile)
 	if err != nil {
 		return nil, err
 	}

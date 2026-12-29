@@ -114,6 +114,7 @@ func (a *analysis) dovelaCode(code string) bool {
 
 // manifest assembles the manifest from the collected information.
 func (a *analysis) manifest() *model.Manifest {
+	a.schemas.settleRules()
 	m := &model.Manifest{
 		Schema:    model.SchemaVersion,
 		Generator: "dovela " + a.opts.Version,

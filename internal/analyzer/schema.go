@@ -19,6 +19,7 @@ import (
 // as reusable components.
 type schemaBuilder struct {
 	a       *analysis
+	scope   ruleScope         // which validate tags count (rules_scope.go)
 	byType  map[string]string // type identity string -> component name
 	names   map[string]string // component name -> type identity string
 	schemas map[string]*model.Schema
@@ -256,7 +257,10 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 			return model.Schema{Type: "integer", Format: "int64", Description: "Duration in nanoseconds."}
 		case "encoding/json.Number":
 			return model.Schema{Type: "number"}
-		case "encoding/json.RawMessage":
+		case "encoding/json.RawMessage", "encoding/json/jsontext.Value":
+			// One type under two names: since Go 1.27 json.RawMessage is an
+			// alias of jsontext.Value, and the documents must not depend on
+			// the version of Go that generated them.
 			return model.Schema{Description: "Any JSON value."}
 		case "gorm.io/gorm.DeletedAt":
 			return model.Schema{Type: "string", Format: "date-time", Nullable: true}
@@ -354,6 +358,7 @@ func (b *schemaBuilder) enumValues(n *types.Named) []string {
 
 // structSchema converts struct fields following encoding/json rules.
 func (b *schemaBuilder) structSchema(st *types.Struct, owner *types.Named) model.Schema {
+	defer b.enter(owner)()
 	s := model.Schema{Type: "object"}
 	b.structFields(&s, st, owner, ShadowedFields(st), "", map[*types.Named]bool{owner: true})
 	return s
@@ -403,8 +408,10 @@ func (b *schemaBuilder) structFields(s *model.Schema, st *types.Struct, owner *t
 		if name == "" {
 			name = f.Name()
 		}
-		rules, _ := ParseRules(tag.Get("validate"))
+		levels := b.fieldRules(tag.Get("validate"))
+		rules := firstLevel(levels)
 		ps := b.schema(f.Type(), rules, tag.Get("example"), tag.Get("default"))
+		applyElemRules(&ps, f.Type(), levels)
 		if hasRule(rules, "required") {
 			ps.Nullable = false // null fails the rule
 		}
@@ -475,8 +482,11 @@ func applyRules(s *model.Schema, t types.Type, rules []ValidationRule) {
 			s.Format = "uri"
 		case "pattern":
 			s.Pattern = r.Arg
+		default:
+			applyNewRule(s, kind, r)
 		}
 	}
+	applyMaxUTF16(s, kind, rules)
 }
 
 // literal converts a tag literal to a typed JSON value for examples/defaults.
