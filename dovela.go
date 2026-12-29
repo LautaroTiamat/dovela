@@ -160,6 +160,10 @@ type Server struct {
 	// the request bodies it reads (nil without one).
 	mem    memoryPlan
 	bodies *bodyBudget
+	// Compression of responses (response.go): the compressors, and the
+	// routes that read cookies; nil without HTTP_COMPRESSION.
+	gzip         *gzipPool
+	cookieRoutes map[string]bool
 
 	// The operations catalog (Operations), built on first use.
 	opsOnce sync.Once
@@ -224,6 +228,9 @@ func New(app App, opts ...Option) (*Server, error) {
 		}
 	}
 	if err := srv.checkMemoryCover(); err != nil {
+		return nil, err
+	}
+	if err := srv.planResponses(); err != nil {
 		return nil, err
 	}
 
@@ -385,6 +392,7 @@ func (s *Server) serve(ctx context.Context, addr string, listen func() (net.List
 	var limit *limitListener
 	if n := s.mem.conns; n > 0 {
 		limit = newLimitListener(n)
+		limit.drainFrom(s.settings.drainAt)
 		hs.ConnState = limit.connState
 		hs.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
 	}
@@ -398,6 +406,7 @@ func (s *Server) serve(ctx context.Context, addr string, listen func() (net.List
 				limit.serving(c, 1)
 				defer limit.serving(c, -1)
 			}
+			limit.mark(w, r)
 		}
 		s.handler.ServeHTTP(w, r)
 	})

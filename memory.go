@@ -110,7 +110,7 @@ func (s *settings) planMemory() memoryPlan {
 		p.goLimit = p.limit - p.limit/4 // 75 %
 	}
 	if p.conns == 0 {
-		p.conns = int(max(memMinConnections, p.limit/s.connShare()))
+		p.conns = int(max(memMinConnections, (p.limit-s.compressorMemory(p.limit))/s.connShare()))
 	}
 	if p.body == 0 {
 		p.body = max(p.limit/memBodyShare, s.maxBodyBytes)

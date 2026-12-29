@@ -1798,3 +1798,552 @@ log {"bytes":188,"duration_ms":"...","ip":"192.0.2.1","level":"WARN","method":"G
 < X-Request-Id: golden-17
 {"type":"about:blank","title":"No encontrado","status":404,"detail":"Ninguna ruta coincide con la solicitud.","instance":"/docs","code":"route_not_found","request_id":"golden-17"}
 log {"bytes":180,"duration_ms":"...","ip":"192.0.2.1","level":"WARN","method":"GET","msg":"request","path":"/docs","request_id":"golden-17","route":"","status":404,"time":"..."}
+=== server: bodies, requests: bodies
+--- GET /list?n=10
+> Accept-Encoding: gzip
+> X-Request-Id: golden-0
+< 200
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-0
+{"text":"xxxxxxxxxx"}
+log {"bytes":22,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-0","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-1
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-1
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-1","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000
+> X-Request-Id: golden-2
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-2
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-2","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> X-Request-Id: golden-3
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-3
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-3","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> If-None-Match: "v1"
+> X-Request-Id: golden-4
+< 304
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-4
+
+log {"bytes":0,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-4","route":"bodies.list","status":304,"time":"..."}
+--- GET /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> If-None-Match: W/"v1"
+> X-Request-Id: golden-5
+< 304
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-5
+
+log {"bytes":0,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-5","route":"bodies.list","status":304,"time":"..."}
+--- GET /list?n=3000&etag=W/%22v1%22
+> Accept-Encoding: gzip
+> X-Request-Id: golden-6
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: W/"v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-6
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-6","route":"bodies.list","status":200,"time":"..."}
+--- HEAD /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> X-Request-Id: golden-7
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-7
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"HEAD","msg":"request","path":"/list","request_id":"golden-7","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000
+> Accept-Encoding: gzip
+> Range: bytes=0-9
+> X-Request-Id: golden-8
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-8
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-8","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000
+> Accept-Encoding: gzip
+> Authorization: Basic dXNlcjpwYXNz
+> X-Request-Id: golden-9
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-9
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-9","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000
+> Accept-Encoding: gzip
+> Authorization: Bearer abc
+> X-Request-Id: golden-10
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-10
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-10","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=70000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-11
+< 200
+< Cache-Control: no-store
+< Content-Length: 70012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-11
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (70012 bytes)
+log {"bytes":70012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-11","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?n=3000&status=206&cr=bytes+0-2999/9000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-12
+< 206
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Range: bytes 0-2999/9000
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-12
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-12","route":"bodies.list","status":206,"time":"..."}
+--- GET /list?n=3000&ce=br&vary=Origin
+> Accept-Encoding: gzip
+> X-Request-Id: golden-13
+< 200
+< Cache-Control: no-store
+< Content-Encoding: br
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< Vary: Origin
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-13
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-13","route":"bodies.list","status":200,"time":"..."}
+--- GET /list?as=problem&n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-14
+< 404
+< Cache-Control: no-store
+< Content-Length: 3163
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/problem+json
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-14
+{"type":"about:blank","title":"Not Found","status":404,"detail":"The item does not exist. (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3163 bytes)
+log {"bytes":3163,"duration_ms":"...","ip":"192.0.2.1","level":"WARN","method":"GET","msg":"request","path":"/list","request_id":"golden-14","route":"bodies.list","status":404,"time":"..."}
+--- GET /list?as=raw&n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-15
+< 200
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-15
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/list","request_id":"golden-15","route":"bodies.list","status":200,"time":"..."}
+--- GET /export?n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-16
+< 200
+< Cache-Control: no-store
+< Content-Disposition: attachment; filename="list.json"
+< Content-Length: 3002
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox
+< Content-Type: application/json
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-16
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3002 bytes)
+log {"bytes":3002,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/export","request_id":"golden-16","route":"bodies.export","status":200,"time":"..."}
+--- GET /session?n=3000
+> Accept-Encoding: gzip
+> Cookie: sid=abc
+> X-Request-Id: golden-17
+< 200
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-17
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"GET","msg":"request","path":"/session","request_id":"golden-17","route":"bodies.session","status":200,"time":"..."}
+--- POST /list?n=3000&etag=%22v1%22&location=/list/7
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-key-1
+> X-Request-Id: golden-18
+< 201
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Location: /list/7
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-18
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-18","route":"bodies.make","status":201,"time":"..."}
+--- POST /list?n=3000&etag=%22v1%22&location=/list/7
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-key-1
+> X-Request-Id: golden-19
+< 201
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Idempotent-Replayed: true
+< Location: /list/7
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-19
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-19","route":"bodies.make","status":201,"time":"..."}
+--- POST /list?n=3000&etag=%22v1%22&location=/list/7
+> Idempotency-Key: golden-key-1
+> X-Request-Id: golden-20
+< 201
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Etag: "v1"
+< Idempotent-Replayed: true
+< Location: /list/7
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-20
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-20","route":"bodies.make","status":201,"time":"..."}
+--- POST /list?n=70000
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-key-2
+> X-Request-Id: golden-21
+< 201
+< Cache-Control: no-store
+< Content-Length: 70012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-21
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (70012 bytes)
+log {"bytes":70012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-21","route":"bodies.make","status":201,"time":"..."}
+--- POST /list?n=70000
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-key-2
+> X-Request-Id: golden-22
+< 201
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Idempotent-Replayed: true
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-22
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (70012 bytes)
+log {"bytes":70012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-22","route":"bodies.make","status":201,"time":"..."}
+--- POST /list?n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-23
+< 201
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-23
+{"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... (3012 bytes)
+log {"bytes":3012,"duration_ms":"...","ip":"192.0.2.1","level":"INFO","method":"POST","msg":"request","path":"/list","request_id":"golden-23","route":"bodies.make","status":201,"time":"..."}
+=== server: bodies, on the wire
+--- GET /list?n=10
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-0
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Length: 22
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-0
+22 bytes after the header: "{\"text\":\"xxxxxxxxxx\"}\n"
+--- GET /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-1
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-1
+3012 bytes after the header: "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- GET /list?n=70000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-2
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Length: 70012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-2
+70012 bytes after the header: "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- HEAD /list?n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-3
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-3
+0 bytes after the header: ""
+--- GET /list?n=3000&etag=%22v1%22
+> Accept-Encoding: gzip
+> If-None-Match: "v1"
+> X-Request-Id: golden-wire-4
+< HTTP/1.1 304 Not Modified
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Etag: "v1"
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-4
+0 bytes after the header: ""
+--- GET /list?as=raw&n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-5
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< Transfer-Encoding: chunked
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-5
+3024 bytes after the header: "bc4\r\n{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- GET /list?as=flush&n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-6
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< Transfer-Encoding: chunked
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-6
+3024 bytes after the header: "bc4\r\n{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- GET /list?as=problem&n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-7
+< HTTP/1.1 404 Not Found
+< Cache-Control: no-store
+< Content-Length: 3167
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/problem+json
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-7
+3167 bytes after the header: "{\"type\":\"about:blank\",\"title\":\"Not Found"
+--- GET /export?n=3000
+> Accept-Encoding: gzip
+> X-Request-Id: golden-wire-8
+< HTTP/1.1 200 OK
+< Cache-Control: no-store
+< Content-Disposition: attachment; filename="list.json"
+< Content-Length: 3002
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox
+< Content-Type: application/json
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-8
+3002 bytes after the header: "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- POST /list?n=3000
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-wire-1
+> X-Request-Id: golden-wire-9
+< HTTP/1.1 201 Created
+< Cache-Control: no-store
+< Content-Length: 3012
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Referrer-Policy: no-referrer
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-9
+3012 bytes after the header: "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+--- POST /list?n=3000
+> Accept-Encoding: gzip
+> Idempotency-Key: golden-wire-1
+> X-Request-Id: golden-wire-10
+< HTTP/1.1 201 Created
+< Cache-Control: no-store
+< Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'
+< Content-Type: application/json; charset=utf-8
+< Cross-Origin-Resource-Policy: same-origin
+< Date: ...
+< Idempotent-Replayed: true
+< Referrer-Policy: no-referrer
+< Transfer-Encoding: chunked
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: DENY
+< X-Request-Id: golden-wire-10
+3024 bytes after the header: "bc4\r\n{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxx"

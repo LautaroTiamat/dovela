@@ -53,6 +53,9 @@ type limitListener struct {
 	mu      sync.Mutex
 	idle    list.List // of *limitConn, idle the longest first
 	pending list.List // of *limitConn waiting for a request, the longest first
+
+	// draining ends connections before the cap is reached (drain.go).
+	draining drainer
 }
 
 func newLimitListener(n int) *limitListener {
@@ -202,6 +205,7 @@ func (l *limitListener) unwrap(nc net.Conn) *limitConn {
 func (l *limitListener) serving(c *limitConn, delta int) {
 	l.mu.Lock()
 	c.serving += delta
+	c.served = true
 	switch {
 	case c.serving > 0:
 		l.unplace(c)
@@ -253,6 +257,8 @@ type limitConn struct {
 	serving int
 	idle    bool
 	closed  bool
+	// served is set once a request of the connection reached a handler.
+	served bool
 }
 
 func (c *limitConn) Close() error {

@@ -98,6 +98,11 @@ type requestInfo struct {
 	// clientCert is the verified client certificate of the connection, with
 	// HTTP_TLS_CLIENT_CA_FILE; nil without one (mtls.go).
 	clientCert *clientCert
+	// What LogAttrs added to the access-log line of the request, and the
+	// first attribute that it left out, with the reason (logattrs.go).
+	logMu               sync.Mutex
+	logAttrs            []slog.Attr
+	logDrop, logDropKey string
 }
 
 func info(ctx context.Context) *requestInfo {
@@ -191,6 +196,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 	}
 	audit := full && s.auditing()
 	checkHost := full && len(s.settings.allowedHosts) > 0
+	shaped := full && s.settings.shapesResponses()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ua, fromDocs := userAgent(r)
@@ -213,12 +219,16 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 		r = r.WithContext(ctx)
 		inv := invocationOf(ctx)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		if shaped && inv == nil {
+			s.shape(sw, r)
+		}
 		observed := full && len(s.settings.observers) > 0 && s.observable(r.URL.Path)
 		if observed {
 			r = s.startObserving(r, hooks)
 		}
 
 		defer func() {
+			sw.finish()
 			if v := recover(); v != nil {
 				tracehook.EndOpen(r.Context(), errPanic)
 				if v == http.ErrAbortHandler {
@@ -684,6 +694,7 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	if inv := invocationOf(r.Context()); inv != nil && inv.transport != "" {
 		attrs = append(attrs, slog.String("transport", inv.transport))
 	}
+	attrs = s.appendLogAttrs(r.Context(), attrs, ri)
 	s.settings.logger.LogAttrs(r.Context(), level, "request", attrs...)
 }
 
@@ -1014,9 +1025,15 @@ type statusWriter struct {
 	status int
 	bytes  int64
 	wrote  bool
+	// For a response that the server caps, counts in the memory budget or
+	// compresses (response.go); all zero otherwise.
+	shaping
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	if w.announced && w.hold(code) {
+		return
+	}
 	// Recorded once the call returns: net/http panics on a status it cannot
 	// send (over 999), and the recovery must still answer 500.
 	w.ResponseWriter.WriteHeader(code)
@@ -1026,14 +1043,23 @@ func (w *statusWriter) WriteHeader(code int) {
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.held {
+		return w.writeHeld(b)
+	}
 	w.wrote = true
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
 	return n, err
 }
 
-// Unwrap lets http.ResponseController reach the underlying writer.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+// Unwrap lets http.ResponseController reach the underlying writer. A header
+// held back for a body that may be compressed is written first.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	if w.held {
+		w.flushHeld()
+	}
+	return w.ResponseWriter
+}
 
 // statusClientClosed is the status logs and metrics report for a request
 // whose client went away before it was answered (nginx's 499), and the one

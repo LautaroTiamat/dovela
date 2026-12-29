@@ -462,6 +462,12 @@ func WriteResponse(w http.ResponseWriter, defaultStatus, status int, header http
 		if encoded, err = respond.Encode(body); err != nil {
 			return err
 		}
+		// Before the headers too: a body that the server refuses (over
+		// HTTP_MAX_RESPONSE_BYTES, or with no room in the memory budget) is
+		// answered with a problem document, which must not carry them.
+		if err = encoded.Admit(w, status, jsonType, header); err != nil {
+			return err
+		}
 	}
 	h := w.Header()
 	for k := range header {

@@ -418,6 +418,9 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.CORSPrivateNetwork bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitBurst int
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitRPS float64
 github.com/LautaroTiamat/dovela: field HTTPSettings.ClientIPHeader string
+github.com/LautaroTiamat/dovela: field HTTPSettings.Compression bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.CompressionMinBytes int
+github.com/LautaroTiamat/dovela: field HTTPSettings.ConnectionsDrainAt int
 github.com/LautaroTiamat/dovela: field HTTPSettings.H2C bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.H2MaxConcurrentStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Idempotency bool
@@ -429,6 +432,7 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxHeaderBytes int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxResponseBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Port int
@@ -440,6 +444,7 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.ReadTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyCache time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.RequestTimeout time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ResponseBudget bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.ShutdownTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.SocketBuffer int
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamHeartbeat time.Duration
@@ -607,6 +612,7 @@ github.com/LautaroTiamat/dovela: func ClientIP(context.Context) string
 github.com/LautaroTiamat/dovela: func ContextWithPrincipal(context.Context, Principal) context.Context
 github.com/LautaroTiamat/dovela: func DefaultSettings() Settings
 github.com/LautaroTiamat/dovela: func LoadSettings() (Settings, error)
+github.com/LautaroTiamat/dovela: func LogAttrs(context.Context, ...log/slog.Attr)
 github.com/LautaroTiamat/dovela: func Memory() MemoryStats
 github.com/LautaroTiamat/dovela: func New(App, ...Option) (*Server, error)
 github.com/LautaroTiamat/dovela: func NewMemoryDocsStore() DocsStore

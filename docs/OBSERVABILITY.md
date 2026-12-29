@@ -62,6 +62,29 @@ The level of the record shows how the request ended:
 
 With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/healthz`, `/readyz`) and simulations from the docs are never logged.
 
+**Your own fields.** `dovela.LogAttrs` adds fields to the record of the current request. They come after the fields of the table:
+
+```go
+// ListOrders lists the orders of a tenant.
+func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Order, error) {
+	orders, err := h.orders.List(ctx, in.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	dovela.LogAttrs(ctx, slog.String("tenant", in.Tenant), slog.Int("orders", len(orders)))
+	return orders, nil
+}
+```
+
+The record of that request ends with `"tenant":"acme","orders":42`. These rules apply:
+
+- A request keeps at most 16 fields, in the order in which their keys were first added. The same key again replaces its value.
+- A key has 1 to 64 characters, which are letters, digits, `_`, `.` or `-`. It cannot be a field that Dovela, `log/slog` or `Settings.Logger` write: the fields of the table, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` and `env`, in any letter case. A handler therefore cannot change what the record says about the status, the caller or the address.
+- A value is a string, a number, a boolean, a duration or a time. A string is cut to 256 bytes. A `slog.LogValuer` is resolved first. Groups and other values are left out.
+- A field that breaks a rule is left out. The first time this happens in a process, a `DEBUG` record names the key and the reason, never the value.
+
+The function does nothing outside a request, and it is safe to call from several goroutines of a request. Each message of a WebSocket is a request of its own, with its own fields. The fields reach the access log only. Observers, traces, metrics and the audit log do not receive them. Do not add credentials, or personal data that your logs may not keep.
+
 ### Other records
 
 | Message | Level | |

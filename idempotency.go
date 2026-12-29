@@ -20,6 +20,7 @@ import (
 	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/membody"
+	"github.com/LautaroTiamat/dovela/internal/respond"
 	"github.com/LautaroTiamat/dovela/internal/secretname"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/rt"
@@ -256,8 +257,7 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			case existing.Response == nil:
 				return errIdempotencyInProgress
 			}
-			replay(w, existing.Response)
-			return nil
+			return replay(w, existing.Response)
 		}
 
 		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep, srv: s}
@@ -317,7 +317,7 @@ func (s *Server) endIdempotent(ctx context.Context, cfg *idempotencyConfig, key 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var err error
-	if rec == nil || !rec.wrote || rec.overflow || rec.status >= 500 || rec.status == http.StatusTooManyRequests ||
+	if rec == nil || (!rec.wrote && !rec.kept) || rec.overflow || rec.status >= 500 || rec.status == http.StatusTooManyRequests ||
 		(rec.status >= 300 && rec.body.Len() > maxIdempotentErrorBytes) {
 		err = cfg.store.Release(ctx, key, claim.Owner)
 	} else {
@@ -534,8 +534,17 @@ func requestFingerprint(req *http.Request, body []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// replay writes a stored response.
-func replay(w http.ResponseWriter, resp *IdempotentResponse) {
+// replay writes a stored response. A JSON body is announced to the server
+// like the one of any response, which may refuse it (response.go): nothing
+// is written then, and the error is the refusal.
+func replay(w http.ResponseWriter, resp *IdempotentResponse) error {
+	free, err := respond.Announce(w, resp.Status, replayType(resp.Header), resp.Body)
+	if err != nil {
+		return err
+	}
+	if free != nil {
+		defer free()
+	}
 	h := w.Header()
 	for k, vs := range resp.Header {
 		h[k] = slices.Clone(vs)
@@ -543,6 +552,7 @@ func replay(w http.ResponseWriter, resp *IdempotentResponse) {
 	h.Set("Idempotent-Replayed", "true")
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
+	return nil
 }
 
 // idempotencyRecorder passes the response through and keeps a copy of its
@@ -560,11 +570,20 @@ type idempotencyRecorder struct {
 	// 1 MiB takes room; held is the room taken (idempotency_cap.go).
 	srv  *Server
 	held int64
+	// kept is set when the server refused the body of the response
+	// (KeepRefused, response.go): status, header and body are the ones of
+	// that response, and what is written afterwards is not recorded.
+	kept bool
 }
 
 func (rw *idempotencyRecorder) WriteHeader(code int) {
 	if rw.wrote || code < 200 {
 		rw.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if rw.kept {
+		rw.ResponseWriter.WriteHeader(code)
+		rw.wrote = true
 		return
 	}
 	h := rw.Header()
@@ -584,7 +603,7 @@ func (rw *idempotencyRecorder) Write(b []byte) (int, error) {
 	if !rw.wrote {
 		rw.WriteHeader(http.StatusOK)
 	}
-	if !rw.overflow {
+	if !rw.overflow && !rw.kept {
 		if !rw.room(len(b)) {
 			rw.overflow = true
 			rw.body = bytes.Buffer{}

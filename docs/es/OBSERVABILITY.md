@@ -62,6 +62,29 @@ El nivel del registro indica cómo terminó la solicitud:
 
 Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de salud (`/healthz`, `/readyz`) y las simulaciones de la documentación nunca se registran.
 
+**Tus propios campos.** `dovela.LogAttrs` agrega campos al registro de la solicitud actual. Aparecen después de los campos de la tabla:
+
+```go
+// ListOrders lists the orders of a tenant.
+func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Order, error) {
+	orders, err := h.orders.List(ctx, in.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	dovela.LogAttrs(ctx, slog.String("tenant", in.Tenant), slog.Int("orders", len(orders)))
+	return orders, nil
+}
+```
+
+El registro de esa solicitud termina con `"tenant":"acme","orders":42`. Se aplican estas reglas:
+
+- Una solicitud conserva como máximo 16 campos, en el orden en que sus claves se agregaron por primera vez. La misma clave otra vez reemplaza su valor.
+- Una clave tiene de 1 a 64 caracteres, que son letras, dígitos, `_`, `.` o `-`. No puede ser un campo que escriben Dovela, `log/slog` o `Settings.Logger`: los campos de la tabla, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` y `env`, en mayúsculas o minúsculas. Por lo tanto, un handler no puede cambiar lo que el registro dice del estado, de quien llama ni de la dirección.
+- Un valor es un texto, un número, un booleano, una duración o una fecha y hora. Un texto se corta a 256 bytes. Un `slog.LogValuer` se resuelve primero. Los grupos y los demás valores se omiten.
+- Un campo que incumple una regla se omite. La primera vez que esto ocurre en un proceso, un registro `DEBUG` nombra la clave y el motivo, nunca el valor.
+
+La función no hace nada fuera de una solicitud, y se puede llamar desde varias goroutines de una solicitud. Cada mensaje de un WebSocket es una solicitud propia, con sus propios campos. Los campos llegan solo al log de acceso. Los observadores, las trazas, las métricas y el registro de auditoría no los reciben. No agregues credenciales, ni datos personales que tus logs no puedan conservar.
+
 ### Otros registros
 
 | Mensaje | Nivel | |

@@ -224,6 +224,33 @@ type HTTPSettings struct {
 	// are the defaults.
 	ReadyTimeout time.Duration `env:"HTTP_READY_TIMEOUT" default:"3s" min:"100ms" max:"5m"`
 	ReadyCache   time.Duration `env:"HTTP_READY_CACHE" default:"1s" min:"100ms" max:"1m"`
+	// ConnectionsDrainAt is a percentage of the cap on connections
+	// (MaxConnections, or the automatic one), from 50 to 99. From that many
+	// open connections on, the server closes the ones idle for over a
+	// second and, if that is not enough, ends connections after a response
+	// (Connection: close; GOAWAY over HTTP/2), so that the cap is reached
+	// less often and no client meets a reset. 0, the default, turns it off.
+	ConnectionsDrainAt int `env:"HTTP_CONNECTIONS_DRAIN_AT" default:"0" min:"0" max:"99"`
+	// MaxResponseBytes caps the JSON body of a response, at least 65536. A
+	// larger one is not sent: the client gets 500 internal_error, after the
+	// handler ran, and the log says why. Files have MaxFileBytes; event
+	// streams and what a handler writes by itself are not capped. 0, the
+	// default, is no cap.
+	MaxResponseBytes int64 `env:"HTTP_MAX_RESPONSE_BYTES" default:"0" min:"0"`
+	// ResponseBudget makes a JSON body over 64 KiB take room in the budget of
+	// BodyMemory while it is written, like a file: with no room within
+	// QueueTimeout the client gets 503 overloaded, after the handler ran.
+	// Without a body budget it has no effect.
+	ResponseBudget bool `env:"HTTP_RESPONSE_BUDGET"`
+	// Compression sends JSON bodies and problem documents compressed with
+	// gzip to the clients that accept it, except in answer to requests with
+	// a credential that a browser attaches by itself (see docs/SECURITY.md).
+	// A compressed response has a weak ETag.
+	Compression bool `env:"HTTP_COMPRESSION"`
+	// CompressionMinBytes is the smallest body that is compressed, from 256
+	// to 1048576. It is read only with Compression. 0, in Settings built by
+	// hand, is the default.
+	CompressionMinBytes int `env:"HTTP_COMPRESSION_MIN_BYTES" default:"1024"`
 }
 
 // MemorySettings keep the service within the memory it may use, so that a
@@ -471,6 +498,7 @@ func (s Settings) Options() []Option {
 		opts = append(opts, withCORS(h.CORSOrigins...))
 	}
 	opts = append(opts, h.runtimeOptions()...)
+	opts = append(opts, h.responseOptions()...)
 	if s.DocsEnabled() {
 		language := s.Docs.Language
 		if language == "" {
@@ -526,6 +554,7 @@ func (s Settings) check() error {
 	}
 	errs = append(errs, s.checkHardening()...)
 	errs = append(errs, s.checkRuntime()...)
+	errs = append(errs, s.checkResponses()...)
 	if s.Production() {
 		if s.SimulationEnabled() {
 			add("prodSimulation")

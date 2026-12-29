@@ -177,6 +177,16 @@ type settings struct {
 	// Readiness (settings_runtime.go): 0 keeps the defaults.
 	readyTimeout time.Duration
 	readyCache   time.Duration
+	// drainAt is HTTP_CONNECTIONS_DRAIN_AT, a percentage of the cap on
+	// connections; 0 never drains (drain.go).
+	drainAt int
+	// Responses (response.go): the largest JSON body sent (0: any), whether
+	// large ones take room in the body budget, and compression with the
+	// smallest body that it applies to.
+	maxResponseBytes int64
+	responseBudget   bool
+	compression      bool
+	compressionMin   int
 }
 
 func defaultSettings() settings {
