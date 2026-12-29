@@ -12,7 +12,14 @@ import (
 // scheme and subject "simulation", with the scopes that the route requires.
 // A simulation that runs as a chosen caller starts from it (simulatedAs).
 func simulationPrincipal(a *routeAuth) Principal {
-	return Principal{Scheme: "simulation", Subject: "simulation", Scopes: slices.Clone(a.scopes)}
+	scopes := slices.Clone(a.scopes)
+	if len(a.anyScopes) > 0 {
+		// The first alternative only, the one that the challenge names: the
+		// alternatives are often levels, and a simulation must not run as
+		// the most privileged one by default.
+		scopes = append(scopes, a.anyScopes[0])
+	}
+	return Principal{Scheme: "simulation", Subject: "simulation", Scopes: scopes}
 }
 
 // simulatedAs returns p, the caller of a simulation, with the subject,

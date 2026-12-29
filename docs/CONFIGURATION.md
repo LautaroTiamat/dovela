@@ -70,6 +70,8 @@ A variable marked `secret:"true"` can be read from a file. This is how Docker an
 | `DOCS_ACCESS_KEY` | `DOCS_ACCESS_KEY_FILE` | `dovela` |
 | `DB_PASSWORD` | `DB_PASSWORD_FILE` | the dialect packages of `gormdovela` and `sqldovela` |
 | `DOCS_OIDC_CLIENT_SECRET` | `DOCS_OIDC_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_INTROSPECTION_CLIENT_SECRET` | `OIDC_INTROSPECTION_CLIENT_SECRET_FILE` | `oidcdovela` |
+| `OIDC_CLIENT_SECRET` | `OIDC_CLIENT_SECRET_FILE` | `oidcdovela` (`ClientSettings`) |
 | `REDIS_URL` | `REDIS_URL_FILE` | `redisdovela` |
 | `RABBITMQ_URL` | `RABBITMQ_URL_FILE` | `rabbitdovela` |
 | `KAFKA_PASSWORD` | `KAFKA_PASSWORD_FILE` | `kafkadovela` |
@@ -92,11 +94,11 @@ All of these variables are optional. The framework sets the default values.
 | `API_KEYS_FILE`, `API_KEYS_NAMED_FILE` | | Files that hold the keys instead of the variables. In the first file, keys are separated by commas. In the second file, each line holds one entry. See [Secrets in files](#secrets-in-files). |
 | `API_KEYS_RELOAD` | `0` (off) | How often, at most, the service checks the files of `API_KEYS_FILE` and `API_KEYS_NAMED_FILE` for changes. The check happens when a request presents a key, and changes apply without a restart. The value is `0` or at least `1s`. If the new content is invalid, the error is logged and the current keys remain in use. Keys given directly in the variables cannot change. See [Authentication](AUTHENTICATION.md#rotating-and-revoking-keys). |
 | `HTTP_PORT` | `8080` | From `1` to `65535`. |
-| `HTTP_READ_HEADER_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | `5s`, `15s`, `35s`, `60s` | Time limits for reading the headers, reading the whole request, writing the response and keeping an idle connection open. Each must be at least `1ms`. |
-| `HTTP_REQUEST_TIMEOUT` | `30s` | The time limit for each request, including its database queries. It must be shorter than `HTTP_WRITE_TIMEOUT`, so that the timeout response can still be written. |
+| `HTTP_READ_HEADER_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | `5s`, `15s`, `35s`, `60s` | Time limits for reading the headers, reading the whole request, writing the response and keeping an idle connection open. Each must be at least `1ms`. `HTTP_READ_TIMEOUT` and `HTTP_WRITE_TIMEOUT` are the defaults of every endpoint. See [Limits of one endpoint](RESILIENCE.md#limits-of-one-endpoint). |
+| `HTTP_REQUEST_TIMEOUT` | `30s` | The time limit for each request, including its database queries. It must be shorter than `HTTP_WRITE_TIMEOUT`, so that the timeout response can still be written. It is the default of every endpoint. See [Limits of one endpoint](RESILIENCE.md#limits-of-one-endpoint). |
 | `HTTP_SHUTDOWN_TIMEOUT` | `20s` | How long requests in progress have to finish after a stop signal. At least `1ms`. Connections that are still busy after that time are closed. A second signal stops the service immediately. |
 | `HTTP_READY_TIMEOUT`, `HTTP_READY_CACHE` | `3s`, `1s` | The first variable sets how long the health checks of one `/readyz` run may take, from `100ms` to `5m`. It must be shorter than `HTTP_WRITE_TIMEOUT`. The second sets how long `/readyz` reuses a result, from `100ms` to `1m`. See [Observability](OBSERVABILITY.md#health-and-readiness). |
-| `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest request body allowed. At least `1`. A larger body gets `413 body_too_large`. It also bounds the files that endpoints take as [uploads](CONVENTIONS.md#uploads). |
+| `HTTP_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest request body allowed. At least `1`. A larger body gets `413 body_too_large`. It also bounds the files that endpoints take as [uploads](CONVENTIONS.md#uploads). It is the default of every endpoint. See [Limits of one endpoint](RESILIENCE.md#limits-of-one-endpoint). |
 | `HTTP_MAX_FILE_BYTES` | `16777216` (16 MiB) | The largest file that a handler can answer with (`dovela.File`, see [Files](CONVENTIONS.md#files)). At least `1`. A larger file is not sent: the client gets `500 internal_error`, and the log names the file and its size. |
 | `HTTP_MAX_RESPONSE_BYTES` | `0` (no cap) | The largest JSON body that the server sends as a response, in bytes. The value is `0` or at least `65536`. A larger body is not sent: the client gets `500 internal_error`, and the log gives its size. The handler has already run by then. See [Resilience](RESILIENCE.md#memory). |
 | `HTTP_RESPONSE_BUDGET` | `false` | Counts each JSON response over 64 KiB in `HTTP_BODY_MEMORY` while it is written. A response that finds no room waits up to `HTTP_QUEUE_TIMEOUT`, and then gets `503 overloaded`. It needs a bound on request bodies. See [Resilience](RESILIENCE.md#memory). |
@@ -108,9 +110,12 @@ All of these variables are optional. The framework sets the default values.
 | `HTTP_CORS_MAX_AGE` | `10m` | How long a browser may reuse the answer to a preflight request (`Access-Control-Max-Age`), from `1s` to `24h`. Browsers apply their own maximum: 2 hours in Chromium and 24 hours in Firefox. An origin that you remove stays allowed in a browser for up to this time. |
 | `HTTP_CORS_PRIVATE_NETWORK` | `false` | Answers the Private Network Access preflights of the origins that `HTTP_CORS_ORIGINS` lists by name. See [Origin patterns](#origin-patterns). |
 | `HTTP_RATE_LIMIT_RPS`, `HTTP_RATE_LIMIT_BURST` | `20`, `40` | The limit for each client IP. An RPS of `0` turns the limit off. When the limit is on, the burst must be at least 1. |
-| `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | The limit for each authenticated caller (API key or token subject), regardless of its IP. `0` turns the limit off. When the limit is on, the burst must be at least 1. |
+| `HTTP_CALLER_RATE_LIMIT_RPS`, `HTTP_CALLER_RATE_LIMIT_BURST` | `0`, `0` | The limit for each authenticated caller (API key or token subject), regardless of its IP. `0` turns the limit off. When the limit is on, the burst must be at least 1. `dovela.WithCallerRateLimits` chooses the limit of each caller in code. See [Rate limits](RESILIENCE.md#rate-limits). |
+| `HTTP_RATE_LIMIT_IPV6_PREFIX` | `64` | The size in bits of the IPv6 block that the limits by address count as one client, from `48` to `64`. Use `56` or `48` when providers give each subscriber a block of that size. IPv4 addresses are always counted one by one. See [Rate limits](RESILIENCE.md#rate-limits). |
+| `HTTP_ENDPOINT_RATE_LIMITS` | on | `false` turns off the limits that endpoints declare with `//dovela:ratelimit`. It is meant for test environments. In production, the server logs a warning at startup when it is off. See [Limits of one endpoint](RESILIENCE.md#rate-limit). |
 | `HTTP_MAX_IN_FLIGHT` | `0` | The number of API requests handled at the same time. A request above this number waits up to `HTTP_QUEUE_TIMEOUT` for a free slot, and then gets `503 overloaded`. `0` turns the limit off. |
 | `HTTP_QUEUE_TIMEOUT` | `100ms` | How long a request waits for a free slot when `HTTP_MAX_IN_FLIGHT` is reached. With `HTTP_MAX_IN_FLIGHT` set, it is also how long a request body or a file waits for room when `HTTP_BODY_MEMORY` is reached. Without it, they do not wait. A response counted by `HTTP_RESPONSE_BUDGET` waits this long in both cases. When `HTTP_MAX_IN_FLIGHT` is set, this value must be shorter than `HTTP_REQUEST_TIMEOUT`. |
+| `HTTP_MAX_IN_FLIGHT_PER_CLIENT` | `0` | The number of API requests of one client handled at the same time, on each replica. A client is the authenticated caller, or the client address when the request is not authenticated. A request above this number gets `429 rate_limited` immediately. `0` turns the limit off. See [Rate limits](RESILIENCE.md#rate-limits). |
 | `HTTP_MAX_STREAMS`, `HTTP_MAX_STREAMS_PER_CLIENT` | `1000`, `100` | The number of event streams and WebSockets open at the same time, in total and for each authenticated caller (or each client IP when there is no caller). Above these limits, a client gets `503 overloaded` or `429 too_many_streams`. `0` turns a limit off. When the memory guard sets the connection cap, streams can use at most three quarters of it, also when `HTTP_MAX_STREAMS` is `0`. See [Real time](REALTIME.md#limits-and-settings). |
 | `HTTP_STREAM_MAX_DURATION`, `HTTP_STREAM_HEARTBEAT` | `1h`, `15s` | The first variable sets how long an event stream lasts before the client must reconnect. `0` means no limit. The second sets how often the server sends data on a stream with no activity. It must be at least `1s`. Keep it shorter than the idle timeout of any proxy. |
 | `HTTP_IDEMPOTENCY`, `HTTP_IDEMPOTENCY_TTL` | `false`, `24h` | Turns on `Idempotency-Key` support for `POST` and `PATCH`, and sets how long responses are replayed (at least `1s`). See [IDEMPOTENCY.md](IDEMPOTENCY.md). To list the header in the docs and in OpenAPI, also set `http.idempotency` in `dovela.json` (see [IDEMPOTENCY.md](IDEMPOTENCY.md#in-the-docs-and-openapi)). |
@@ -125,7 +130,7 @@ All of these variables are optional. The framework sets the default values.
 | `HTTP_MAX_HEADER_BYTES` | `32768` (32 KiB) | The largest size of the headers of one request, from `4096` to `262144` (256 KiB). A value over the default needs a cap on connections, and the service does not start without one. On a server that speaks HTTP/2, the cap must cover the headers of every request of a connection, so a raised value usually needs a lower `HTTP_H2_MAX_CONCURRENT_STREAMS`. See [Resilience](RESILIENCE.md#memory). Bearer tokens stay limited to 8 KiB. |
 | `HTTP_H2_MAX_CONCURRENT_STREAMS` | `100` | The number of requests that one HTTP/2 connection carries at the same time, from `1` to `250`. A value over the default needs a cap on connections that covers the headers of all those requests, and the service does not start without one. See [Resilience](RESILIENCE.md#memory). This variable is not `HTTP_MAX_STREAMS`, which limits event streams. |
 | `HTTP_H2C` | `false` | Serves HTTP/2 without TLS (h2c) next to HTTP/1.1, for a proxy that speaks HTTP/2 to the service. It has no effect when `HTTP_TLS_CERT_FILE` is set. See [Behind a reverse proxy](#behind-a-reverse-proxy). |
-| `HTTP_BODY_MEMORY` | `0` | The number of bytes of request bodies read at the same time. A request above this amount gets `503 overloaded`. With `HTTP_MAX_IN_FLIGHT` set, it first waits up to `HTTP_QUEUE_TIMEOUT` for room. With `0`, if the memory guard is on and a memory limit is set, the bound is an eighth of the limit (at least `HTTP_MAX_BODY_BYTES`). Otherwise there is no bound. A value set by hand must be at least `HTTP_MAX_BODY_BYTES`. Files that handlers answer with take room from the same bound while they are written. |
+| `HTTP_BODY_MEMORY` | `0` | The number of bytes of request bodies read at the same time. A request above this amount gets `503 overloaded`. With `HTTP_MAX_IN_FLIGHT` set, it first waits up to `HTTP_QUEUE_TIMEOUT` for room. With `0`, if the memory guard is on and a memory limit is set, the bound is an eighth of the limit (at least `HTTP_MAX_BODY_BYTES`). Otherwise there is no bound. A value set by hand must be at least `HTTP_MAX_BODY_BYTES`. Files that handlers answer with take room from the same bound while they are written. It must be at least twice the largest body limit that an endpoint raises with `//dovela:maxbody`. |
 | `HTTP_SOCKET_BUFFER` | `0` | The size in bytes of the receive and send buffers that the operating system keeps for each connection. At least `4096`. With `0`, if the memory guard is on and a memory limit is set, the size is 64 KiB. Otherwise the system values apply, and these buffers can grow to several MiB. |
 | `MEMORY_GUARD` | `true` | Keeps the service within its memory limit. Go's memory limit, the connections, their buffers and the request bodies each get a share of it. While the memory is nearly exhausted, new requests get `503 overloaded`. Without a memory limit, this setting has no effect. See [Resilience](RESILIENCE.md#memory). |
 | `MEMORY_LIMIT` | `0` | The memory that the service may use, in bytes. At least `16777216` (16 MiB). With `0`, the limit of the container applies, if there is one. |
@@ -177,7 +182,7 @@ The integrations add their own rules. `Run` checks them together with the rest:
 | `gormdovela/sqlserver`, `sqldovela/sqlserver` | `DB_ENCRYPT` is `true` or `strict`, and `DB_TRUST_SERVER_CERTIFICATE` is false. |
 | `gormdovela/postgres`, `sqldovela/postgres` | `DB_SSLMODE` is `verify-full` or `verify-ca`. |
 | `gormdovela/mysql`, `sqldovela/mysql` | `DB_TLS` is `true`. |
-| `oidcdovela` | `OIDC_ISSUER`, `OIDC_JWKS_URL`, `DOCS_OIDC_ISSUER` and `DOCS_OIDC_REDIRECT_URL` use `https`. |
+| `oidcdovela` | `OIDC_ISSUER`, `OIDC_EXTRA_ISSUERS`, `OIDC_JWKS_URL`, `OIDC_INTROSPECTION_URL`, `OIDC_TOKEN_URL`, `DOCS_OIDC_ISSUER` and `DOCS_OIDC_REDIRECT_URL` use `https`. |
 | `redisdovela` | `REDIS_URL` includes credentials. It also uses `rediss://`, unless `REDIS_PLAINTEXT=true`. |
 | `grpcdovela` | `GRPC_TLS_CERT_FILE` and `GRPC_TLS_KEY_FILE` are set, or `grpcdovela.WithTLSConfig` provides a TLS configuration, unless `GRPC_PLAINTEXT=true`. `grpcdovela.Setup` performs this check, because only this function sees the options. |
 | `rabbitdovela` | `RABBITMQ_URL` includes an account other than `guest`, with a password. It also uses `amqps://`, unless `RABBITMQ_PLAINTEXT=true`. |
@@ -190,8 +195,9 @@ Some settings work but need attention. The service logs them as warnings at star
 - A wide trusted proxy range outside production.
 - A key in `API_KEYS` that is easy to guess. This means fewer than 8 distinct characters, or a short pattern that repeats.
 - A named API key that has expired, or that expires within 14 days. An expired key is refused. The keys are checked again after each reload.
-- Named API keys with scopes while no endpoint declares `//dovela:scope`. In this case, the scopes restrict nothing.
+- Named API keys with scopes while no endpoint declares `//dovela:scope` or `//dovela:anyscope`. In this case, the scopes restrict nothing.
 - A unix socket listener without `unix` in `HTTP_TRUSTED_PROXIES`.
+- `HTTP_ENDPOINT_RATE_LIMITS=false` in production, when an endpoint declares `//dovela:ratelimit`.
 - A TLS certificate that expires within 14 days. An expired certificate is logged as an error.
 - `API_KEYS_RELOAD` without key files.
 - API key revocations without named keys.
@@ -379,6 +385,12 @@ Their `Settings` are the ones from `sqldovela/postgres` (`DB_SSLMODE`, `DB_SSL_R
 
 `oidcdovela.Settings` verify the access tokens sent to endpoints marked with `//dovela:security bearer`. They work with any OpenID Connect provider (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_SCOPES_CLAIM`…). The feature is off while `OIDC_ISSUER` is unset. Call `oidcdovela.Setup(svc, settings)` in the start function. The same settings also let readers sign in to the docs UI with their own accounts (`DOCS_OIDC_CLIENT_ID`, `DOCS_OIDC_CLIENT_SECRET`, `DOCS_OIDC_REDIRECT_URL`…), whether or not you use bearer tokens. [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) lists every variable and the settings for common providers.
 
+Three optional settings extend the verification. `OIDC_EXTRA_ISSUERS` accepts the tokens of more providers. `OIDC_AUDIENCE_CLAIM` reads the audience from a claim other than `aud`. `OIDC_INTROSPECTION_URL` verifies opaque tokens by asking the provider, with `OIDC_INTROSPECTION_CLIENT_ID`, `OIDC_INTROSPECTION_CLIENT_SECRET` and `OIDC_INTROSPECTION_CACHE`. All of them are off by default, and they have no effect while `OIDC_ISSUER` is unset.
+
+## Tokens of the service: oidcdovela.ClientSettings
+
+`oidcdovela.ClientSettings` configure the client that the service itself uses at the provider (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE`). They are a struct of their own, which `oidcdovela.Settings` does not contain. Add a field of this type to your configuration to read these variables. Without the field, they are not read. `oidcdovela.NewTokenSource(settings, client)` then obtains access tokens for the calls that the service makes, for example in a messaging route. The feature is off while `OIDC_CLIENT_ID` is unset. See [Authentication](AUTHENTICATION.md#tokens-for-the-services-own-calls).
+
 ## Shared rate limits: redisdovela
 
 `redisdovela.Settings` store the rate limits of all replicas in Redis or Valkey (`REDIS_URL`, `REDIS_TIMEOUT`…). A client therefore gets the same limit regardless of how many replicas run. The feature is off while `REDIS_URL` is unset. Call `redisdovela.Setup(svc, settings)` in the start function. If Redis fails, each replica falls back to its own limits. When `HTTP_IDEMPOTENCY` is on, `Setup` also stores the `Idempotency-Key`s in Redis (see [IDEMPOTENCY.md](IDEMPOTENCY.md)). [Resilience](RESILIENCE.md#shared-limits-redisdovela) lists every variable. `Setup` also sends to the service log the messages that the go-redis library writes on its own, such as a failed dial. Each kind of message is logged at most once a minute. The library has one logger per process.
@@ -411,6 +423,8 @@ For messaging, load the following settings with the rest of the configuration. T
 
 `oteldovela.Settings` choose where traces and metrics are sent. They use the standard OpenTelemetry variables (`OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_EXPORTER_OTLP_ENDPOINT`…). Everything is off by default. Call `oteldovela.Setup(svc, settings)` as the first call in the start function. [Traces and metrics](OBSERVABILITY.md#variables) lists every variable and describes what is exported.
 
+`OTEL_PROPAGATORS` also accepts the B3 formats (`b3`, `b3multi`), described in [other trace formats](OBSERVABILITY.md#other-trace-formats). `OTEL_DOVELA_OMIT_URL_PATH=true` leaves the path of each request out of its span.
+
 ## Where each variable is documented
 
 | Variables | Settings | Documented in |
@@ -419,7 +433,8 @@ For messaging, load the following settings with the rest of the configuration. T
 | `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`, `DB_CONNECT_TIMEOUT`, `DB_SLOW_QUERY_THRESHOLD` | `gormdovela.Settings`, `sqldovela.Settings` | [Databases: gormdovela](#databases-gormdovela) |
 | `DB_*` of SQL Server | `gormdovela/sqlserver.Settings`, `sqldovela/sqlserver.Settings` | [SQL Server](#sql-server-gormdovelasqlserver) |
 | `DB_*` of PostgreSQL and MySQL | `sqldovela/postgres.Settings`, `sqldovela/mysql.Settings` and their `gormdovela` counterparts | [Databases](DATABASES.md#dialects) |
-| `OIDC_*`, `DOCS_OIDC_*` | `oidcdovela.Settings` | [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) |
+| `OIDC_*` (except those of the next row), `DOCS_OIDC_*` | `oidcdovela.Settings` | [Authentication](AUTHENTICATION.md#bearer-tokens-with-openid-connect) |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_TOKEN_URL`, `OIDC_CLIENT_SCOPES`, `OIDC_CLIENT_AUDIENCE` | `oidcdovela.ClientSettings` | [Authentication](AUTHENTICATION.md#tokens-for-the-services-own-calls) |
 | `REDIS_*` | `redisdovela.Settings` | [Resilience](RESILIENCE.md#shared-limits-redisdovela) |
 | `GRPC_*` | `grpcdovela.Settings` | [Transports](TRANSPORTS.md#grpc-grpcdovela) |
 | `OUTBOX_*` | `messaging.RelaySettings` | [Transports](TRANSPORTS.md#relaying) |

@@ -1285,6 +1285,7 @@
     var schemes = String(ep.security || "").split(" ");
     var usesKey = schemes.indexOf("apikey") >= 0, usesBearer = schemes.indexOf("bearer") >= 0;
     var scopes = Array.isArray(ep.scopes) ? ep.scopes : [];
+    var anyScopes = Array.isArray(ep.anyScopes) ? ep.anyScopes : [];
     var body = $("#body", form);
     var hint = $("[data-json-hint]", form);
     var hintText = hint ? hint.textContent : "";
@@ -1312,7 +1313,9 @@
     // authNote explains what the endpoint needs to authenticate.
     function authNote() {
       var s = usesKey && usesBearer ? t("authEither", ep.header) : usesBearer ? t("authBearer") : t("authHeader", ep.header);
-      return scopes.length ? s + " " + t("authScopes", scopes.join(" ")) : s;
+      if (scopes.length) s += " " + t("authScopes", scopes.join(" "));
+      if (anyScopes.length) s += " " + t("authAnyScopes", anyScopes.join(" "));
+      return s;
     }
 
     function collect() {

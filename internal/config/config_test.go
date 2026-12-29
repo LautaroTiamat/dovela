@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -71,6 +72,49 @@ func TestParseHTTP(t *testing.T) {
 	}
 	if c, _ := config.Parse([]byte(valid)); c.HTTP.Idempotency {
 		t.Error("http.idempotency is on by default")
+	}
+}
+
+func TestParseSchemas(t *testing.T) {
+	with := func(group string) string {
+		return strings.Replace(valid, `"version": 1,`, `"version": 1, "schemas": `+group+`,`, 1)
+	}
+	for group, want := range map[string]config.Schemas{
+		`{}`:                         {},
+		`{"responseRequired": true}`: {ResponseRequired: true},
+		`{"responseNullable": true}`: {ResponseNullable: true},
+		`{"errorExamples": true}`:    {ErrorExamples: true},
+		`{"responseRequired": true, "responseNullable": true, "errorExamples": true}`:    {ResponseRequired: true, ResponseNullable: true, ErrorExamples: true},
+		`{"responseRequired": false, "responseNullable": false, "errorExamples": false}`: {},
+	} {
+		c, err := config.Parse([]byte(with(group)))
+		if err != nil || c.Schemas != want {
+			t.Errorf("%s: %+v %v", group, c, err)
+		}
+	}
+	// Off by default: the schemas of every release.
+	if c, err := config.Parse([]byte(valid)); err != nil || c.Schemas != (config.Schemas{}) {
+		t.Errorf("schemas are on by default: %+v %v", c, err)
+	}
+	for _, group := range []string{
+		`{"responseRequired": "yes"}`, `{"responseRequired": 1}`, `{"responseNullable": null, "x": 1}`, `{"required": true}`,
+		`{"ResponseRequired ": true}`, `{"errorExamples": "all"}`, `true`, `[]`, `"all"`,
+	} {
+		if c, err := config.Parse([]byte(with(group))); err == nil {
+			t.Errorf("%s is accepted: %+v", group, c.Schemas)
+		}
+	}
+	// A file without the group is written without it.
+	c, err := config.Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := json.Marshal(c); err != nil || strings.Contains(string(out), "schemas") {
+		t.Errorf("%s %v", out, err)
+	}
+	// The file that dovela init writes does not turn them on.
+	if strings.Contains(string(config.Template("My App", config.Layers{})), "schemas") {
+		t.Error("the template has the group")
 	}
 }
 

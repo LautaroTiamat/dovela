@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -25,13 +27,32 @@ import (
 )
 
 // serviceDesc builds the grpc.ServiceDesc of the contract: one unary handler
-// per operation, each running Server.Invoke.
+// per operation, each running Server.Invoke, and one stream handler for each
+// operation with an upload or a file (files.go) or that streams events
+// (events.go).
 func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *grpc.ServiceDesc {
 	sd := &grpc.ServiceDesc{ServiceName: c.pkg + "." + c.service, HandlerType: (*any)(nil), Metadata: c.file}
+	// With methods that are streams, the first unary call that arrives through
+	// a unary interceptor says so once: see intercepted.
+	var note *sync.Once
+	if slices.ContainsFunc(c.methods, (*method).streaming) {
+		note = new(sync.Once)
+	}
 	for _, m := range c.methods {
 		md := c.methodDesc(m)
 		full := "/" + sd.ServiceName + "/" + m.name
-		h := &handler{c: c, m: m, srv: srv, log: log, in: md.Input(), out: md.Output(), gate: g}
+		h := &handler{c: c, m: m, srv: srv, log: log, in: md.Input(), out: md.Output(), gate: g, lateTimer: c.set.hardened()}
+		if m.streaming() {
+			handle := h.stream
+			if m.events {
+				h.event = newEventFields(h.out)
+				handle = h.follow
+			} else {
+				h.transfer = newTransfer(h)
+			}
+			sd.Streams = append(sd.Streams, grpc.StreamDesc{StreamName: m.name, Handler: handle, ClientStreams: m.upload, ServerStreams: m.serverStreams()})
+			continue
+		}
 		sd.Methods = append(sd.Methods, grpc.MethodDesc{
 			MethodName: m.name,
 			Handler: func(_ any, ctx context.Context, dec func(any) error, ic grpc.UnaryServerInterceptor) (_ any, err error) {
@@ -41,9 +62,17 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 				if err := dec(in); err != nil {
 					return nil, err
 				}
-				received(ctx)
+				if !h.lateTimer {
+					received(ctx)
+				}
 				if err := h.gate.enter(ctx); err != nil {
 					return nil, err
+				}
+				if h.lateTimer {
+					// The time to send the message also covers the wait for
+					// the gate: a message that waits longer is dropped with
+					// its call.
+					received(ctx)
 				}
 				err = in.decode()
 				if in.refused != nil || err != nil {
@@ -61,6 +90,9 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 					return h.invoke(ctx, call, err)
 				}
 				h.gate.leave()
+				if note != nil {
+					note.Do(func() { intercepted(ctx, log, c.set) })
+				}
 				return ic(ctx, in, &grpc.UnaryServerInfo{FullMethod: full}, func(ctx context.Context, req any) (any, error) {
 					msg, ok := req.(proto.Message)
 					if !ok {
@@ -74,6 +106,24 @@ func (c *contract) serviceDesc(srv *dovela.Server, log *slog.Logger, g gate) *gr
 	return sd
 }
 
+// intercepted logs, once for a server, that the application has unary
+// interceptors and methods that are streams (GRPC_FILES, GRPC_EVENTS). gRPC
+// runs unary interceptors for unary methods only, so what such an interceptor
+// enforces (an authorization of its own, an audit record) does not run for the
+// upload, file and event methods. The server learns that there are unary
+// interceptors only when gRPC hands them to a unary call, so this is logged at
+// the first one.
+func intercepted(ctx context.Context, log *slog.Logger, s Settings) {
+	which := "the upload and file methods of GRPC_FILES"
+	switch {
+	case s.Files && s.Events:
+		which = "the upload, file and event methods of GRPC_FILES and GRPC_EVENTS"
+	case s.Events:
+		which = "the event methods of GRPC_EVENTS"
+	}
+	log.InfoContext(ctx, "grpcdovela: the server has unary interceptors, which gRPC does not run for "+which+" (they are streams): what must also run for them goes in a stream interceptor")
+}
+
 type handler struct {
 	c       *contract
 	m       *method
@@ -81,6 +131,14 @@ type handler struct {
 	log     *slog.Logger
 	in, out protoreflect.MessageDescriptor
 	gate    gate
+	// lateTimer: the hardened receive path, where the read timeout of a call
+	// stops once it has its slot of the gate, not before.
+	lateTimer bool
+	// transfer is set for a method with an upload or a file, and event for one
+	// that streams events.
+	transfer *transfer
+	event    *eventFields
+	untapped sync.Once
 }
 
 // call converts and runs a request that went through the interceptors.
@@ -129,6 +187,11 @@ func (h *handler) invoke(ctx context.Context, call dovela.Call, err error) (any,
 	if !res.OK() {
 		return nil, problemStatus(res.Problem(), h.srv.App().Name)
 	}
+	return h.output(ctx, res)
+}
+
+// output turns the JSON of a successful result into the response message.
+func (h *handler) output(ctx context.Context, res *dovela.Result) (*dynamicpb.Message, error) {
 	out := dynamicpb.NewMessage(h.out)
 	if h.out.FullName() == wktEmpty || len(res.Body) == 0 {
 		return out, nil

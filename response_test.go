@@ -1024,6 +1024,68 @@ func TestReserveResponse(t *testing.T) {
 	}
 }
 
+// On a route with extended limits, a response takes room in the share of
+// those routes as its body does, never more than the whole share, and both
+// get all of it back.
+func TestReserveResponseOfExtendedRoute(t *testing.T) {
+	const budget, half = mib, mib / 2
+	s := newShelf(t, withMemory(memoryConfig{bodyMemory: budget}), withResponseBudget(30*time.Millisecond))
+	b, share := s.srv.bodies, newBodyBudget(half)
+	s.srv.extendedBodies = share
+	base := Memory().Bodies
+	for name, c := range map[string]struct {
+		body   int64 // room that the body holds
+		spent  bool
+		others int64 // room that other extended routes hold
+		n      int64 // size of the response
+		ok     bool
+		all    int64 // room that the request holds in the budget meanwhile
+		part   int64 // and in the share
+	}{
+		"no body":                                {0, false, 0, 300 * kib, true, 300 * kib, 300 * kib},
+		"larger than the share":                  {0, false, 0, 700 * kib, true, 700 * kib, half},
+		"larger than the budget":                 {0, false, 0, 2 * mib, true, budget, half},
+		"no room in the share":                   {0, false, 300 * kib, 300 * kib, false, 0, 0},
+		"body read, larger response":             {200 * kib, true, 0, 300 * kib, true, 300 * kib, 300 * kib},
+		"body read, smaller response":            {200 * kib, true, 0, 100 * kib, true, 100 * kib, 100 * kib},
+		"body read, larger than the share":       {200 * kib, true, 0, 700 * kib, true, 700 * kib, half},
+		"body read, no room: the body gives way": {200 * kib, true, 300 * kib, 300 * kib, false, 0, 0},
+		"body being read":                        {200 * kib, false, 0, 300 * kib, true, 300 * kib, 300 * kib},
+		"body being read, larger than the share": {200 * kib, false, 0, 700 * kib, true, 700 * kib, half},
+		"body being read, smaller response":      {200 * kib, false, 0, 100 * kib, true, 200 * kib, 200 * kib},
+		"body being read, no room in the share":  {200 * kib, false, 250 * kib, 300 * kib, false, 200 * kib, 200 * kib},
+	} {
+		if err := takeBoth(context.Background(), share, b, c.others, 0); err != nil {
+			t.Fatal(name, err)
+		}
+		g := &bodyGuard{srv: s.srv, spent: c.spent, share: share}
+		if c.body > 0 {
+			if err := takeBoth(context.Background(), share, b, c.body, 0); err != nil {
+				t.Fatal(name, err)
+			}
+			memWatch.bodies.Add(c.body)
+			g.held = c.body
+		}
+		ri := &requestInfo{body: g, opts: &routeOptions{}}
+		ri.opts.limits.extended = true
+		release, err := s.srv.reserveResponse(context.WithValue(context.Background(), infoKey, ri), c.n)
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, ErrOverloaded) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if all, part := b.used-c.others, share.used-c.others; all != c.all || part != c.part || Memory().Bodies-base != c.all {
+			t.Errorf("%s: the request holds %d bytes of the budget and %d of the share, %d in Memory; want %d and %d", name, all, part, Memory().Bodies-base, c.all, c.part)
+		}
+		if release != nil {
+			release()
+		}
+		g.release()
+		giveBoth(share, b, c.others)
+		if b.used != 0 || share.used != 0 || Memory().Bodies != base {
+			t.Fatalf("%s: %d bytes of the budget and %d of the share are still taken (%d in Memory)", name, b.used, share.used, Memory().Bodies-base)
+		}
+	}
+}
+
 // With none of the settings, nothing looks at a response: the writer of a
 // request announces no body.
 func TestResponsesAreNotShapedByDefault(t *testing.T) {

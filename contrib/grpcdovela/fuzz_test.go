@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
@@ -68,20 +69,65 @@ func FuzzRequest(f *testing.F) {
 		f.Add(b)
 	}
 	f.Add([]byte{0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f})
+	// The first message of a method with an upload (GRPC_FILES): the file is
+	// taken out of it, and the rest is converted as above.
+	up := fuzzUploadHandler(f)
+	for _, content := range []string{"", "id\n1\n"} {
+		in := dynamicpb.NewMessage(up.in)
+		body := in.Mutable(up.transfer.body).Message()
+		body.Set(up.transfer.upType, protoreflect.ValueOfString("text/csv"))
+		body.Set(up.transfer.upName, protoreflect.ValueOfString("r.csv"))
+		body.Set(up.transfer.upData, protoreflect.ValueOfBytes([]byte(content)))
+		in.Set(up.in.Fields().ByName("dry"), protoreflect.ValueOfBool(true))
+		b, _ := proto.Marshal(in)
+		f.Add(b)
+	}
 	codec := newGuardedCodec(1000)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		in := &request{Message: dynamicpb.NewMessage(h.in)}
 		if err := codec.Unmarshal(mem.BufferSlice{mem.SliceBuffer(b)}, in); err != nil || in.refused != nil {
 			return
 		}
+		if in.decode() != nil || in.refused != nil {
+			return
+		}
 		call, err := h.request(context.Background(), in)
+		if err == nil && len(call.Body) > 0 && !json.Valid(call.Body) {
+			t.Fatalf("invalid JSON body %q", call.Body)
+		}
+
+		in = &request{Message: dynamicpb.NewMessage(up.in)}
+		if err := codec.Unmarshal(mem.BufferSlice{mem.SliceBuffer(b)}, in); err != nil || in.decode() != nil || in.refused != nil {
+			return
+		}
+		call, err = up.request(context.Background(), in)
 		if err != nil {
 			return
 		}
-		if len(call.Body) > 0 && !json.Valid(call.Body) {
-			t.Fatalf("invalid JSON body %q", call.Body)
+		body := up.transfer.upload(context.Background(), nil, func() {}, in)
+		if len(call.Body) != 0 || len(body.rest) > len(b) || len(body.file.ContentType) > len(b) || len(body.file.Name) > len(b) {
+			t.Fatalf("the upload of %x: body %q, %d bytes of content", b, call.Body, len(body.rest))
+		}
+		if in.Get(up.transfer.body).Message().Has(up.transfer.upData) {
+			t.Fatal("the message still holds the content")
 		}
 	})
+}
+
+// fuzzUploadHandler is the handler of a method with an upload, built once
+// like fuzzHandler.
+func fuzzUploadHandler(f *testing.F) *handler {
+	fuzzUpload.Do(func() { fuzzUpload.h, fuzzUpload.err = newUploadHandler() })
+	if fuzzUpload.err != nil {
+		f.Fatal(fuzzUpload.err)
+	}
+	return fuzzUpload.h
+}
+
+var fuzzUpload struct {
+	sync.Once
+	h   *handler
+	err error
 }
 
 // FuzzResponse converts arbitrary JSON into the response message, as the

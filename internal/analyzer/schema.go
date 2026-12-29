@@ -19,11 +19,25 @@ import (
 // as reusable components.
 type schemaBuilder struct {
 	a       *analysis
+	scope   ruleScope         // which validate tags count (rules_scope.go)
 	byType  map[string]string // type identity string -> component name
 	names   map[string]string // component name -> type identity string
 	schemas map[string]*model.Schema
 	order   []string
 	open    map[*types.Named]bool // named types being expanded, to stop at recursive ones
+	// dirs holds what the directives of each type declaration say
+	// (//dovela:schema, //dovela:enum, //dovela:noenum), read once.
+	dirs map[*types.TypeName]*typeDirs
+	// types holds the type of each component that is built from the fields
+	// of a struct. exactRequired and exactNullable are
+	// schemas.responseRequired and schemas.responseNullable of dovela.json:
+	// only finish sets them, while it builds again the types that are only
+	// sent, so every schema built before it is the one of a program
+	// without them.
+	types                        map[string]*types.Named
+	exactRequired, exactNullable bool
+	// asParam is set while paramSchema builds the schema of a parameter.
+	asParam bool
 }
 
 func newSchemaBuilder(a *analysis) *schemaBuilder {
@@ -61,7 +75,7 @@ func (b *schemaBuilder) bodyRef(t types.Type, rules []ValidationRule) *model.Typ
 	if r.Schema == nil {
 		return r
 	}
-	applyRules(r.Schema, t, rules)
+	b.applyRules(r.Schema, t, rules)
 	if r.Schema.Nullable { // a body of null is refused, as a missing one
 		r.Schema.Nullable = false
 		if r.Schema.Ref != "" {
@@ -72,8 +86,34 @@ func (b *schemaBuilder) bodyRef(t types.Type, rules []ValidationRule) *model.Typ
 }
 
 // paramSchema builds the schema of a path/query/header parameter.
+//
+// A parameter is read from text by the kind of its Go type, never through the
+// methods that encode the type in JSON. So what //dovela:schema, or the
+// values of //dovela:enum on a type that encodes itself, say about the JSON
+// of the type is not said of a parameter: it is documented as what the
+// server reads (named).
 func (b *schemaBuilder) paramSchema(t types.Type, rules []ValidationRule, example, def string) model.Schema {
+	b.asParam = true
+	defer func() { b.asParam = false }()
 	return b.schema(t, rules, example, def)
+}
+
+// paramKind returns the schema of a parameter of type n when the directives
+// of n describe a JSON form that the parameter does not have: the schema of
+// the Go kind, which is what the server reads. ok is false for every other
+// type, whose parameter schema is the one it always had.
+func (b *schemaBuilder) paramKind(n *types.Named) (s model.Schema, ok bool) {
+	d := b.a.typeDirectives(n.Origin().Obj())
+	if d == nil || d.schema == nil && !(d.enum != nil && hasMarshal(n)) {
+		return model.Schema{}, false
+	}
+	basic, isBasic := n.Underlying().(*types.Basic)
+	if !isBasic {
+		return model.Schema{}, false
+	}
+	s = basicSchema(basic)
+	s.Description = b.typeDoc(n)
+	return s, true
 }
 
 func typeKey(t types.Type) string { return types.TypeString(t, nil) }
@@ -172,19 +212,19 @@ func (b *schemaBuilder) schema(t types.Type, rules []ValidationRule, example, de
 	case *types.Basic:
 		s = basicSchema(x)
 	case *types.Slice:
-		if b, ok := x.Elem().Underlying().(*types.Basic); ok && b.Kind() == types.Byte {
-			s = model.Schema{Type: "string", Format: "byte"}
+		if e, ok := x.Elem().Underlying().(*types.Basic); ok && e.Kind() == types.Byte {
+			s = model.Schema{Type: "string", Format: "byte", Nullable: b.exactNullable}
 			break
 		}
 		items := b.schema(x.Elem(), nil, "", "")
-		s = model.Schema{Type: "array", Items: &items}
+		s = model.Schema{Type: "array", Items: &items, Nullable: b.exactNullable} // a nil list is null
 	case *types.Array:
 		items := b.schema(x.Elem(), nil, "", "")
 		n := int(x.Len())
 		s = model.Schema{Type: "array", Items: &items, MinItems: &n, MaxItems: &n}
 	case *types.Map:
 		v := b.schema(x.Elem(), nil, "", "")
-		s = model.Schema{Type: "object", AdditionalProperties: &v}
+		s = model.Schema{Type: "object", AdditionalProperties: &v, Nullable: b.exactNullable} // a nil map is null
 	case *types.Struct:
 		s = b.structSchema(x, nil)
 	case *types.Interface:
@@ -193,21 +233,21 @@ func (b *schemaBuilder) schema(t types.Type, rules []ValidationRule, example, de
 		s = model.Schema{}
 	}
 	s.GoType = typeName(t)
-	applyRules(&s, t, rules)
+	b.applyRules(&s, t, rules)
 	if example != "" {
-		s.Example = literal(t, example)
+		s.Example = b.literal(t, example)
 	}
 	if def != "" {
-		s.Default = literal(t, def)
+		s.Default = b.literal(t, def)
 	}
 	if list, ok := types.Unalias(t).Underlying().(*types.Slice); ok && s.Type == "array" {
 		// The tag of a list may hold one element: that is how the default of a
 		// repeated query parameter is written.
 		if _, ok := s.Example.([]any); example != "" && !ok {
-			s.Example = []any{literal(list.Elem(), example)}
+			s.Example = []any{b.literal(list.Elem(), example)}
 		}
 		if def != "" {
-			s.Default = []any{literal(list.Elem(), def)}
+			s.Default = []any{b.literal(list.Elem(), def)}
 		}
 	}
 	return s
@@ -248,6 +288,26 @@ func basicSchema(x *types.Basic) model.Schema {
 // other named types as their underlying schema plus enum values found in
 // constants of that type.
 func (b *schemaBuilder) named(n *types.Named) model.Schema {
+	if b.asParam {
+		if s, ok := b.paramKind(n); ok {
+			return s
+		}
+	}
+	if s, ok := b.override(n); ok {
+		// //dovela:schema says what the type writes. The schema stays
+		// where it was: a struct is a component under its name, any other
+		// type is inline.
+		if _, isStruct := n.Underlying().(*types.Struct); !isStruct {
+			return s
+		}
+		name := b.componentName(n)
+		if _, done := b.schemas[name]; !done {
+			s.Name, s.GoType = name, typeName(n)
+			b.schemas[name] = &s
+			b.order = append(b.order, name)
+		}
+		return model.Schema{Ref: name}
+	}
 	if o := n.Obj(); o.Pkg() != nil {
 		switch o.Pkg().Path() + "." + o.Name() {
 		case "time.Time":
@@ -256,7 +316,10 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 			return model.Schema{Type: "integer", Format: "int64", Description: "Duration in nanoseconds."}
 		case "encoding/json.Number":
 			return model.Schema{Type: "number"}
-		case "encoding/json.RawMessage":
+		case "encoding/json.RawMessage", "encoding/json/jsontext.Value":
+			// One type under two names: since Go 1.27 json.RawMessage is an
+			// alias of jsontext.Value, and the documents must not depend on
+			// the version of Go that generated them.
 			return model.Schema{Description: "Any JSON value."}
 		case "gorm.io/gorm.DeletedAt":
 			return model.Schema{Type: "string", Format: "date-time", Nullable: true}
@@ -267,6 +330,10 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 		if _, done := b.schemas[name]; !done {
 			b.schemas[name] = &model.Schema{Name: name} // placeholder breaks recursion
 			b.order = append(b.order, name)
+			if b.types == nil {
+				b.types = map[string]*types.Named{}
+			}
+			b.types[name] = n
 			s := b.structSchema(n.Underlying().(*types.Struct), n)
 			if len(s.Properties) == 0 {
 				s = opaque(n, s)
@@ -278,7 +345,7 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 		return model.Schema{Ref: name}
 	}
 	if hasMarshal(n) {
-		return model.Schema{Type: "string", Description: b.typeDoc(n)}
+		return model.Schema{Type: "string", Description: b.typeDoc(n), Enum: b.enumOf(n, nil)}
 	}
 	if b.open[n] { // type Tree map[string]Tree
 		return model.Schema{Description: "Nested " + n.Obj().Name() + "."}
@@ -287,7 +354,7 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 	s := b.schema(n.Underlying(), nil, "", "")
 	delete(b.open, n)
 	s.Description = b.typeDoc(n)
-	if enum := b.enumValues(n); len(enum) > 0 {
+	if enum := b.enumOf(n, b.enumValues); len(enum) > 0 {
 		s.Enum = enum
 	}
 	return s
@@ -354,6 +421,7 @@ func (b *schemaBuilder) enumValues(n *types.Named) []string {
 
 // structSchema converts struct fields following encoding/json rules.
 func (b *schemaBuilder) structSchema(st *types.Struct, owner *types.Named) model.Schema {
+	defer b.enter(owner)()
 	s := model.Schema{Type: "object"}
 	b.structFields(&s, st, owner, ShadowedFields(st), "", map[*types.Named]bool{owner: true})
 	return s
@@ -403,9 +471,17 @@ func (b *schemaBuilder) structFields(s *model.Schema, st *types.Struct, owner *t
 		if name == "" {
 			name = f.Name()
 		}
-		rules, _ := ParseRules(tag.Get("validate"))
+		levels := b.fieldRules(tag.Get("validate"))
+		rules := firstLevel(levels)
 		ps := b.schema(f.Type(), rules, tag.Get("example"), tag.Get("default"))
-		if hasRule(rules, "required") {
+		applyElemRules(&ps, f.Type(), levels)
+		if b.exactNullable {
+			ps.Nullable = exactNull(f.Type(), opts, ps.Nullable)
+		}
+		// A rule checks what a request brings. While finish builds again a
+		// type that is only sent, with schemas.responseNullable, nothing
+		// enforces it: the schema says what encoding/json writes.
+		if hasRule(rules, "required") && !b.exactNullable {
 			ps.Nullable = false // null fails the rule
 		}
 		desc := tag.Get("doc")
@@ -423,7 +499,10 @@ func (b *schemaBuilder) structFields(s *model.Schema, st *types.Struct, owner *t
 			ps.Type, ps.Format = "string", ""
 		}
 		s.Properties = append(s.Properties, model.Property{Name: name, Schema: ps})
-		if hasRule(rules, "required") {
+		// With schemas.responseRequired, what encoding/json always writes:
+		// a field that no option of its tag leaves out, whatever its rules
+		// say, since nothing checks them on what the service sends.
+		if required := hasRule(rules, "required"); !b.exactRequired && required || b.exactRequired && !leftOut(opts) {
 			s.Required = append(s.Required, name)
 		}
 	}
@@ -475,8 +554,11 @@ func applyRules(s *model.Schema, t types.Type, rules []ValidationRule) {
 			s.Format = "uri"
 		case "pattern":
 			s.Pattern = r.Arg
+		default:
+			applyNewRule(s, kind, r)
 		}
 	}
+	applyMaxUTF16(s, kind, rules)
 }
 
 // literal converts a tag literal to a typed JSON value for examples/defaults.

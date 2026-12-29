@@ -291,6 +291,8 @@ From a terminal, use `curl -N -H "X-API-Key: …" https://…/events`.
 
 Names that start with `dovela.` are reserved. If one of your events uses such a name, the stream ends with an error. The same happens with an ID or a name that contains a line break. The time that clients wait before they reconnect (`retry:`) is different for each client, between 1 and 5 seconds. This prevents all clients from reconnecting at the same moment after a deploy. `HTTP_STREAM_MAX_DURATION` also varies. Each stream ends up to one tenth earlier, so streams that started together do not end together.
 
+Streams over other transports end for the same reasons, with the same `stream_end`. Over gRPC, the client sees a [status](TRANSPORTS.md#calls) in place of the last event.
+
 ## WebSockets
 
 Event streams work in one direction only. The client sends data in normal requests, which have validation, errors, `Idempotency-Key` and caching. This is enough for most applications. A WebSocket is useful when the client also sends data continuously, in small parts and in order. Examples are a till, a shared editor, a game or a device.
@@ -451,7 +453,7 @@ These settings are part of `dovela.Settings`, in the `HTTP` field of type `dovel
 | Variable | Field | Default | |
 |---|---|---|---|
 | `HTTP_MAX_STREAMS` | `MaxStreams` | `1000` | The number of streams open at the same time in each replica. Above this number, new streams receive `503 overloaded`. `0` means no limit. When the [memory guard](RESILIENCE.md#memory) sets the connection cap, streams can use at most three quarters of it, also when this value is `0`. This ensures that requests always find a free connection. |
-| `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | The same limit for each client. The client is the caller (the API key or the token subject). If there is no caller, it is the IP address (the `/64` network for IPv6). Above this number, new streams receive `429 too_many_streams`. `0` means no limit. |
+| `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | The same limit for each client. The client is the caller (the API key or the token subject). If there is no caller, it is the IP address (for IPv6, the block of `HTTP_RATE_LIMIT_IPV6_PREFIX`, `/64` by default). Above this number, new streams receive `429 too_many_streams`. `0` means no limit. |
 | `HTTP_STREAM_MAX_DURATION` | `StreamMaxDuration` | `1h` | A stream ends after approximately this time, and the client reconnects. `0` means never. |
 | `HTTP_STREAM_HEARTBEAT` | `StreamHeartbeat` | `15s` | When there are no events, a comment is sent at this interval to keep the connection open. The minimum is `1s`. The value must be shorter than the idle timeout of any proxy between the client and the service. |
 
@@ -461,6 +463,10 @@ Each stream uses about 45 KB of memory (45 MB for 1,000 streams) and one connect
 
 A client that does not read delays only its own stream. When 64 KiB of events are waiting for that client, the iterator of its stream also waits. After 15 seconds without reading, the stream ends (`slow`).
 
+The streams of [other transports](TRANSPORTS.md#event-streams), such as gRPC, count toward the same limits. They do not hold an HTTP connection. For this reason, with `HTTP_MAX_STREAMS=0` they still have a limit of their own, 1000 in each replica.
+
+A stream whose endpoint takes a body, such as a `POST`, keeps the room of that body in the memory budget of bodies (`HTTP_BODY_MEMORY`) until the stream ends. Many of these streams with large bodies can fill the budget, and other requests with a body then receive `503 overloaded`. Limit their size, or send large data in a separate request.
+
 A WebSocket counts as a stream for all of these limits. `HTTP_STREAM_HEARTBEAT` sets how often the server sends it a ping. A client that does not answer within 15 seconds is disconnected. Each WebSocket uses about 50 KB of memory. The following settings apply only to WebSockets and are part of `wsdovela.Settings`:
 
 | Variable | Field | Default | |
@@ -469,7 +475,7 @@ A WebSocket counts as a stream for all of these limits. `HTTP_STREAM_HEARTBEAT` 
 | `WS_MESSAGE_RPS`, `WS_MESSAGE_BURST` | `MessageRPS`, `MessageBurst` | `20`, `40` | The number of messages handled per second on each connection, after an initial burst of at least 1. Additional messages wait, because the server stops reading. No message is refused or lost. `WS_MESSAGE_RPS=0` means no limit. |
 | `WS_COMPRESSION` | `Compression` | `false` | Compresses messages larger than 512 bytes for clients that support compression. It uses CPU and about 1 MB for each message that is compressed at the same time. Keep it disabled if a message may contain a secret together with data that a client chose. |
 
-Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTTP_REQUEST_TIMEOUT` and `HTTP_WRITE_TIMEOUT` no longer apply to it. `Idempotency-Key` has no effect on these endpoints.
+Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTTP_REQUEST_TIMEOUT` and `HTTP_WRITE_TIMEOUT` no longer apply to it. `//dovela:timeout` is not accepted on an event stream or a WebSocket (DOV118). [`//dovela:ratelimit`](RESILIENCE.md#rate-limit) is accepted, and counts the attempts to open the connection. `//dovela:maxbody` is accepted on a stream that is opened with `POST` and a body. The stream keeps the room of that body in `HTTP_BODY_MEMORY` until it ends ([what a larger body costs](RESILIENCE.md#what-a-longer-time-or-a-larger-body-costs)). Streams and WebSockets do not count toward `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. `Idempotency-Key` has no effect on these endpoints.
 
 **With your own `http.Server`** (`srv.Handler()` instead of `srv.ListenAndServe`), streams work the same way, and its `Shutdown` method ends them. However, it does not wait for WebSockets, because net/http does not track the connections that it hands over. `srv.ListenAndServe` does wait, so each message in progress finishes. Middleware that wraps the `ResponseWriter` must implement `Unwrap() http.ResponseWriter`. Otherwise, events cannot be flushed and the stream fails. In that case, the log shows `a middleware around the handler hides http.Flusher`. A WebSocket fails in the same way when `http.Hijacker` cannot be reached.
 
@@ -498,7 +504,7 @@ Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTT
   | HAProxy | Only `timeout tunnel`, which replaces the other timeouts once the connection is open |
   | Caddy, Traefik | No configuration needed |
   | Envoy | `upgrade_configs: [{ upgrade_type: websocket }]`, and `timeout: 0s` in the route, also for event streams |
-- **Deploys.** Streams end as soon as the service is told to stop, so they do not use up `HTTP_SHUTDOWN_TIMEOUT`.
+- **Deploys.** Streams end as soon as the service is told to stop, so clients that read do not use up `HTTP_SHUTDOWN_TIMEOUT`. A client that does not read can delay the stop for up to 15 seconds. Over gRPC, it can delay it for all of `HTTP_SHUTDOWN_TIMEOUT` (see [Event streams over gRPC](TRANSPORTS.md#event-streams)).
 
 ## Logs, metrics and tools
 
@@ -507,7 +513,11 @@ Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTT
 - A steady number of `slow` endings means that clients cannot keep up with the events. Send fewer events, or smaller ones.
 - The documentation shows the events of the endpoint. In OpenAPI, the endpoint has a `text/event-stream` response, and the schema of the data is in `x-dovela-event-data`. **Send** and **Simulate** listen for 4 seconds and show the events that arrived.
 - OpenAPI has no way to describe WebSockets, so a WebSocket appears as a `101` response. The schemas are in `x-dovela-message-data` and `x-dovela-event-data`. The documentation console sends one message and shows the answer and the events.
-- Event streams and WebSockets are available only over HTTP. `grpcdovela` leaves these operations out of its contract, and `Server.Invoke` returns `ErrStreamOperation`. A messaging route that points to one of these operations is rejected at startup.
+- An AsyncAPI 3.0 document describes the event streams and the WebSockets together. The documentation serves it at `/_dovela/asyncapi.json`, with the same access rules as `/_dovela/openapi.json`, and links to it from the overview and from the side menu. The command `go tool dovela asyncapi` prints it. An application without event streams and without WebSockets has no AsyncAPI document. In that case, the links are not shown and the path answers `404`, and the command prints a document with no channels.
+- In the AsyncAPI document, each endpoint is a channel, and the ID of the channel is the ID of the endpoint. The operation `<id>.send` lists what the server sends: events, resets and problems, and for a WebSocket also positions and the answer to each message. The operation `<id>.receive` lists the message that a WebSocket accepts. The schemas are the same as in the OpenAPI document. The `id` of a message has `maxLength: 64`, and its description states that the limit is 64 bytes in UTF-8, because a schema can only count characters.
+- In the AsyncAPI document, the query parameters are in the HTTP binding of the operation, or in the WebSocket binding of the channel together with the headers. The bindings have no member for cookies, so cookie parameters are in the extension `x-dovela-cookies` of the same binding, as an object schema like the one of the query. The scopes that the endpoint requires are in `x-dovela-scopes`. AsyncAPI 3.0 has no member for deprecation. An endpoint with `//dovela:deprecated` has `x-dovela-deprecated: true` in its operations, and the description of its channel says that it is deprecated.
+- Binary WebSocket messages are not described in either document. The request headers and the body of an event stream, and the error responses that an event stream or a WebSocket gives instead of opening, are in the OpenAPI document, under the same operation ID.
+- Event streams are also available over gRPC, when `GRPC_EVENTS` is set (see [Event streams over gRPC](TRANSPORTS.md#event-streams)). Any other transport can run them with [`Server.InvokeStream`](TRANSPORTS.md#streams-of-events-with-invokestream). `Server.Invoke` returns `ErrStreamOperation`. WebSockets are available only over HTTP. A messaging route that points to an event stream or a WebSocket is rejected at startup.
 
 ## What to expect
 

@@ -11,7 +11,8 @@
     </div>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#endpoints">{{.Icon "book"}}{{.T "ov.explore"}}</a>
-      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>
+      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>{{if .AsyncAPI}}
+      <a class="btn" href="{{.Prefix}}/asyncapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.asyncapi"}}</a>{{end}}
     </div>
   </div>
   <div class="hero-art" aria-hidden="true">
@@ -126,14 +127,18 @@
       <li class="chip"><span class="chip-k">{{$.T "ep.operation"}}</span><code class="mq"><span class="mq-t">{{.ID}}</span></code></li>
       <li class="chip">{{if eq .Security "apikey"}}{{$.Icon "lock"}}<span>{{$.T "ep.auth.key"}} · <code>{{$.Header}}</code></span>{{else if eq .Security "bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.token"}} · <code>Authorization: Bearer</code></span>{{else if eq .Security "apikey bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.either"}} · <code>{{$.Header}}</code> · <code>Authorization: Bearer</code></span>{{else}}{{$.Icon "globe"}}<span>{{$.T "ep.auth.public"}}</span>{{end}}</li>
       {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
+      {{if .AnyScopes}}<li class="chip"><span class="chip-k">{{$.T "ep.anyscopes"}}</span>{{range .AnyScopes}}<code>{{.}}</code>{{end}}</li>{{end}}
+      {{if .Produces}}<li class="chip"><span class="chip-k">{{$.T "ep.produces"}}</span><code>{{.Produces}}</code></li>{{end}}
       <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
       {{if .UploadTypes}}<li class="chip">{{$.Icon "upload"}}<span>{{$.T "ep.upload"}} ·{{range .UploadTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .FileTypes}}<li class="chip">{{$.Icon "download"}}<span>{{$.T "ep.file"}} ·{{range .FileTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
-      {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
+      {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.DeprecatedText .}}</span></li>{{end}}
+      {{with $.SunsetText .}}<li class="chip chip-warn">{{$.Icon "clock"}}<span>{{.}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
       {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
       {{if .IdempotencyKey}}<li class="chip">{{$.Icon "key"}}<span>{{$.T "ep.idem"}}</span></li>{{end}}
+      {{range $.LimitChips .}}<li class="chip">{{if .Size}}{{$.Icon "upload"}}{{else}}{{$.Icon "clock"}}{{end}}<span>{{.Text}}</span></li>{{end}}
     </ul>
   </header>
 
@@ -290,7 +295,7 @@
             <input id="api-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="api-token-hint">
             <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{$.T "login.show"}}" title="{{$.T "login.show"}}" aria-pressed="false">{{$.Icon "eye"}}</button>
           </div>
-          <p class="hint" id="api-token-hint">{{$.T "try.token.hint"}}{{if .Scopes}} {{$.T "try.token.scopes"}} <code>{{range $i, $s := .Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}</p>
+          <p class="hint" id="api-token-hint">{{$.T "try.token.hint"}}{{if .Scopes}} {{$.T "try.token.scopes"}} <code>{{range $i, $s := .Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}{{if .AnyScopes}} {{if .Scopes}}{{$.T "try.token.anyscopes"}}{{else}}{{$.T "try.token.anyalone"}}{{end}} <code>{{range $i, $s := .AnyScopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}</p>
         </div>
         {{end}}
         {{if hasScheme .Security "apikey"}}
@@ -553,7 +558,7 @@
     <tr id="err-{{.Code}}" data-item>
       <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{if .Var}}{{.Package}}.{{.Var}}{{else}}{{.Source}}{{end}}</span></div></td>
       <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
-      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
+      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}{{if .Extensions}}<div class="muted small">{{$.T "err.extensions"}}{{range .Extensions}} <code>{{.Name}}</code>{{end}}</div>{{end}}</td>
       <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .Code}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>
     </tr>
     {{else}}

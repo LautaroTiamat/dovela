@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/model"
 )
 
@@ -164,6 +165,9 @@ func build(m *model.Manifest) *obj {
 	}
 	schemas.set("DovelaProblem", problemSchema())
 	comps.set("schemas", schemas)
+	if examples := problemExamples(m); examples != nil {
+		comps.set("examples", examples)
+	}
 	if usesKey || usesBearer {
 		schemes := newObj()
 		if usesKey {
@@ -205,6 +209,13 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 	if ep.Deprecated {
 		op.set("deprecated", true)
 	}
+	// The dates of //dovela:deprecation and //dovela:sunset, as RFC 3339.
+	if ep.Deprecation != "" {
+		op.set("x-dovela-deprecation", ep.Deprecation)
+	}
+	if ep.Sunset != "" {
+		op.set("x-dovela-sunset", ep.Sunset)
+	}
 	var params []any
 	for i := range ep.Params {
 		pr := &ep.Params[i]
@@ -221,7 +232,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		}
 		s := pr.Schema
 		if s.Type == "array" && pr.In == "query" {
-			po.set("style", "form").set("explode", true)
+			// With a separator, one value holds the list: ?ids=1,2,3.
+			po.set("style", "form").set("explode", pr.Separator == "")
+		}
+		if s.Type == "array" && pr.In == "header" {
+			po.set("style", "simple").set("explode", false)
 		}
 		po.set("schema", Schema(&s))
 		params = append(params, po)
@@ -263,8 +278,20 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 		file := ep.FileReply(&r)
 		switch {
 		case r.Problem:
-			ro.set("content", newObj().set("application/problem+json", newObj().
-				set("schema", ref("DovelaProblem"))))
+			content := newObj().set("schema", ref("DovelaProblem"))
+			if m.ErrorExamples {
+				// One example for each code, kept once in the components.
+				examples := newObj()
+				for _, code := range r.Codes {
+					if name, e := problemExampleOf(m, code, r.Status); e != nil {
+						examples.set(code, newObj().set("$ref", "#/components/examples/"+name))
+					}
+				}
+				if len(examples.keys) > 0 {
+					content.set("examples", examples)
+				}
+			}
+			ro.set("content", newObj().set("application/problem+json", content))
 			if len(r.Codes) > 0 {
 				ro.set("x-dovela-codes", r.Codes)
 			}
@@ -291,13 +318,25 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 			}
 			ro.set("content", newObj().set("text/event-stream", content))
 		case r.Body != nil:
-			ro.set("content", newObj().set("application/json", newObj().set("schema", typeRef(r.Body))))
+			// JSON, under the media type that the endpoint declares
+			// (//dovela:produces).
+			mediaType := "application/json"
+			if ep.Produces != "" {
+				mediaType = ep.Produces
+			}
+			ro.set("content", newObj().set(mediaType, newObj().set("schema", typeRef(r.Body))))
 		}
 		// Responses that the idempotency store keeps can be replays; a 409 of
 		// a key in progress tells when to retry.
 		replayed := idem && r.Replayable()
 		retry := idem && r.Problem && slices.Contains(r.Codes, "idempotency_in_progress")
-		if len(r.Headers) > 0 || file || replayed || retry {
+		// The rate limit of the endpoint tells when to come back.
+		limited := ep.Limits != nil && len(ep.Limits.RateLimits) > 0 && r.Problem && r.Status == http.StatusTooManyRequests
+		// The dates of the endpoint, which the runtime sends on its
+		// responses. Problems share one description and leave them out.
+		deprecation := !r.Problem && ep.Deprecation != "" && !declaresHeader(&r, deprecationHeader)
+		sunset := !r.Problem && ep.Sunset != "" && !declaresHeader(&r, sunsetHeader)
+		if len(r.Headers) > 0 || file || replayed || retry || limited || deprecation || sunset {
 			hs := newObj()
 			if file {
 				hs.set("Content-Disposition", newObj().set("description", fileDisposition).set("schema", newObj().set("type", "string")))
@@ -317,6 +356,18 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 				hs.set("Retry-After", newObj().set("description", "Sent with idempotency_in_progress: the seconds to wait before a retry.").
 					set("schema", newObj().set("type", "integer")))
 			}
+			if limited && !declaresHeader(&r, "Retry-After") {
+				hs.set("Retry-After", newObj().set("description", "The seconds to wait before another request.").
+					set("schema", newObj().set("type", "integer")))
+			}
+			if deprecation {
+				hs.set(deprecationHeader, newObj().set("description", "The date since which this operation is deprecated, as RFC 9745 writes it: @ and Unix seconds.").
+					set("schema", newObj().set("type", "string")))
+			}
+			if sunset {
+				hs.set(sunsetHeader, newObj().set("description", "The date after which this operation may stop working (RFC 8594).").
+					set("schema", newObj().set("type", "string")))
+			}
 			ro.set("headers", hs)
 		}
 		responses.set(strconv.Itoa(r.Status), ro)
@@ -327,15 +378,34 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 	// An endpoint that takes API keys alone lists its scopes as the roles of
 	// apiKey, which named keys must hold; with bearer tokens too, the bearer
 	// requirement lists them.
+	//
+	// Scopes of which one is enough (//dovela:anyscope) are alternatives too:
+	// one requirement for each, with the scopes that are all required and
+	// that alternative.
 	security := []any{}
-	if model.HasScheme(ep.Security, model.SecurityAPIKey) {
+	withEach := func(scheme string) {
+		for _, alt := range ep.AnyScopes {
+			roles := append(append(make([]string, 0, len(ep.Scopes)+1), ep.Scopes...), alt)
+			security = append(security, newObj().set(scheme, roles))
+		}
+	}
+	keyOnly := !model.HasScheme(ep.Security, model.SecurityBearer)
+	switch {
+	case !model.HasScheme(ep.Security, model.SecurityAPIKey):
+	case keyOnly && len(ep.AnyScopes) > 0:
+		withEach("apiKey")
+	default:
 		roles := []string{}
-		if !model.HasScheme(ep.Security, model.SecurityBearer) && len(ep.Scopes) > 0 {
+		if keyOnly && len(ep.Scopes) > 0 {
 			roles = ep.Scopes
 		}
 		security = append(security, newObj().set("apiKey", roles))
 	}
-	if model.HasScheme(ep.Security, model.SecurityBearer) {
+	switch {
+	case keyOnly:
+	case len(ep.AnyScopes) > 0:
+		withEach("bearer")
+	default:
 		scopes := ep.Scopes
 		if scopes == nil {
 			scopes = []string{}
@@ -345,6 +415,11 @@ func operation(m *model.Manifest, ep *model.Endpoint, rename map[string]string) 
 	op.set("security", security)
 	if len(ep.Errors) > 0 {
 		op.set("x-dovela-errors", ep.Errors)
+	}
+	if ep.Limits != nil {
+		// The limits that the endpoint declares in place of the server's,
+		// with the keys of the manifest.
+		op.set("x-dovela-limits", ep.Limits)
 	}
 	return op
 }
@@ -445,6 +520,12 @@ func addConstraints(o *obj, s *model.Schema) {
 	if s.Maximum != nil {
 		o.set("maximum", *s.Maximum)
 	}
+	if s.ExclusiveMinimum != nil {
+		o.set("exclusiveMinimum", *s.ExclusiveMinimum)
+	}
+	if s.ExclusiveMaximum != nil {
+		o.set("exclusiveMaximum", *s.ExclusiveMaximum)
+	}
 	if s.MinLength != nil {
 		o.set("minLength", *s.MinLength)
 	}
@@ -456,6 +537,9 @@ func addConstraints(o *obj, s *model.Schema) {
 	}
 	if s.MaxItems != nil {
 		o.set("maxItems", *s.MaxItems)
+	}
+	if s.UniqueItems {
+		o.set("uniqueItems", true)
 	}
 	if s.MinProperties != nil {
 		o.set("minProperties", *s.MinProperties)
@@ -496,6 +580,89 @@ func enumValues(s *model.Schema) []any {
 		out = append(out, e)
 	}
 	return out
+}
+
+// problemExampleOf returns the name of the example of the error that a
+// response of the status given answers with the code, and the error: the
+// first of the catalog with that code and status. The name is "problem." and
+// the code. An application that declares one of Dovela's codes with another
+// status has two errors with one code, and the second is named with its
+// status too.
+func problemExampleOf(m *model.Manifest, code string, status int) (string, *model.ErrorDef) {
+	first := true
+	for i := range m.Errors {
+		e := &m.Errors[i]
+		if e.Code != code {
+			continue
+		}
+		if e.Status == status {
+			if first {
+				return "problem." + code, e
+			}
+			return "problem." + code + "." + strconv.Itoa(status), e
+		}
+		first = false
+	}
+	return "", nil
+}
+
+// problemExamples returns the examples of the errors that some response
+// lists, by name, or nil when the manifest does not ask for them
+// (schemas.errorExamples of dovela.json) or no response lists a code.
+func problemExamples(m *model.Manifest) *obj {
+	if !m.ErrorExamples {
+		return nil
+	}
+	found := map[string]*model.ErrorDef{}
+	for i := range m.Endpoints {
+		for _, r := range m.Endpoints[i].Responses {
+			if !r.Problem {
+				continue
+			}
+			for _, code := range r.Codes {
+				if name, e := problemExampleOf(m, code, r.Status); e != nil {
+					found[name] = e
+				}
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(found))
+	for name := range found {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := newObj()
+	for _, name := range names {
+		out.set(name, problemExample(found[name]))
+	}
+	return out
+}
+
+// problemExample is the example of the error e: what the service answers
+// with it, without the members that change with each request. It has the
+// names of the extension members that the catalog knows, and never a value:
+// the document reaches more readers than the callers that get the error.
+func problemExample(e *model.ErrorDef) *obj {
+	ex := newObj()
+	if e.Message != "" {
+		ex.set("summary", e.Message)
+	}
+	if len(e.Extensions) > 0 {
+		names := make([]string, 0, len(e.Extensions))
+		for _, x := range e.Extensions {
+			names = append(names, x.Name)
+		}
+		slices.Sort(names)
+		ex.set("description", "Extension members: "+strings.Join(names, ", ")+".")
+	}
+	value := newObj().set("type", "about:blank").set("title", lang.Title(lang.English, e.Status)).set("status", e.Status)
+	if e.Message != "" {
+		value.set("detail", e.Message)
+	}
+	return ex.set("value", value.set("code", e.Code))
 }
 
 func problemSchema() *obj {
@@ -554,6 +721,13 @@ const (
 const (
 	idempotencyKeyHeader = "Idempotency-Key"
 	replayedHeader       = "Idempotent-Replayed"
+)
+
+// The headers of the dates of an endpoint (//dovela:deprecation,
+// //dovela:sunset), which the runtime sends on its responses.
+const (
+	deprecationHeader = "Deprecation"
+	sunsetHeader      = "Sunset"
 )
 
 // hasHeaderParam reports whether ep binds the header name itself.

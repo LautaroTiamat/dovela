@@ -102,9 +102,31 @@ type routeAuth struct {
 	keyHeader string // canonical API key header
 	keyName   string // the API key header as configured
 	scopes    []string
+	// anyScopes are scopes of which the caller must also hold at least one
+	// (Route.AnyScopes). Empty: no such requirement.
+	anyScopes []string
 }
 
 func (a *routeAuth) secured() bool { return a.key || a.bearer }
+
+// maxAnyScopes bounds Route.AnyScopes, as the analyzer bounds
+// //dovela:anyscope.
+const maxAnyScopes = 16
+
+// grantsAny reports whether p meets the any-of requirement of the route: the
+// route has none, or p holds one of the alternatives.
+func (a *routeAuth) grantsAny(p Principal) bool {
+	if len(a.anyScopes) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(a.anyScopes, p.HasScope)
+}
+
+// missingAny is the reason, for the access log, of a caller that holds none
+// of the alternatives.
+func (a *routeAuth) missingAny() string {
+	return truncateReason("missing one of the scopes " + strings.Join(a.anyScopes, " "))
+}
 
 // resolveAuth checks that a route's schemes can be served by the configured
 // credentials and returns its authentication.
@@ -122,7 +144,7 @@ func (s *Server) resolveAuth(r Route, header string) (*routeAuth, error) {
 	haveKey, haveBearer := len(s.keyring.Load().keys) > 0, s.settings.bearer != nil
 	a := &routeAuth{
 		keyHeader: http.CanonicalHeaderKey(header), keyName: header,
-		scopes: slices.Clone(r.Scopes),
+		scopes: slices.Clone(r.Scopes), anyScopes: slices.Clone(r.AnyScopes),
 	}
 	switch {
 	case wantKey && wantBearer:
@@ -141,11 +163,21 @@ func (s *Server) resolveAuth(r Route, header string) (*routeAuth, error) {
 		}
 		a.bearer = true
 	}
-	if len(a.scopes) > 0 {
+	if len(a.scopes) > 0 || len(a.anyScopes) > 0 {
 		if !wantKey && !wantBearer {
 			return nil, errors.New("dovela: route " + r.ID + ": scopes need apikey or bearer security")
 		}
 		s.scopedRoutes = true
+	}
+	// The generator checks the alternatives; a route built by hand gets the
+	// same checks, since the challenge of a 403 quotes one of them.
+	if len(a.anyScopes) > maxAnyScopes {
+		return nil, errors.New("dovela: route " + r.ID + ": AnyScopes lists " + strconv.Itoa(len(a.anyScopes)) + " scopes; the limit is " + strconv.Itoa(maxAnyScopes))
+	}
+	for _, sc := range a.anyScopes {
+		if !model.ValidScope(sc) {
+			return nil, errors.New("dovela: route " + r.ID + ": invalid scope " + strconv.Quote(sc) + " in AnyScopes")
+		}
 	}
 	return a, nil
 }
@@ -219,6 +251,13 @@ func (s *Server) verifyToken(ctx context.Context, tok string, a *routeAuth, ri *
 			return Principal{}, errInsufficientScope
 		}
 	}
+	if !a.grantsAny(p) {
+		if ri != nil {
+			ri.authErr = a.missingAny()
+			ri.scheme, ri.subject = p.Scheme, p.Subject
+		}
+		return Principal{}, errInsufficientScope
+	}
 	return p, nil
 }
 
@@ -230,7 +269,16 @@ func challenge(h http.Header, a *routeAuth, err error, ri *requestInfo) {
 		// RFC 6750 defines the challenge for bearer tokens only; a named
 		// API key without the scopes gets the 403 alone.
 		if a.bearer {
-			h.Add("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+strings.Join(a.scopes, " ")+`"`)
+			// A set that is enough: every scope of the route and, when it
+			// asks for one of several, the first of them.
+			scope := strings.Join(a.scopes, " ")
+			if len(a.anyScopes) > 0 {
+				if scope != "" {
+					scope += " "
+				}
+				scope += a.anyScopes[0]
+			}
+			h.Add("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+scope+`"`)
 		}
 	case errors.Is(err, errUnauthenticated), errors.Is(err, errInvalidToken):
 		if a.key {
@@ -323,6 +371,13 @@ func (s *Server) checkKey(provided string, a *routeAuth, ri *requestInfo) (Princ
 				}
 				return Principal{}, errInsufficientScope
 			}
+		}
+		if !a.grantsAny(p) {
+			if ri != nil {
+				ri.authErr = a.missingAny()
+				ri.scheme, ri.subject = p.Scheme, p.Subject
+			}
+			return Principal{}, errInsufficientScope
 		}
 	}
 	return p, nil

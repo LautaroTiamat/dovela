@@ -34,6 +34,20 @@ import (
 // optional (explicit presence), so a field the client does not send is
 // absent from the JSON, as it would be over HTTP, and validation of
 // required fields works the same.
+//
+// With Settings.Files, an operation that takes an upload or answers with a
+// file is a streaming method: the upload is the field body of the request, a
+// message with the media type, the name and the content, which the client
+// may send in parts; and the file is the response, a stream of messages with
+// the same three fields. These methods get their message names after every
+// other operation has its own, so publishing them never renames a message
+// that clients already use.
+//
+// With Settings.Events, an operation that sends a stream of events is a
+// server-streaming method, whose messages are an event each: its ID, its name
+// and, typed as the operation's output, its data. Their names come last, after
+// the ones that the operations with files have or would have, so neither
+// setting renames what the other one published.
 
 const (
 	wktEmpty     = "google.protobuf.Empty"
@@ -60,6 +74,9 @@ type contract struct {
 	desc     protoreflect.FileDescriptor
 	files    *protoregistry.Files
 	fieldMap map[protoreflect.FullName][]fieldJSON
+
+	// set are the settings the contract was built for, with their defaults.
+	set Settings
 }
 
 type message struct {
@@ -84,7 +101,29 @@ type method struct {
 	// params maps request fields to parameters; body is the body field.
 	params []paramField
 	body   string
+	// upload: the body is a file, which the client sends as a stream of
+	// request messages. file: the answer is a file, which the server sends as
+	// a stream of response messages. The method is then a streaming one.
+	upload, file bool
+	// events: the answer is a stream of events, a response message each.
+	events bool
 }
+
+// streaming reports whether the method is registered as a stream.
+func (m *method) streaming() bool { return m.upload || m.serverStreams() }
+
+// serverStreams reports whether the server sends a stream of messages.
+func (m *method) serverStreams() bool { return m.file || m.events }
+
+// The fields of the message of a file, in a request (the body of an upload)
+// and in a response. Only a response has the content coding: a request body
+// with one is refused, as over HTTP.
+const (
+	fileData     = "data"
+	fileType     = "content_type"
+	fileName     = "name"
+	fileEncoding = "content_encoding"
+)
 
 type paramField struct {
 	field string
@@ -105,7 +144,43 @@ type builder struct {
 	byPtr    map[*dovela.Schema]string // unnamed object schema → message
 	pending  []func()                  // deferred work
 	imports  map[string]bool
-	errs     []error
+	errs     []messageError
+}
+
+// messageError is what is wrong with a message of the contract.
+type messageError struct {
+	message *message
+	error
+}
+
+// prune leaves out the messages that no method of the contract uses, what is
+// wrong with them, and the imports that only they need.
+func (b *builder) prune() {
+	kept := map[string]bool{}
+	b.imports = map[string]bool{}
+	var keep func(typ string)
+	keep = func(typ string) {
+		if f := wktFiles[typ]; f != "" {
+			b.imports[f] = true
+			return
+		}
+		name := strings.TrimPrefix(typ, b.c.pkg+".")
+		m := b.building[name]
+		if m == nil || kept[name] { // a scalar, or a message already seen
+			return
+		}
+		kept[name] = true
+		for _, f := range m.fields {
+			keep(f.typ)
+			keep(f.mapValue)
+		}
+	}
+	for _, m := range b.c.methods {
+		keep(m.in)
+		keep(m.out)
+	}
+	b.c.messages = slices.DeleteFunc(b.c.messages, func(m *message) bool { return !kept[m.name] })
+	b.errs = slices.DeleteFunc(b.errs, func(e messageError) bool { return !kept[e.message.name] })
 }
 
 var (
@@ -113,8 +188,15 @@ var (
 	identRE   = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 )
 
-// describe builds the contract of the operations.
+// describe builds the contract of the operations with the default settings:
+// the operations that v1.2.0 carries.
 func describe(app dovela.AppInfo, ops []dovela.Operation, pkg, service string) (*contract, error) {
+	return describeFor(app, ops, Settings{Package: pkg, Service: service})
+}
+
+// describeFor builds the contract of the operations that s carries.
+func describeFor(app dovela.AppInfo, ops []dovela.Operation, s Settings) (*contract, error) {
+	pkg, service := s.Package, s.Service
 	if pkg == "" {
 		pkg = defaultPackage(app)
 	}
@@ -127,31 +209,99 @@ func describe(app dovela.AppInfo, ops []dovela.Operation, pkg, service string) (
 	if !identRE.MatchString(service) {
 		return nil, fmt.Errorf("grpcdovela: %q is not a valid service name (UpperCamelCase)", service)
 	}
-	c := &contract{pkg: pkg, service: service, file: strings.ReplaceAll(pkg, ".", "/") + "/service.proto", doc: app.Description}
+	c := &contract{pkg: pkg, service: service, file: strings.ReplaceAll(pkg, ".", "/") + "/service.proto", doc: app.Description, set: s.withDefaults()}
 	b := &builder{c: c, names: map[string]bool{service: true}, named: map[string]string{}, building: map[string]*message{},
 		byPtr: map[*dovela.Schema]string{}, imports: map[string]bool{}}
 
+	// Names are given in passes. A message gets its name when it is first
+	// asked for, and a name that is taken gets a number ("Book2"). The first
+	// pass is the one of v1.2.0, with the operations it carried, in the order
+	// of the manifest: their messages keep the names that clients know. The
+	// operations that a setting adds come after it, whatever their place in
+	// the manifest, so it is always the new message that gets the number: first
+	// the ones with uploads and files, then the ones that stream events.
+	//
+	// The streams of events also stay clear of the names that uploads and files
+	// would take: with Events alone, those operations are described too, and
+	// left out at the end (prune). Turning Files on later then renames nothing.
 	methods := map[string]string{}
-	for _, op := range ops {
-		if op.Stream || len(op.FileTypes) > 0 || len(op.UploadTypes) > 0 {
-			continue // only HTTP carries the streams of events, files and uploads
-		}
+	byOp := make([]*method, len(ops))
+	add := func(i int, hidden bool) error {
+		op := ops[i]
 		name := pascal(op.ID)
 		if prev, ok := methods[name]; ok {
-			return nil, fmt.Errorf("grpcdovela: operations %s and %s both become the method %s", prev, op.ID, name)
+			if hidden {
+				return nil // Files cannot be turned on: there is no name to keep
+			}
+			return fmt.Errorf("grpcdovela: operations %s and %s both become the method %s", prev, op.ID, name)
 		}
-		methods[name] = op.ID
-		m := &method{name: name, op: op, doc: joinDoc(op.Summary, op.Description)}
+		m := &method{name: name, op: op, doc: joinDoc(op.Summary, op.Description), upload: len(op.UploadTypes) > 0, file: len(op.FileTypes) > 0, events: op.Stream}
 		m.in = b.requestMessage(m)
 		m.out = b.responseMessage(m)
-		c.methods = append(c.methods, m)
+		if !hidden {
+			methods[name] = op.ID
+			byOp[i] = m
+		}
+		return nil
 	}
-	for len(b.pending) > 0 {
-		next := b.pending[0]
-		b.pending = b.pending[1:]
-		next()
+	drain := func() {
+		for len(b.pending) > 0 {
+			next := b.pending[0]
+			b.pending = b.pending[1:]
+			next()
+		}
 	}
-	if err := errors.Join(b.errs...); err != nil {
+	withFiles := s
+	withFiles.Files = true
+	var files, hidden, events []int
+	for i, op := range ops {
+		switch {
+		case op.Stream:
+			if s.carries(op) {
+				events = append(events, i)
+			}
+		case len(op.FileTypes) > 0 || len(op.UploadTypes) > 0:
+			if s.carries(op) {
+				files = append(files, i)
+			} else if s.Events && withFiles.carries(op) {
+				hidden = append(hidden, i)
+			}
+		default:
+			if err := add(i, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	drain()
+	for _, i := range files {
+		if err := add(i, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, i := range hidden {
+		_ = add(i, true)
+	}
+	drain()
+	for _, i := range events {
+		if err := add(i, false); err != nil {
+			return nil, err
+		}
+	}
+	drain()
+	// The service lists its methods in the order of the manifest.
+	for _, m := range byOp {
+		if m != nil {
+			c.methods = append(c.methods, m)
+		}
+	}
+	if len(hidden) > 0 {
+		b.prune()
+	}
+	var errs []error
+	for _, e := range b.errs {
+		errs = append(errs, e.error)
+	}
+	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	for f := range b.imports {
@@ -272,7 +422,7 @@ func (b *builder) number(msg *message) {
 	for _, f := range byName {
 		n := fieldNumber(f.json, 0)
 		if g := used[n]; g != nil {
-			b.errs = append(b.errs, fmt.Errorf("grpcdovela: message %s: the fields %q and %q get the same field number (%d); rename one of them", msg.name, g.json, f.json, n))
+			b.errs = append(b.errs, messageError{msg, fmt.Errorf("grpcdovela: message %s: the fields %q and %q get the same field number (%d); rename one of them", msg.name, g.json, f.json, n)})
 			continue
 		}
 		f.number, used[n] = n, f
@@ -297,7 +447,7 @@ func (b *builder) full(name string) string { return b.c.pkg + "." + name }
 func (b *builder) addField(m *message, f *field) {
 	for _, g := range m.fields {
 		if g.name == f.name {
-			b.errs = append(b.errs, fmt.Errorf("grpcdovela: message %s: %q and %q both become the field %s", m.name, g.json, f.json, f.name))
+			b.errs = append(b.errs, messageError{m, fmt.Errorf("grpcdovela: message %s: %q and %q both become the field %s", m.name, g.json, f.json, f.name)})
 			return
 		}
 	}
@@ -316,7 +466,17 @@ func (b *builder) requestMessage(m *method) string {
 		b.addField(msg, f)
 		m.params = append(m.params, paramField{field: f.name, param: p})
 	}
-	if m.op.Body != nil {
+	switch {
+	case m.upload:
+		// The body is a file, not JSON: m.body stays empty.
+		msg.doc = "The request of " + m.name + ": its parameters and the file that it takes as its body.\n" +
+			"Send the parameters, the media type and the name in the first message. Send the content in the\n" +
+			"first message, or in parts in the messages that follow: only \"body.data\" of those is read."
+		f := &field{name: "body", json: "body", doc: "The file."}
+		f.typ = b.full(b.fileMessage(msg.name+"Body", "The file that "+m.name+" takes as its body.",
+			"The content of the file, or a part of it. The parts are joined in order.", "The name of the file. Optional.", "", m.op.UploadTypes))
+		b.addField(msg, f)
+	case m.op.Body != nil:
 		f := &field{name: "body", json: "body", doc: "The request body."}
 		b.setType(f, m.op.Body, msg.name+"Body")
 		b.addField(msg, f)
@@ -326,9 +486,31 @@ func (b *builder) requestMessage(m *method) string {
 	return b.full(msg.name)
 }
 
+// fileMessage builds the message of a file: its content, or a part of it,
+// its media type (one of types), its name and, with encodingDoc, its content
+// coding. It returns the name of the message.
+func (b *builder) fileMessage(name, doc, dataDoc, nameDoc, encodingDoc string, types []string) string {
+	msg := b.newMessage(name, doc)
+	b.addField(msg, &field{name: fileData, json: fileData, typ: "bytes", doc: dataDoc})
+	b.addField(msg, &field{name: fileType, json: fileType, typ: "string", doc: "The media type of the file. One of: " + strings.Join(types, ", ") + "."})
+	b.addField(msg, &field{name: fileName, json: fileName, typ: "string", doc: nameDoc})
+	if encodingDoc != "" {
+		b.addField(msg, &field{name: fileEncoding, json: fileEncoding, typ: "string", doc: encodingDoc})
+	}
+	b.number(msg)
+	return msg.name
+}
+
 func (b *builder) responseMessage(m *method) string {
 	out := m.op.Output
 	switch {
+	case m.events:
+		return b.full(b.eventMessage(m))
+	case m.file:
+		return b.full(b.fileMessage(m.name+"Response", "The file that "+m.name+" answers with. The first message holds the media type and the name.\n"+
+			"Each message holds a part of the content: join them in order. The file is complete when the\ncall ends with OK.",
+			"A part of the content of the file.", "The name of the file, when it has one.",
+			"The content coding of the file (as the Content-Encoding header of HTTP), such as gzip, when the\ncontent is encoded: decode the joined content with it. Empty for content that is not encoded.", m.op.FileTypes))
 	case out == nil:
 		b.imports[wktFiles[wktEmpty]] = true
 		return wktEmpty
@@ -349,6 +531,24 @@ func (b *builder) responseMessage(m *method) string {
 	b.addField(msg, f)
 	b.number(msg)
 	return b.full(msg.name)
+}
+
+// eventMessage builds the message of a method that streams events.
+func (b *builder) eventMessage(m *method) string {
+	msg := b.newMessage(m.name+"Event", "What the stream of "+m.name+" sends. A message with \"data\" is an event, and \"event\"\n"+
+		"is its name (\"message\" when it has none). A message with only \"id\" is a\n"+
+		"position to resume from. A message with the event \""+resetEvent+"\" tells\n"+
+		"that events were lost: load the state again. A message without fields is a\n"+
+		"heartbeat: ignore it.")
+	b.addField(msg, &field{name: eventID, json: eventID, typ: "string", doc: "The position of the event. Send the last one received to resume."})
+	b.addField(msg, &field{name: eventName, json: eventName, typ: "string", doc: "The name of the event."})
+	if m.op.Output != nil {
+		f := &field{name: eventData, json: eventData, doc: "The data of the event."}
+		b.setType(f, m.op.Output, msg.name+"Data")
+		b.addField(msg, f)
+	}
+	b.number(msg)
+	return msg.name
 }
 
 // namedMessage returns the message of a named object type, building it on
@@ -506,8 +706,16 @@ func (c *contract) build() error {
 	}
 	sd := &descriptorpb.ServiceDescriptorProto{Name: ptr(c.service)}
 	for _, m := range c.methods {
-		sd.Method = append(sd.Method, &descriptorpb.MethodDescriptorProto{Name: ptr(m.name), InputType: ptr("." + m.in), OutputType: ptr("." + m.out),
-			Options: deprecated(m.op.Deprecated)})
+		mp := &descriptorpb.MethodDescriptorProto{Name: ptr(m.name), InputType: ptr("." + m.in), OutputType: ptr("." + m.out),
+			Options: deprecated(m.op.Deprecated)}
+		// Set only when true: a unary method is described as before.
+		if m.upload {
+			mp.ClientStreaming = ptr(true)
+		}
+		if m.serverStreams() {
+			mp.ServerStreaming = ptr(true)
+		}
+		sd.Method = append(sd.Method, mp)
 	}
 	fd.Service = []*descriptorpb.ServiceDescriptorProto{sd}
 

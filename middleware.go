@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 	"github.com/LautaroTiamat/dovela/internal/jsonopt"
 	"github.com/LautaroTiamat/dovela/internal/kinds"
@@ -103,6 +102,12 @@ type requestInfo struct {
 	logMu               sync.Mutex
 	logAttrs            []slog.Attr
 	logDrop, logDropKey string
+	// opts are the options of the route that took the request (routeopts.go);
+	// nil before a route takes it.
+	opts *routeOptions
+	// limit names the limit that refused the request with a 429, for the
+	// access log.
+	limit string
 }
 
 func info(ctx context.Context) *requestInfo {
@@ -305,9 +310,8 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			// Calls from transports without a network peer (Server.Invoke
 			// with no RemoteAddr) have no address to limit.
 			if limiter != nil && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && (inv == nil || !inv.internal) {
-				if ok, retry := s.allow(r.Context(), limiter, clientkey.Of(ri.ip)); !ok {
-					hdr.Set("Retry-After", strconv.Itoa(retry))
-					s.writeError(sw, r, errRateLimited)
+				if ok, retry := s.allow(r.Context(), limiter, s.clientKey(ri.ip)); !ok {
+					s.refuseRate(sw, r, "ip", retry)
 					return
 				}
 			}
@@ -648,6 +652,15 @@ func corsExposeHeaders(m *model.Manifest) string {
 				seen["Accept"] = true
 				declared = append(declared, "Accept")
 			}
+			// The dates of an endpoint (//dovela:deprecation, //dovela:sunset).
+			if ep.Deprecation != "" && !seen["Deprecation"] {
+				seen["Deprecation"] = true
+				declared = append(declared, "Deprecation")
+			}
+			if ep.Sunset != "" && !seen["Sunset"] {
+				seen["Sunset"] = true
+				declared = append(declared, "Sunset")
+			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
 					if c := http.CanonicalHeaderKey(h.Name); !seen[c] {
@@ -701,6 +714,9 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	}
 	if ri.clientCert != nil {
 		attrs = append(attrs, slog.String("client_cert", certSubject(ri.clientCert)))
+	}
+	if ri.limit != "" {
+		attrs = append(attrs, slog.String("limit", ri.limit))
 	}
 	if ri.stream != nil {
 		attrs = append(attrs, streamAttrs(ri.stream)...)

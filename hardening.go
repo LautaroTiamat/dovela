@@ -103,11 +103,13 @@ func (s *Server) startupWarnings() {
 	s.runtimeWarnings()
 	s.flagWarnings()
 	s.responseWarnings()
+	s.limitWarnings()
+	s.rateWarnings()
 	if st.auditUserAgent && !s.auditing() {
 		st.logger.Warn("dovela: AUDIT_USER_AGENT is set, but the audit log is off: turn it on with AUDIT_LOG or WithAuditSink")
 	}
 	if !s.scopedRoutes && slices.ContainsFunc(s.keyring.Load().keys, func(k keyEntry) bool { return len(k.scopes) > 0 }) {
-		st.logger.Warn("dovela: scopes on named API keys restrict nothing: no endpoint declares //dovela:scope, so every key may call every endpoint that accepts API keys")
+		st.logger.Warn("dovela: scopes on named API keys restrict nothing: no endpoint declares //dovela:scope or //dovela:anyscope, so every key may call every endpoint that accepts API keys")
 	}
 	for _, p := range st.trustedProxies {
 		if wideProxy(p) {

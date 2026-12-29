@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"go/token"
 	"go/types"
 	"regexp"
 	"sort"
@@ -30,10 +31,25 @@ type imports struct {
 	real   map[string]string // the name each package declares
 	taken  map[string]bool
 	std    map[string]bool
+	// avoid are names that no package gets in this file, besides the reserved
+	// ones: predeclared identifiers that the file uses (see generator.settled).
+	avoid map[string]bool
+	// needed is where the application first makes each package necessary:
+	// the declaration of a type that generated code names, or a constructor
+	// that it calls. A refused import is reported there (DOV140).
+	needed map[string]token.Pos
 }
 
 func newImports(self string) *imports {
-	return &imports{self: self, byPath: map[string]string{}, real: map[string]string{}, taken: map[string]bool{}, std: map[string]bool{}}
+	return &imports{self: self, byPath: map[string]string{}, real: map[string]string{}, taken: map[string]bool{}, std: map[string]bool{}, needed: map[string]token.Pos{}}
+}
+
+// need remembers that the declaration at pos makes the package path
+// necessary, when nothing did before.
+func (im *imports) need(path string, pos token.Pos) {
+	if _, ok := im.needed[path]; !ok && pos.IsValid() {
+		im.needed[path] = pos
+	}
 }
 
 // add registers path under a preferred name and returns the name to use.
@@ -50,7 +66,7 @@ func (im *imports) add(path, name string) string {
 		base = "pkg" + base
 	}
 	n := base
-	for i := 2; im.taken[n] || isReserved(n); i++ {
+	for i := 2; im.taken[n] || isReserved(n) || im.avoid[n]; i++ {
 		n = base + strconv.Itoa(i)
 	}
 	im.byPath[path], im.real[path] = n, name
@@ -68,7 +84,51 @@ func (im *imports) qualifier(p *types.Package) string {
 
 // typ renders t with package names from this import set.
 func (im *imports) typ(t types.Type) string {
+	im.needTypes(t, map[types.Type]bool{})
 	return types.TypeString(t, im.qualifier)
+}
+
+// needTypes records the declaration of every named type that rendering t
+// names.
+func (im *imports) needTypes(t types.Type, seen map[types.Type]bool) {
+	if t == nil || seen[t] {
+		return
+	}
+	seen[t] = true
+	switch x := t.(type) {
+	case *types.Alias:
+		if o := x.Obj(); o.Pkg() != nil {
+			im.need(o.Pkg().Path(), o.Pos())
+		}
+		for i := 0; i < x.TypeArgs().Len(); i++ {
+			im.needTypes(x.TypeArgs().At(i), seen)
+		}
+	case *types.Named:
+		if o := x.Obj(); o.Pkg() != nil {
+			im.need(o.Pkg().Path(), o.Pos())
+		}
+		for i := 0; i < x.TypeArgs().Len(); i++ {
+			im.needTypes(x.TypeArgs().At(i), seen)
+		}
+	case *types.Pointer:
+		im.needTypes(x.Elem(), seen)
+	case *types.Slice:
+		im.needTypes(x.Elem(), seen)
+	case *types.Array:
+		im.needTypes(x.Elem(), seen)
+	case *types.Map:
+		im.needTypes(x.Key(), seen)
+		im.needTypes(x.Elem(), seen)
+	case *types.Chan:
+		im.needTypes(x.Elem(), seen)
+	case *types.Signature:
+		for i := 0; i < x.Params().Len(); i++ {
+			im.needTypes(x.Params().At(i).Type(), seen)
+		}
+		for i := 0; i < x.Results().Len(); i++ {
+			im.needTypes(x.Results().At(i).Type(), seen)
+		}
+	}
 }
 
 // block renders the import declaration.

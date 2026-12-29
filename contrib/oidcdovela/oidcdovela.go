@@ -2,7 +2,8 @@
 // any OpenID Connect provider: Keycloak, Red Hat build of Keycloak, Microsoft
 // Entra ID, Auth0, Okta, Google, AWS Cognito, Zitadel, Authentik… It checks
 // signed JWT access tokens locally, with the provider's published keys, and
-// never calls the provider per request.
+// never calls the provider per request, unless token introspection is turned
+// on for tokens that are not JWTs (OIDC_INTROSPECTION_URL, RFC 7662).
 //
 // It is off until OIDC_ISSUER is set:
 //
@@ -23,13 +24,27 @@
 //
 // A token is accepted when its signature verifies with a key of the
 // provider (asymmetric algorithms only: RS*, PS*, ES*, EdDSA), its iss is
-// the issuer, its aud contains one of the audiences, and exp (required), nbf
-// and iat hold within the clock skew. Keys are fetched from the discovery
-// document (or OIDC_JWKS_URL), cached for an hour, and fetched again for an
-// unknown key ID at most every ten seconds, so forged tokens cannot make the
-// service hammer the provider. The discovery document is read again with the
-// hourly fetch, so a provider that moves its keys is followed. Redirects that
-// would leave https are refused.
+// the issuer, its aud (or the claim of OIDC_AUDIENCE_CLAIM) contains one of
+// the audiences, and exp (required), nbf and iat hold within the clock skew.
+// Keys are fetched from the discovery document (or OIDC_JWKS_URL), cached for
+// an hour, and fetched again for an unknown key ID at most every ten seconds,
+// so forged tokens cannot make the service hammer the provider. The discovery
+// document is read again with the hourly fetch, so a provider that moves its
+// keys is followed. Redirects that would leave https are refused.
+//
+// More providers can be accepted with OIDC_EXTRA_ISSUERS (other realms or
+// tenants, a new provider during a migration): the issuer of a token is
+// chosen from its iss before any key is used, each issuer has its own keys,
+// and the subject of a token of an extra issuer is "<issuer>#<subject>".
+// Only the tokens of OIDC_ISSUER keep their subject as it is, so the
+// provider whose subjects the application has stored must stay OIDC_ISSUER.
+// WithTokenCheck adds a check of your own that every accepted token must
+// pass, such as a list of revoked tokens.
+//
+// For the calls the service itself makes, NewTokenSource obtains access
+// tokens with the client credentials grant (ClientSettings, OIDC_CLIENT_*)
+// and keeps the current one until shortly before it expires; its Credentials
+// method has the type of messaging.Route.Credentials.
 //
 // The package also signs people in to the docs UI with the provider
 // (single sign-on, the authorization code flow with PKCE), so each reader
@@ -46,6 +61,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -62,10 +78,28 @@ type Settings struct {
 	// iss. The discovery document is read from
 	// Issuer/.well-known/openid-configuration.
 	Issuer string `env:"OIDC_ISSUER"`
+	// ExtraIssuers are more providers whose tokens are accepted, comma
+	// separated: other realms or tenants, or a new provider during a
+	// migration. Each follows the rules of Issuer and is discovered at its own
+	// address. They share every other setting: each of them can issue a token
+	// with any audience and any scope this API accepts, so list only providers
+	// you trust as much as Issuer.
+	//
+	// The subject of their tokens is "<issuer>#<subject>"; only the tokens of
+	// Issuer keep theirs. The provider whose subjects the application has
+	// stored must therefore stay Issuer: moving it to this list, with another
+	// provider as Issuer, changes the subject of the users of both. Two
+	// spellings of one provider (a final "/", the case of the host, the
+	// default port) are refused.
+	ExtraIssuers []string `env:"OIDC_EXTRA_ISSUERS"`
 	// Audience lists the accepted values of aud, comma separated; a token
 	// must name at least one. Required: it keeps tokens issued for other
 	// applications of the same provider out.
 	Audience []string `env:"OIDC_AUDIENCE"`
+	// AudienceClaim is the claim compared with Audience instead of aud, for
+	// providers whose access tokens carry no aud: client_id for AWS Cognito.
+	// Empty means aud. A dot walks into objects, as in ScopesClaim.
+	AudienceClaim string `env:"OIDC_AUDIENCE_CLAIM"`
 	// JWKSURL is where the signing keys are, instead of discovery. Useful
 	// when the service reaches the provider at another address than the
 	// issuer (a cluster-internal URL).
@@ -95,6 +129,19 @@ type Settings struct {
 	// CAFile is a PEM file with the certificate authorities of the
 	// provider, added to the system ones (a corporate or cluster CA).
 	CAFile string `env:"OIDC_CA_FILE"`
+	// IntrospectionURL is the token introspection endpoint of the provider
+	// (RFC 7662). Setting it makes the verifier accept tokens that are not
+	// JWTs by asking the provider; JWTs are still verified locally.
+	IntrospectionURL string `env:"OIDC_INTROSPECTION_URL"`
+	// IntrospectionClientID and IntrospectionClientSecret authenticate the
+	// service to the endpoint (client_secret_basic). Both or neither. They
+	// have no effect without IntrospectionURL.
+	IntrospectionClientID     string `env:"OIDC_INTROSPECTION_CLIENT_ID"`
+	IntrospectionClientSecret string `env:"OIDC_INTROSPECTION_CLIENT_SECRET" secret:"true"`
+	// IntrospectionCache is how long an answer of the provider is reused,
+	// and so how long a revoked token may keep working: 1s to 5m. Zero means
+	// the default, 10s. Never past the token's exp.
+	IntrospectionCache time.Duration `env:"OIDC_INTROSPECTION_CACHE" default:"10s"`
 	// Docs configure single sign-on to the docs UI (DOCS_OIDC_*), off while
 	// DOCS_OIDC_CLIENT_ID is unset. It shares the algorithms, clock skew,
 	// timeout and CA file above, and works with or without bearer tokens.
@@ -103,6 +150,9 @@ type Settings struct {
 
 // Enabled reports whether token verification is configured.
 func (s Settings) Enabled() bool { return s.Issuer != "" }
+
+// maxClaimName bounds OIDC_AUDIENCE_CLAIM.
+const maxClaimName = 128
 
 // asymmetric are the signature algorithms a provider's public keys verify.
 var asymmetric = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
@@ -146,6 +196,14 @@ func (s Settings) check(st dovela.Settings, service bool) error {
 		if len(s.Audience) == 0 {
 			errs = append(errs, msg("OIDC_AUDIENCE is required with OIDC_ISSUER: the value of aud in this API's tokens", "OIDC_AUDIENCE es obligatoria con OIDC_ISSUER: el valor de aud en los tokens de esta API"))
 		}
+		// The settings added after v1.2.0 are checked only here, while bearer
+		// tokens are on: a variable of a feature that is off never stops the
+		// service (Setup logs a warning instead).
+		if s.AudienceClaim != "" && (!claimPath(s.AudienceClaim) || len(s.AudienceClaim) > maxClaimName) {
+			errs = append(errs, msg("OIDC_AUDIENCE_CLAIM is a claim name, with dots between levels, of at most 128 bytes", "OIDC_AUDIENCE_CLAIM es un nombre de claim, con puntos entre niveles, de 128 bytes como máximo"))
+		}
+		errs = append(errs, s.checkExtraIssuers(production, msg)...)
+		errs = append(errs, s.checkIntrospection(production, msg)...)
 	}
 	if len(s.Algorithms) == 0 {
 		errs = append(errs, msg("OIDC_ALGORITHMS cannot be empty", "OIDC_ALGORITHMS no puede estar vacía"))
@@ -213,6 +271,9 @@ func (s Settings) withDefaults() Settings {
 	if s.HTTPTimeout == 0 {
 		s.HTTPTimeout = 10 * time.Second
 	}
+	if s.IntrospectionCache == 0 {
+		s.IntrospectionCache = defaultIntrospectionCache
+	}
 	if len(s.Docs.Scopes) == 0 {
 		s.Docs.Scopes = []string{"openid", "profile", "email"}
 	}
@@ -233,7 +294,14 @@ func (s Settings) withDefaults() Settings {
 // With s.Docs enabled (DOCS_OIDC_CLIENT_ID), Setup also turns on single
 // sign-on to the docs UI (NewDocsSignIn, dovela.WithDocsSignIn), with or
 // without bearer tokens; it returns a nil Verifier when only the docs are on.
+//
+// With OIDC_EXTRA_ISSUERS, the keys of every issuer are loaded at start, at
+// the same time; the readiness check reports those of OIDC_ISSUER only. A
+// variable of bearer tokens that is set while they are off (no OIDC_ISSUER),
+// or of introspection while it is off (no OIDC_INTROSPECTION_URL), has no
+// effect and is reported with a warning.
 func Setup(svc *dovela.Service, s Settings, opts ...Option) (*Verifier, error) {
+	s.warnIgnored(svc.Logger)
 	if !s.Enabled() && !s.Docs.Enabled() {
 		return nil, nil
 	}
@@ -259,9 +327,60 @@ func Setup(svc *dovela.Service, s Settings, opts ...Option) (*Verifier, error) {
 	svc.Use(dovela.WithBearer(v.Verify), dovela.WithHealthCheck("oidc", v.Ready))
 	ctx, cancel := context.WithTimeout(svc.Context(), v.s.HTTPTimeout)
 	defer cancel()
-	if _, err := v.keySet(ctx, false); err != nil {
-		svc.Logger.Warn("oidcdovela: the provider's keys could not be loaded yet; tokens get 503 until they are", "issuer", s.Issuer, "error", err)
+	if len(v.extra) == 0 {
+		if _, err := v.keySet(ctx, false); err != nil {
+			svc.Logger.Warn("oidcdovela: the provider's keys could not be loaded yet; tokens get 503 until they are", "issuer", s.Issuer, "error", err)
+		}
+		svc.Logger.Info("oidcdovela: bearer tokens on", "issuer", s.Issuer, "audience", strings.Join(s.Audience, ","))
+	} else {
+		for _, f := range v.loadAll(ctx) {
+			svc.Logger.Warn("oidcdovela: the provider's keys could not be loaded yet; tokens get 503 until they are", "issuer", f.issuer, "error", f.err)
+		}
+		// The issuers by name: they hold no credentials (checkURL), and the
+		// list of trusted providers belongs in the log of every deploy.
+		svc.Logger.Info("oidcdovela: bearer tokens on", "issuer", s.Issuer, "audience", strings.Join(s.Audience, ","), "extra_issuers", strings.Join(s.ExtraIssuers, ","))
 	}
-	svc.Logger.Info("oidcdovela: bearer tokens on", "issuer", s.Issuer, "audience", strings.Join(s.Audience, ","))
+	if v.intro != nil {
+		svc.Logger.Info("oidcdovela: token introspection on", "url", v.s.IntrospectionURL)
+		if v.s.IntrospectionClientID == "" {
+			svc.Logger.Warn("oidcdovela: token introspection without OIDC_INTROSPECTION_CLIENT_ID: the requests carry no credentials of their own")
+		}
+	}
 	return v, nil
+}
+
+// warnIgnored logs the variables added after v1.2.0 that are set while their
+// feature is off: they have no effect, and never stop the service. Names
+// only, never values.
+func (s Settings) warnIgnored(log *slog.Logger) {
+	if log == nil {
+		return
+	}
+	var set []string
+	if !s.Enabled() {
+		if s.AudienceClaim != "" {
+			set = append(set, "OIDC_AUDIENCE_CLAIM")
+		}
+		if len(s.ExtraIssuers) > 0 {
+			set = append(set, "OIDC_EXTRA_ISSUERS")
+		}
+		if s.IntrospectionURL != "" {
+			set = append(set, "OIDC_INTROSPECTION_URL")
+		}
+		if len(set) > 0 {
+			log.Warn("oidcdovela: "+set[0]+" is set without OIDC_ISSUER and has no effect; bearer tokens are off", "variables", strings.Join(set, ","))
+		}
+	}
+	if s.IntrospectionURL == "" {
+		set = nil
+		if s.IntrospectionClientID != "" {
+			set = append(set, "OIDC_INTROSPECTION_CLIENT_ID")
+		}
+		if s.IntrospectionClientSecret != "" {
+			set = append(set, "OIDC_INTROSPECTION_CLIENT_SECRET")
+		}
+		if len(set) > 0 {
+			log.Warn("oidcdovela: "+set[0]+" is set without OIDC_INTROSPECTION_URL and has no effect; introspection is off", "variables", strings.Join(set, ","))
+		}
+	}
 }

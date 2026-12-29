@@ -692,3 +692,19 @@ func TestSimulateAsConsoleGolden(t *testing.T) {
 		{"sso-as.es.notes.get", []string{"docs-sim", "docs-as"}, "es", "notes.get"},
 	})
 }
+
+// A simulation holds the scopes of its route and only the first of the
+// alternatives, never the later ones, which may be more privileged.
+func TestSimulationPrincipalAnyScopes(t *testing.T) {
+	a := &routeAuth{scopes: []string{"orders"}, anyScopes: []string{"orders:read", "orders:admin"}}
+	p := simulationPrincipal(a)
+	if !slices.Equal(p.Scopes, []string{"orders", "orders:read"}) || !a.grantsAny(p) {
+		t.Errorf("scopes %v", p.Scopes)
+	}
+	if !slices.Equal(a.scopes, []string{"orders"}) {
+		t.Errorf("the scopes of the route changed: %v", a.scopes)
+	}
+	if p := simulationPrincipal(&routeAuth{}); len(p.Scopes) != 0 {
+		t.Errorf("scopes %v on a route without them", p.Scopes)
+	}
+}

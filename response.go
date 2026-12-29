@@ -253,57 +253,59 @@ func (w *statusWriter) finish() {
 // they held some would wait for each other, and all be refused after their
 // handlers ran. A body that can still be read keeps its room, and counts
 // toward the response as it does toward a file (reserveFile).
+//
+// On a route with extended limits the response takes room in their share as
+// well, as a file does (reserveFile): at most the whole share, and its true
+// size from the budget.
 func (s *Server) reserveResponse(ctx context.Context, n int64) (release func(), err error) {
 	b := s.bodies
 	if b == nil || n <= 0 {
 		return func() {}, nil
 	}
 	n = min(n, b.max)
-	held := func() func() {
+	share, fromShare := s.shareOf(ctx), int64(0)
+	if share != nil {
+		fromShare = min(n, share.max)
+	}
+	held := func(fromShare, n int64) func() {
 		return func() {
-			b.give(n)
+			giveEach(share, b, fromShare, n)
 			memWatch.bodies.Add(-n)
 		}
 	}
-	need := n
 	if ri := info(ctx); ri != nil && ri.body != nil && ri.body.held > 0 {
 		g := ri.body
+		have, haveShare := g.held, int64(0)
+		if g.share != nil {
+			haveShare = have // the body took the same from both
+		}
 		if !g.done() {
-			need -= g.held // still being read: it keeps its room
-			if need <= 0 {
+			// Still being read: it keeps its room.
+			n, fromShare = n-have, max(fromShare-haveShare, 0)
+			if n <= 0 {
 				return func() {}, nil
 			}
 		} else {
-			have := g.held
 			g.held = 0 // the response owns that room from here on
-			switch {
-			case have >= n:
-				b.give(have - n)
+			moreShare, more := max(fromShare-haveShare, 0), max(n-have, 0)
+			if moreShare == 0 && more == 0 || takeEach(ctx, share, b, moreShare, more, 0) == nil {
+				giveEach(g.share, b, max(haveShare-fromShare, 0), max(have-n, 0))
 				memWatch.bodies.Add(n - have)
-				return held(), nil
-			case b.take(ctx, n-have, 0) == nil:
-				memWatch.bodies.Add(n - have)
-				return held(), nil
+				return held(fromShare, n), nil
 			}
-			b.give(have)
+			giveEach(g.share, b, haveShare, have)
 			memWatch.bodies.Add(-have)
 		}
 	}
-	if err := b.take(ctx, need, s.settings.responseWait); err != nil {
+	if err := takeEach(ctx, share, b, fromShare, n, s.settings.responseWait); err != nil {
 		if errors.Is(err, errNoRoom) {
 			memWatch.refused.Add(1)
 			return nil, ErrOverloaded
 		}
 		return nil, err
 	}
-	memWatch.bodies.Add(need)
-	if need == n {
-		return held(), nil
-	}
-	return func() {
-		b.give(need)
-		memWatch.bodies.Add(-need)
-	}, nil
+	memWatch.bodies.Add(n)
+	return held(fromShare, n), nil
 }
 
 // bodyStatus reports whether a response with the status carries a body that

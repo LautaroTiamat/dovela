@@ -25,7 +25,8 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
   "simulation": { "disabled": false },
   "database": { "outages": true, "conflicts": true },
   "resilience": { "breakers": true, "overload": true },
-  "http": { "idempotency": true }
+  "http": { "idempotency": true },
+  "schemas": { "responseRequired": true, "responseNullable": true, "errorExamples": true }
 }
 ```
 
@@ -44,6 +45,9 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
 | `resilience.breakers` | Genera un circuit breaker alrededor de cada llamada a un puerto de salida. También documenta `503 dependency_unavailable` en los endpoints que llaman a un puerto de salida. Consulta [RESILIENCE.md](RESILIENCE.md). Desactivado por defecto. Cuando está desactivado, el código generado no cambia. |
 | `resilience.overload` | Documenta `503 overloaded` en cada endpoint. Úsalo en los servicios que configuran `HTTP_MAX_IN_FLIGHT` o que se ejecutan con un límite de memoria, porque la guarda de memoria también devuelve esta respuesta. Solo cambia la documentación. Desactivado por defecto. |
 | `http.idempotency` | Documenta la cabecera `Idempotency-Key` en cada endpoint `POST` y `PATCH` que la acepta. También documenta la cabecera de respuesta `Idempotent-Replayed` y los errores `400 invalid_idempotency_key`, `409 idempotency_in_progress`, `422 idempotency_key_reused` y `503 dependency_unavailable`. Actívalo cuando el servicio se ejecuta con `HTTP_IDEMPOTENCY` activada (consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#en-la-documentación-y-en-openapi)). Solo cambia la documentación. Desactivado por defecto. |
+| `schemas.responseRequired` | Enumera como obligatorias, en los tipos struct que el servicio solo envía, todas las propiedades que siempre se escriben. Consulta [Campos obligatorios y anulables de las respuestas](#campos-obligatorios-y-anulables-de-las-respuestas). Solo cambia la documentación. Desactivado por defecto. |
+| `schemas.responseNullable` | Indica, en los mismos tipos, exactamente qué propiedades pueden ser `null`: una lista o un mapa nil se envía como `null`. Solo cambia la documentación. Desactivado por defecto. |
+| `schemas.errorExamples` | Agrega al documento OpenAPI un ejemplo de cada código de error de cada respuesta, y enumera en el catálogo de errores los nombres de las [extensiones](#extensiones-de-error) de cada error. Solo cambia la documentación. Desactivado por defecto. |
 
 Los campos desconocidos se rechazan. Así se evita que una errata desactive una configuración sin aviso. El archivo se comprueba antes que nada, y sus problemas se informan como DOV001. El archivo debe cumplir estas reglas:
 
@@ -144,6 +148,8 @@ Se aplican estas reglas:
 - Un documento sin extensiones no tiene el miembro `extensions`.
 
 Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
+
+Con `schemas.errorExamples` en `dovela.json`, el catálogo de errores de la documentación enumera los nombres de las extensiones de cada error, y el ejemplo del error en OpenAPI los nombra. El analizador encuentra un nombre cuando es una constante y `WithExtension` se llama sobre una variable de error o sobre un constructor de `fault`, también después de otros métodos como `WithDetail`. No encuentra un nombre que se fija sobre una variable local o sobre el parámetro de una función auxiliar. Los valores nunca se registran, tampoco cuando son constantes. El manifiesto y el documento OpenAPI llegan a todos los lectores de la documentación, y un valor puede ser una dirección interna u otro detalle que solo deberían ver quienes llaman al endpoint.
 
 ## Puertos
 
@@ -263,7 +269,7 @@ La entrada es un tipo struct con nombre, pasado por valor. El tipo del handler, 
 - El **método** es `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` u `OPTIONS`. No importa si está en mayúsculas o en minúsculas.
 - La **ruta** usa los patrones de `net/http`. Estos incluyen `{id}`, `{path...}` (solo como último segmento) y `{$}` (solo al final). Un comodín debe ocupar un segmento entero, y su nombre debe ser un identificador de Go. No se admiten espacios, `?` ni `#`.
 - La **primera oración** del comentario de documentación se convierte en el resumen, sin el nombre del método al principio. Por ejemplo, `GetBook devuelve un libro.` da `Devuelve un libro.` El resto del comentario se convierte en la descripción. Las líneas en blanco separan párrafos.
-- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. Hay dos excepciones. Los valores de `Vary` se agregan a los propios del framework, así que se mantienen los valores que este necesita. `Content-Type` y `Content-Length` siempre describen el cuerpo JSON, así que los valores que fija el handler se reemplazan (DOV115). Para enviar otro tipo de contenido, devuelve un [archivo](#archivos). Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Una respuesta así se envía sin el `Content-Length` que fija el handler, porque no la sigue ningún cuerpo. Un `304` lo mantiene, porque allí puede describir la representación. Un `Status` menor que 200 o mayor que 999 no es un estado HTTP final: el cliente recibe `500 internal_error`, y el log dice por qué. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
+- El **estado por defecto** es 204 cuando el handler no tiene salida, 201 para los métodos `POST` llamados `Create…` y 200 en todos los demás casos. Un stream de eventos siempre responde con 200, y un WebSocket con 101. Puedes cambiar el valor por defecto con `//dovela:status 202`. Con 204 o 205, la salida no se envía. Para elegir el estado o las cabeceras en cada solicitud, devuelve un `dovela.Response[Out]`. Por ejemplo, puedes usarlo para enviar una cabecera `Location`. Un `Status` cero mantiene el valor por defecto. Cada cabecera que fija el handler reemplaza la cabecera que enviaría el framework, como `Cache-Control`. Hay dos excepciones. Los valores de `Vary` se agregan a los propios del framework, así que se mantienen los valores que este necesita. `Content-Type` y `Content-Length` siempre describen el cuerpo JSON, así que los valores que fija el handler se reemplazan (DOV115). Para enviar el JSON con un tipo de contenido propio, decláralo con `//dovela:produces`, como en `//dovela:produces application/vnd.acme.book+json`. El tipo tiene la forma `application/<subtipo>+json`, en minúsculas y sin parámetros, y las respuestas de éxito con cuerpo lo llevan entonces en lugar de `application/json; charset=utf-8`. Los errores conservan `application/problem+json`. Para enviar otro tipo de contenido, devuelve un [archivo](#archivos). Los estados 204, 205 y 304 se envían sin cuerpo. Un 3xx cuyo `Body` es el valor cero también se envía sin cuerpo. Una respuesta así se envía sin el `Content-Length` que fija el handler, porque no la sigue ningún cuerpo. Un `304` lo mantiene, porque allí puede describir la representación. Un `Status` menor que 200 o mayor que 999 no es un estado HTTP final: el cliente recibe `500 internal_error`, y el log dice por qué. Documenta lo que fija un handler así con dos directivas. `//dovela:response` declara otro estado, como `304`. `//dovela:header` declara una cabecera de la respuesta, como `ETag`. Ambas aparecen en la documentación y en OpenAPI. Las cabeceras declaradas también quedan expuestas a los navegadores que hacen solicitudes desde otros orígenes.
 - **IDs y etiquetas.** El ID del endpoint tiene la forma `<recurso>.<acción>`. El recurso sale del nombre del tipo sin `Handler`, en plural y en snake case. La acción sale del nombre del método sin el recurso. Por ejemplo, `BookHandler.CreateBook` se convierte en `books.create`, y `BookHandler.ListBooks` se convierte en `books.list`. El ID es estable y aparece en OpenAPI, en las trazas y en los logs. Para cambiarlo, usa `//dovela:id books.add`. La etiqueta es el grupo del endpoint en la documentación. Por defecto, es el recurso en plural (`Books`). Para cambiarla, usa `//dovela:tag Name`.
 - Un método exportado de un tipo handler cuyo primer parámetro es un `context.Context` debe tener una ruta. Si no la tiene, se informa el error DOV102. Si el método no es un endpoint, márcalo con `//dovela:ignore`.
 
@@ -276,6 +282,7 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:route METHOD /path` | Declara el endpoint. |
 | `//dovela:security apikey\|bearer\|apikey bearer\|none` | Reemplaza `security.default`. `apikey bearer` acepta tanto una clave de API como un token bearer. |
 | `//dovela:scope orders:write` | Enumera los alcances (scopes) que necesita la solicitud. Un token bearer, o una clave de API con nombre que tenga alcances, debe conceder todos ellos. Si no, la respuesta es `403 insufficient_scope`. Repite la directiva, o enumera varios alcances separados por espacios. Un alcance es ASCII imprimible sin espacios, comillas ni barras invertidas, de hasta 128 caracteres. Requiere seguridad `apikey`, `bearer` o `apikey bearer`. |
+| `//dovela:anyscope orders:read orders:admin` | Enumera de 2 a 16 alcances de los que la solicitud necesita al menos uno, además de todos los alcances de `//dovela:scope`. Se escribe una sola vez por handler. Consulta [Alcances y roles](AUTHENTICATION.md#alcances-y-roles). |
 | `//dovela:status 202` | Fija el estado de éxito por defecto (2xx). |
 | `//dovela:response 304 Description` | Declara otro estado que devuelve el handler. Es un estado 2xx o 3xx, distinto del estado por defecto. Los estados 2xx distintos de 204 y 205 llevan la salida. Los estados 204, 205 y 304 nunca tienen cuerpo. Los demás estados 3xx solo tienen cuerpo cuando el handler lo fija. Repite la directiva para cada estado. Requiere un handler que devuelva `dovela.Response[T]`. |
 | `//dovela:header ETag Description` | Declara una cabecera de las respuestas de éxito. Repite la directiva para cada cabecera. Requiere un handler que devuelva `dovela.Response[T]`. |
@@ -284,8 +291,14 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:id resource.action` | Reemplaza el ID del endpoint. El ID tiene al menos dos palabras separadas por puntos. Cada palabra empieza con una letra minúscula y contiene solo letras minúsculas, dígitos y `_`. |
 | `//dovela:tag Name` | Reemplaza el grupo de la documentación. El nombre empieza con una letra, seguida de hasta 40 letras, dígitos, espacios, `_` o `-`. |
 | `//dovela:deprecated` | Marca el endpoint como obsoleto en la documentación y en OpenAPI. |
+| `//dovela:deprecation 2026-06-01` | Marca el endpoint como obsoleto desde esa fecha, y envía la fecha en la cabecera `Deprecation` de sus respuestas. Consulta [Declarar obsoleto un endpoint](#declarar-obsoleto-un-endpoint). |
+| `//dovela:sunset 2027-01-01` | Envía la fecha a partir de la cual el endpoint puede dejar de funcionar en la cabecera `Sunset` de sus respuestas. |
+| `//dovela:produces application/vnd.acme.book+json` | Fija el tipo de contenido de las respuestas JSON del endpoint, en lugar de `application/json`. |
 | `//dovela:nosimulate` | Impide cualquier simulación de este endpoint. Úsala cuando el endpoint tiene efectos fuera de la base de datos, como correos, pagos o webhooks. |
 | `//dovela:noidempotency [reason]` | Se usa en un handler `POST` o `PATCH`. El encabezado `Idempotency-Key` se ignora, y cada solicitud se ejecuta. Úsala cuando una repetición sería incorrecta, como una respuesta que establece una cookie. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#endpoints-sin-claves-de-idempotencia). |
+| `//dovela:timeout 2m [read=1m] [write=3m]` | Fija el tiempo máximo de este endpoint, en lugar de `HTTP_REQUEST_TIMEOUT`. `read=` y `write=` fijan el tiempo para leer el cuerpo y para escribir la respuesta. Consulta [Límites de un endpoint](RESILIENCE.md#tiempo-máximo). |
+| `//dovela:maxbody 10MiB` | Fija el cuerpo de solicitud más grande de este endpoint, en lugar de `HTTP_MAX_BODY_BYTES`. El tamaño va en bytes, o en `KiB`, `MiB` o `GiB`. Consulta [Límites de un endpoint](RESILIENCE.md#tamaño-del-cuerpo). |
+| `//dovela:ratelimit 5/m` | Limita las solicitudes a este endpoint, por dirección del cliente o por llamador, además de los límites del servidor. Opciones: `burst=` y `by=ip` o `by=caller`. Puede aparecer una vez por cada `by`. Consulta [Límites de un endpoint](RESILIENCE.md#límite-de-solicitudes). |
 | `//dovela:ignore` | Indica que el método no es un endpoint. |
 | `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
 | `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
@@ -295,8 +308,11 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:logsafe reason` | Se usa en una sentencia o una función. Declara que el valor registrado en el log no es un secreto. Silencia DOV703. |
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
+| `//dovela:schema string format=decimal` | Se usa en la declaración de un tipo. Declara el tipo JSON que escribe un tipo con `MarshalJSON` o `MarshalText`. Consulta [Tipos que se codifican a sí mismos](#tipos-que-se-codifican-a-sí-mismos). |
+| `//dovela:enum [value...]` | Se usa en la declaración de un tipo. Enumera los valores del tipo en la documentación. Sin valores, los valores son sus constantes exportadas. Consulta [Enumeraciones](#enumeraciones). |
+| `//dovela:noenum` | Se usa en la declaración de un tipo. Declara que las constantes del tipo no son una lista cerrada de valores. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`, `//dovela:anyscope`, `//dovela:deprecation`, `//dovela:sunset`, `//dovela:produces`, `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función. En un tipo, una versión anterior solo advierte e ignora `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`.
 
 ### Entrada
 
@@ -324,30 +340,174 @@ type SellBookInput struct {
 
 | Etiqueta | Origen | Tipos |
 |---|---|---|
-| `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time` |
+| `path:"name"` | segmento de la ruta `{name}` | cadenas, booleanos, números, `time.Time`, tipos con `UnmarshalText` |
 | `query:"name"` | parámetro de consulta | los mismos tipos, más punteros (valores opcionales) y slices (`?tag=a&tag=b`) |
-| `header:"Name"` | cabecera de la solicitud | los mismos tipos que query, salvo slices |
-| `cookie:"name"` | una cookie de la solicitud | los mismos tipos que header |
+| `header:"Name"` | cabecera de la solicitud | los mismos tipos que query; un slice lee una cabecera de lista (`X-Tags: a, b`) |
+| `cookie:"name"` | una cookie de la solicitud | los mismos tipos que query, salvo slices |
 | `body:""` | cuerpo JSON (uno por entrada) | cualquier tipo que se pueda decodificar desde JSON, o `dovela.Upload` para un archivo (ver [Subidas de archivos](#subidas-de-archivos)) |
 
-Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación envía solo las cookies que el lector escribe en los campos de cookies del endpoint ([SECURITY.md](SECURITY.md#interfaz-de-documentación-_dovela)), y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
+Los números son los tipos enteros y de coma flotante de Go. Los valores `time.Time` usan el formato RFC 3339. También sirven los tipos con nombre basados en estos tipos. Los nombres de query y de path son identificadores formados por letras, dígitos y `_`. Los nombres de query también pueden contener `-`. Después del primer carácter, también pueden contener `.`, `[` y `]`, como en `filter[name]`, `ids[]` y `page.size`. Un nombre así es un solo parámetro, que se compara tal como está escrito, y no una estructura. En gRPC, un parámetro es un campo con nombre en snake_case (`filter[name]` pasa a ser `filter_name`), y dos parámetros de una operación que dan el mismo campo impiden que el servidor gRPC arranque ([TRANSPORTS.md](TRANSPORTS.md#el-contrato)). Los nombres de cabecera se comparan sin distinguir mayúsculas de minúsculas. Cada parámetro se enlaza a un solo campo. Una struct incrustada sin etiqueta de enlace agrega sus campos a la entrada. Los campos no exportados sin etiqueta se ignoran. Los nombres de cookie son tokens (letras, dígitos y ``!#$%&'*+-.^_`|~``) y distinguen mayúsculas de minúsculas. Una cookie enviada más de una vez con valores distintos se rechaza con la regla `duplicate`. Una cookie con valor vacío cuenta como ausente. La consola de la documentación envía solo las cookies que el lector escribe en los campos de cookies del endpoint ([SECURITY.md](SECURITY.md#interfaz-de-documentación-_dovela)), y los transportes nunca las llevan ([TRANSPORTS.md](TRANSPORTS.md)). Lee las cookies con esta etiqueta, no con `header:"Cookie"` (DOV116).
 
 También hay otras etiquetas:
 
 - `default:"v"` fija un valor para un parámetro de query, una cabecera o una cookie que falta. Una cabecera vacía cuenta como ausente. El valor debe poder interpretarse como el tipo del campo. Los campos puntero y los campos de path no pueden tener un valor por defecto.
 - `example:"v"` aporta un ejemplo para la documentación y la consola de prueba.
 - `doc:"…"` fija la documentación del campo. Un comentario en el campo también sirve.
-- `validate:"…"` agrega reglas de validación. Consulta [VALIDATION.md](VALIDATION.md).
+- `validate:"…"` agrega reglas de validación. Una lista admite reglas para sí misma y, después de `each`, para sus elementos, como en `validate:"max=20,unique,each,uuid"`. Consulta [VALIDATION.md](VALIDATION.md).
 
 Cada `{param}` de la ruta necesita exactamente un campo `path`, y cada campo `path` necesita un `{param}` en la ruta (DOV105). Los parámetros de path siempre son obligatorios. Los endpoints `GET`, `HEAD` y `DELETE` no pueden tener cuerpo (DOV109).
 
 El cuerpo JSON debe enviarse con el tipo de contenido `application/json` u otro tipo `+json`. Cualquier otro tipo, o la falta de `Content-Type`, recibe `400 unsupported_media_type`. Un cuerpo vacío recibe `400 body_required`. Lo mismo ocurre con `null` cuando el cuerpo es un puntero. Un cuerpo que supera el límite de tamaño recibe `413 body_too_large`. Un cuerpo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Los campos desconocidos, los nombres duplicados, el UTF-8 inválido, los datos sobrantes y el JSON mal formado se rechazan con `400 invalid_json`. La respuesta nombra el campo cuando lo hay. Los nombres que solo difieren en mayúsculas y minúsculas, como `{"role":"user","Role":"admin"}`, cuentan como duplicados. El motivo es que `encoding/json` asocia los campos sin distinguir mayúsculas de minúsculas. La opción `dovela.WithJSONCaseSensitiveNames()` permite esos nombres. Los parámetros que no se pueden interpretar y todos los problemas de validación se informan juntos, en una única respuesta `400 invalid_input`.
+
+#### Opciones
+
+Una etiqueta `path`, `query` o `cookie` puede llevar opciones después del nombre, separadas por comas.
+
+| Opción | Dónde | Efecto |
+|---|---|---|
+| `comma` | `query`, en un slice | Los elementos pueden llegar en un solo valor, separados por comas (`?ids=1,2,3`). |
+| `date` | `path`, `query` y `cookie`, en un `time.Time` | El valor es una fecha sin hora (`2024-02-29`). |
+
+```go
+// ListVisitsInput is the input of ListVisits.
+type ListVisitsInput struct {
+	// IDs are the visits to return.
+	IDs []int64 `query:"ids,comma" validate:"max=100"`
+	// Day is the day of the visits.
+	Day time.Time `query:"day,date"`
+	// Tags are the labels that the client accepts.
+	Tags []string `header:"X-Tags" validate:"max=10"`
+	// From is the address of the visitor.
+	From *netip.Addr `query:"from"`
+}
+```
+
+- **`comma`.** `?ids=1,2&ids=3` y `?ids=1,,2, 3` son la misma lista: 1, 2, 3. El parámetro se puede seguir repitiendo. Los espacios y las tabulaciones alrededor de un elemento se quitan, y los elementos vacíos se descartan. Un elemento no puede contener una coma. Sin la opción, un slice de query toma un elemento de cada parámetro repetido y no separa sus valores, como antes.
+- **`date`.** El valor es una fecha completa de RFC 3339: cuatro dígitos para el año, dos para el mes y dos para el día. El campo guarda la medianoche UTC de ese día. Una fecha con hora se rechaza, y también un día que no existe, como `2024-02-30`. El `default` y el `example` del campo usan la misma forma. En el documento OpenAPI, el parámetro tiene el formato `date`. Un slice de `time.Time` puede combinar las dos opciones (`query:"days,comma,date"`).
+- **Listas en cabeceras.** Un slice en una etiqueta `header` lee la cabecera como una lista de HTTP (RFC 9110). `X-Tags: a, b` y dos líneas `X-Tags` son la misma lista. Una coma dentro de una cadena entre comillas dobles no separa elementos, y un elemento entre comillas conserva sus comillas.
+- **Las etiquetas `header` no llevan opciones.** Toda la etiqueta es el nombre de la cabecera. Por eso, `header:"X-Day,date"` nombra una cabecera que ninguna solicitud HTTP puede llevar, y el analizador lo informa con una advertencia (DOV106). Para una fecha en una cabecera, usa un tipo que la lea:
+
+```go
+// Day is a day, written as 2006-01-02.
+type Day struct{ time.Time }
+
+// UnmarshalText reads a day.
+func (d *Day) UnmarshalText(text []byte) error {
+	t, err := time.Parse(time.DateOnly, string(text))
+	d.Time = t
+	return err
+}
+
+// ReportInput is the input of Report.
+type ReportInput struct {
+	// Since is the first day of the report.
+	Since Day `header:"X-Since"`
+}
+```
+
+Una lista con `comma`, una lista de cabecera y un slice de tipos con `UnmarshalText` deben indicar cuántos elementos admiten, con `validate:"max=n"` o `len=n` (DOV106). El cliente elige cuántos elementos envía. El código generado los cuenta antes de convertir alguno. Una lista que supera su límite se informa con la regla `max` o `len`, y no se lee ninguno de sus elementos. El `default` de una lista con `comma` o de una lista de cabecera se escribe como lo envía un cliente (`default:"1, 2"`), y su cantidad de elementos debe cumplir el `min`, el `max` y el `len` de la lista. Un slice de query repetido de los tipos básicos no necesita ninguna regla, como antes, así que nada limita su longitud. Se recomienda declarar `max` en todas las listas.
+
+Una lista con `comma` y una lista de cabecera no admiten un slice de bytes, ni un slice de un tipo basado en un número o en un booleano que se codifica a sí mismo (`MarshalText`, `MarshalJSON`), como `slog.Level` (DOV106). Los documentos describen estos tipos como cadenas, no como la lista que leería el endpoint. Usa un slice de un tipo básico, o de un tipo con `UnmarshalText`.
+
+#### Tipos con `UnmarshalText`
+
+Un parámetro puede tener un tipo con nombre cuyo puntero tiene el método `UnmarshalText([]byte) error`, como `netip.Addr`, un UUID o un decimal. El método recibe el valor tal como lo envió el cliente, con sus espacios. Esto vale para los tipos que no se basan en un tipo básico. Un tipo con nombre basado en una cadena, un booleano o un número se lee como ese tipo básico aunque tenga el método, y `time.Time` conserva el formato RFC 3339, como antes.
+
+- Un valor de más de 1024 bytes se rechaza antes de ejecutar el método.
+- Un valor que el método rechaza se informa con la regla `type`. El error del método no se envía al cliente ni se registra, porque puede citar el valor. Si el método entra en pánico, el valor se rechaza de la misma manera, y el primer pánico de cada tipo se registra con nivel `ERROR` y el nombre del tipo.
+- `required` es la única regla que se aplica al valor: debe estar presente y no debe ser el valor cero del tipo. Un slice de estos tipos admite las reglas de una lista (`required`, `min`, `max`, `len`).
+- `default` no está disponible, porque el analizador no puede ejecutar el método. Usa un puntero y fija el valor en el handler.
+- En el documento OpenAPI, el parámetro es un `string`, y con un puntero también admite `null`, como con los demás tipos. Su formato es `uuid` para el `UUID` de `github.com/google/uuid` y de `github.com/gofrs/uuid`, `date` para el `Date` de `cloud.google.com/go/civil`, `decimal` para el `Decimal` de `github.com/shopspring/decimal`, y `date-time` para un tipo que incrusta `time.Time` y lee el texto como él.
+
+Dentro de un cuerpo JSON, estos tipos se decodifican con `encoding/json` y conservan el esquema que tenían.
+
+La versión v1.3.0 agregó las opciones y estos tipos. Una versión anterior los informa con DOV106.
 
 ### Salida
 
 La salida puede ser cualquier tipo que se pueda codificar como JSON (DOV111). No se admiten los siguientes tipos: canales, funciones, números complejos, `uintptr`, punteros unsafe y maps cuyas claves no sean cadenas, enteros o tipos que se codifican como texto. Los comentarios de los campos y las etiquetas `example` se convierten en el esquema de la respuesta en la documentación y en OpenAPI. Para responder con un archivo en lugar de JSON, consulta [Archivos](#archivos). Una salida que es un lector, como `io.Reader` o `*os.File`, la informa DOV114, porque JSON la escribe como `{}`.
 
 Los tipos genéricos funcionan como salidas y como cuerpos. El esquema toma su nombre del tipo y de sus argumentos de tipo. Por ejemplo, `Item[Book]` se convierte en `ItemOfBook`. Los alias de tipo genéricos también funcionan, como en `type Page[T any] = page.Result[T]`. El alias debe declarar los parámetros de tipo. Sin ellos, como en `type Page = page.Result`, el código no compila (DOV002). El esquema conserva el nombre del tipo que el alias representa (`ResultOfBook`), no el nombre del alias. `page.Result` no tiene etiquetas JSON, así que sus campos aparecen como `Items`, `Total` y `Page`. Para otros nombres, declara un tipo genérico propio (consulta [Muchos endpoints parecidos](#muchos-endpoints-parecidos)).
+
+#### Tipos que se codifican a sí mismos
+
+Un tipo con un método `MarshalJSON` o `MarshalText` escribe su propio JSON, así que su definición en Go no dice lo que recibe un cliente. Sin más información, la documentación describe un struct de esta clase que no tiene campos JSON como cualquier valor JSON, o como una cadena cuando solo tiene `MarshalText`. Describe cualquier otro tipo de esta clase como una cadena. `//dovela:schema` en el comentario de documentación del tipo declara lo que el tipo escribe:
+
+```go
+// Money is an amount with two decimals, sent as text: "12.50".
+//
+//dovela:schema string format=decimal
+type Money struct{ cents int64 }
+
+// MarshalJSON writes the amount as a string.
+func (m Money) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(strconv.FormatInt(m.cents/100, 10) + "." + fmt.Sprintf("%02d", m.cents%100))), nil
+}
+```
+
+La forma es `//dovela:schema TYPE [format=NAME] [nullable]`. El tipo es `string`, `integer`, `number`, `boolean`, `object`, `array` o `any`. `format=` va con `string`, `integer` y `number`, y `nullable` agrega `null` al tipo. Se aplican estas reglas:
+
+- La directiva solo cambia la documentación. La codificación, la decodificación y la validación siguen el tipo de Go. gRPC es la excepción, como se describe más abajo.
+- `object` declara un objeto cuyos miembros no se describen: puede tener cualquier nombre, con valores de cualquier tipo. `array` declara una lista de valores de cualquier tipo, y `any` un valor de cualquier tipo.
+- Declara el método de codificación en el valor, como en el ejemplo. Cuando solo el puntero lo tiene, como en `func (m *Money) MarshalJSON`, `encoding/json` no lo llama para un valor cuya dirección no puede tomar. Algunos ejemplos son un campo de una respuesta que el handler devuelve por valor, y un valor de un mapa. Allí escribe la definición de Go, no lo que declara la directiva. DOV142 advierte sobre un tipo así, y la directiva se aplica igual.
+- La directiva describe JSON. Un parámetro de path, de query, de cabecera o de cookie no es JSON: el servidor lo lee como su tipo subyacente de Go. Por eso, un parámetro de un tipo con la directiva se documenta con ese tipo subyacente, y sus etiquetas `example`, `default` y `validate` se leen del mismo modo. Por ejemplo, un parámetro `query:"min"` de `type Cents int64` es un entero, también cuando `Cents` se declara como cadena.
+- Un struct sigue siendo un componente con el nombre que tenía, y cualquier otro tipo sigue en línea en los esquemas que lo usan.
+- En un campo de un tipo así, las etiquetas `example` y `default` se leen como el tipo declarado. Una regla de `validate` aparece en el esquema solo cuando es una regla del tipo declarado: `min=1` en un campo cuyo tipo se declara como cadena no agrega nada, porque limita el valor de Go. La regla se sigue aplicando.
+- El tipo de otro módulo no puede llevar la directiva. Declara un tipo propio que lo incruste o que se convierta a él, con su propio método de codificación, y pon la directiva en ese tipo.
+- Con [grpcdovela](TRANSPORTS.md), el tipo del campo en el `.proto` generado sigue el tipo declarado. Por eso, agregar la directiva a un tipo cambia el contrato gRPC de las operaciones que lo usan. Un `object` se convierte en `map<string, google.protobuf.Value>`, y un `array` o `any` se convierte en `google.protobuf.Value`, así que el valor completo viaja en los dos sentidos. Consulta [el contrato](TRANSPORTS.md#el-contrato).
+- Una directiva que no se puede usar se informa como advertencia (DOV142) y se ignora.
+
+#### Enumeraciones
+
+Un tipo con nombre cuyo tipo subyacente es una cadena o un entero recibe una lista de valores en la documentación (`enum` en OpenAPI) cuando su paquete declara constantes exportadas de ese tipo. Los valores se ordenan como texto. Una sola constante entera no es una lista: suele ser un límite, como `const MaxPrice Cents = 1000000`. Un tipo que se codifica a sí mismo no recibe lista, porque sus constantes no son lo que lleva el JSON. Dos directivas en el comentario de documentación del tipo cambian esta regla:
+
+```go
+// Status is the state of an order. JSON carries its name.
+//
+//dovela:enum pending paid shipped
+type Status int
+
+// MarshalText writes the name of the state.
+func (s Status) MarshalText() ([]byte, error) {
+	return []byte([...]string{"pending", "paid", "shipped"}[s]), nil
+}
+
+// Priority is a number from 1 to 5. Its constants name two of the values.
+//
+//dovela:noenum
+type Priority int
+```
+
+- `//dovela:enum` con valores enumera exactamente esos valores, en ese orden. Escríbelos como aparecen en el JSON. Úsala para un tipo que se codifica a sí mismo, como un número que `MarshalText` escribe como una palabra. Necesita un tipo que sea una cadena o un número en JSON. En el ejemplo, `Status` es una cadena en JSON porque tiene `MarshalText`. Sin ese método es un entero, y la directiva se rechaza porque `pending` no es un entero.
+- `//dovela:enum` sin valores enumera las constantes exportadas, también cuando hay una sola constante entera. También enumera las constantes de un tipo cuyo tipo subyacente es un número de coma flotante, que de otro modo no recibe lista.
+- Los valores describen JSON. Un parámetro de path, de query, de cabecera o de cookie de un tipo que se codifica a sí mismo no recibe los valores de `//dovela:enum`, porque el servidor lee el parámetro como su tipo subyacente de Go y no con los métodos del tipo.
+- `//dovela:noenum` quita la lista, para un tipo cuyas constantes son solo algunos de sus valores.
+
+Una regla `validate:"oneof=..."` en un campo sigue reemplazando la lista en ese campo. Las directivas solo cambian la documentación. Una directiva que no se puede usar se informa como advertencia (DOV142) y se ignora.
+
+#### Campos obligatorios y anulables de las respuestas
+
+Por defecto, una propiedad de un esquema es obligatoria solo cuando su campo tiene `validate:"required"`, y solo un puntero se documenta como anulable. Esto describe bien los cuerpos de las solicitudes. Dice menos de lo que podría sobre las respuestas: `encoding/json` siempre escribe un campo sin `omitempty`, y escribe una lista o un mapa nil como `null`. Dos opciones de `dovela.json` hacen exactos los esquemas de las respuestas:
+
+```json
+"schemas": { "responseRequired": true, "responseNullable": true }
+```
+
+Las dos se aplican a los tipos struct que el servicio solo envía. Un tipo que también se lee del cuerpo de una solicitud o de los mensajes de un WebSocket conserva su esquema, y DOV141 lo nombra. Lo mismo ocurre con un tipo que se codifica a sí mismo. Para documentar una respuesta con exactitud, declara un tipo para la solicitud y otro para la respuesta.
+
+Con `schemas.responseRequired`:
+
+- Una propiedad es obligatoria cuando la etiqueta `json` de su campo no tiene `omitempty` ni `omitzero`.
+- Los campos de un struct incrustado por valor siguen la misma regla. Los campos de un struct incrustado por puntero nunca son obligatorios, porque un puntero nil los omite todos.
+
+Con `schemas.responseNullable`:
+
+- Un campo que es un puntero, una lista o un mapa puede ser `null` cuando su etiqueta no tiene `omitempty` ni `omitzero`. Con una de ellas no puede: un valor nil se omite, así que un valor presente no es `null`.
+- Los elementos de una lista y los valores de un mapa que son punteros, listas o mapas pueden ser `null`.
+- Una salida que es una lista o un mapa puede ser `null`: el handler puede devolver nil.
+- Un puntero a un tipo que se codifica a sí mismo sigue siendo anulable en los dos casos, porque el tipo puede escribir `null`.
+
+En esos tipos, cada opción decide sola su parte, diga lo que diga `validate:"required"`, porque nada valida lo que envía un servicio. Con `schemas.responseRequired`, un campo con `validate:"required"` y `omitempty` no es obligatorio: el servicio lo omite cuando está vacío. Con `schemas.responseNullable`, una lista con `validate:"required"` y sin `omitempty` puede ser `null`. Mientras una opción está desactivada, `validate:"required"` conserva su efecto en esa parte: la propiedad es obligatoria, o no es anulable. Las dos opciones cambian el manifiesto, la documentación y OpenAPI. Nunca cambian lo que envía el servicio. Para enviar `[]` en lugar de `null`, devuelve una lista vacía que no sea nil.
 
 ### Archivos
 
@@ -421,10 +581,10 @@ func (h *InvoiceHandler) GetInvoicePDF(ctx context.Context, in GetInvoiceInput) 
 - **Nombre.** Dovela conserva solo la parte del nombre que sigue a la última `/` o `\`. Los caracteres de control y de formato, y los caracteres `<>:"|?*`, se convierten en `_`. Nunca se eliminan, así que `report.pdf\x00.html` no se convierte en `report.pdf.html`. Se quitan los espacios y los puntos de los extremos, y un nombre de más de 255 bytes se recorta, conservando su extensión. Un nombre con caracteres fuera de ASCII se envía dos veces: como un nombre ASCII con `_` en su lugar, y como `filename*` en UTF-8 (RFC 8187). Un nombre vacío no envía nombre, y el navegador elige uno. Dovela no comprueba que la extensión del nombre coincida con el tipo de contenido.
 - **Mostrado o guardado.** Un archivo es un adjunto, que el navegador guarda. Con `Inline: true`, el navegador lo muestra, pero solo para PDF, texto plano, CSV e imágenes PNG, JPEG, GIF, WebP y AVIF. El navegador decide igual: Chrome y Firefox guardan un archivo CSV aunque sea en línea. No uses `Inline` para un PDF que subió un usuario: el navegador lo mostraría bajo la dirección de la API.
 - **Tipos activos.** Cualquier otro tipo, como HTML, SVG, XML o JavaScript, es siempre un adjunto, aun con `Inline`. Además recibe `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox` y `X-Frame-Options: DENY`. Un navegador que muestra un archivo así de todos modos no ejecuta ningún script en él. Un handler que fija alguna de esas cabeceras en un archivo así recibe `500 internal_error`. El handler de un PDF, texto, CSV o imagen puede fijar las dos cabeceras, para mostrar el archivo en un marco de su propio front end. Conserva el resto de la política de la API y cambia solo `frame-ancestors`: envía `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'` con `X-Frame-Options: SAMEORIGIN`. Para un PDF en línea, conserva también `object-src 'self'`: `default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'`. Dovela envía tal cual la política que fija el handler, así que una política sin `default-src 'none'` pierde esa protección. Un PDF en línea sin política propia recibe `default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`, porque algunos navegadores muestran un PDF como un objeto de la página.
-- **Tamaño y tiempo.** `HTTP_MAX_FILE_BYTES` (16 MiB por defecto) es el archivo más grande con el que puede responder un handler. Un archivo más grande no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. El handler arma el archivo dentro de `HTTP_REQUEST_TIMEOUT`. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el tamaño del archivo se toma de ese presupuesto mientras se escribe. El espacio que ocupa el cuerpo de la misma solicitud cuenta para el archivo, así que un `POST` que responde con un archivo necesita espacio solo para el mayor de los dos. Cuando el presupuesto está lleno, el cliente recibe `503 overloaded` con `Retry-After`. Un cliente que se desconecta mientras su archivo espera espacio queda en el log con `499`, y una solicitud cuyo `HTTP_REQUEST_TIMEOUT` vence mientras espera recibe `503 timeout`. Ninguno de los dos cuenta como un rechazo por memoria. Toda la respuesta debe escribirse dentro de `HTTP_WRITE_TIMEOUT` (35 segundos), que también cuenta el tiempo del handler. A 1 MB por segundo, 16 MiB tardan unos 17 segundos. Para archivos más grandes o clientes lentos, guarda el archivo en un almacenamiento de objetos y responde con una redirección `303`, como arriba.
+- **Tamaño y tiempo.** `HTTP_MAX_FILE_BYTES` (16 MiB por defecto) es el archivo más grande con el que puede responder un handler. Un archivo más grande no se envía: el cliente recibe `500 internal_error`, y el log nombra el archivo y su tamaño. El handler arma el archivo dentro de `HTTP_REQUEST_TIMEOUT`. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el tamaño del archivo se toma de ese presupuesto mientras se escribe. El espacio que ocupa el cuerpo de la misma solicitud cuenta para el archivo, así que un `POST` que responde con un archivo necesita espacio solo para el mayor de los dos. Cuando el presupuesto está lleno, el cliente recibe `503 overloaded` con `Retry-After`. Un cliente que se desconecta mientras su archivo espera espacio queda en el log con `499`, y una solicitud cuyo `HTTP_REQUEST_TIMEOUT` vence mientras espera recibe `503 timeout`. Ninguno de los dos cuenta como un rechazo por memoria. Toda la respuesta debe escribirse dentro de `HTTP_WRITE_TIMEOUT` (35 segundos), que también cuenta el tiempo del handler. A 1 MB por segundo, 16 MiB tardan unos 17 segundos. Estos tiempos son los valores por defecto de todos los endpoints, y `//dovela:timeout` da a un endpoint más tiempo para armar y enviar su archivo ([Límites de un endpoint](RESILIENCE.md#tiempo-máximo)). Para archivos más grandes o clientes lentos, guarda el archivo en un almacenamiento de objetos y responde con una redirección `303`, como arriba.
 - **Solicitudes.** Una solicitud `HEAD` recibe las cabeceras sin los bytes. `Range` se ignora: el cliente siempre recibe el archivo completo con `200`. `Accept` se ignora, como en JSON. Para que el cliente elija un formato, usa un campo de entrada, como ``Format string `query:"format" validate:"oneof=csv xlsx"` ``. Cuando `Data` ya está comprimido, el handler puede fijar `Content-Encoding`. `Content-Length` es entonces el tamaño de los bytes comprimidos.
 - **Documentación.** OpenAPI y la documentación describen la respuesta de éxito por tipo de contenido, como contenido binario, con su cabecera `Content-Disposition`. La consola de la documentación y las simulaciones muestran el nombre, el tipo y el tamaño de un archivo, no sus bytes, sea cual sea el estado de la respuesta. Los errores son documentos de problema, y la consola los muestra como siempre.
-- **Transportes.** gRPC y la mensajería no llevan archivos. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
+- **Transportes.** gRPC lleva archivos cuando `GRPC_FILES` está definida (consulta [Archivos y subidas](TRANSPORTS.md#archivos-y-subidas)). Un `Content-Encoding` que define el handler llega a un cliente gRPC en el campo `content_encoding` del primer mensaje. La mensajería no los lleva. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
 
 Dovela acepta cualquier tipo de contenido: envía los bytes, y la aplicación los arma. Sirve cualquier biblioteca para PDF, hojas de cálculo o códigos de barras. Estos son los tipos habituales:
 
@@ -498,12 +658,12 @@ curl -X POST https://api.example.com/api/v1/books/import \
 - **Tipo.** `Content-Type` debe ser uno de los tipos que declara `//dovela:accepts`, enviado una sola vez. La comparación no distingue mayúsculas de minúsculas, y el tipo puede ir seguido de parámetros como un charset. `Upload.ContentType` contiene el tipo con sus parámetros, en una forma normalizada. Un tipo ausente, mal formado o no declarado recibe `415 unsupported_upload_type` antes de que se lea el cuerpo. La respuesta enumera los tipos aceptados en su cabecera `Accept` y en el detalle del problema. Un cuerpo JSON mantiene `400 unsupported_media_type`.
 - **Nombre.** `Upload.Name` es el parámetro `filename` de `Content-Disposition`. Un nombre en UTF-8 se puede enviar como `filename*` (RFC 8187). Dovela limpia el nombre como limpia `File.Name`: conserva solo la parte que sigue a la última `/` o `\`, y los caracteres de control y los caracteres `<>:"|?*` se convierten en `_`. También quita los espacios y los puntos del principio y del final, así que un nombre como `..` queda vacío. Un nombre de más de 255 bytes se acorta, y se conserva una extensión de hasta 16 bytes. El nombre queda vacío cuando el cliente no envía ninguno o cuando no queda nada. El nombre es solo una etiqueta: nunca lo uses como ruta, y nunca confíes en su extensión.
 - **Contenido.** Dovela comprueba el tipo que declara el cliente, no los bytes. Comprueba el contenido antes de confiar en él: analiza el CSV, decodifica la imagen o abre el PDF con una biblioteca pensada para archivos de usuarios. No devuelvas un archivo subido tal como llegó, porque puede contener HTML o un script. Si la aplicación debe devolver el archivo, responde con un `dovela.File` sin `Inline`, o guarda el archivo en un almacenamiento de objetos de otro dominio. Consulta [Archivos](#archivos).
-- **Tamaño y tiempo.** El archivo se lee en memoria, como un cuerpo JSON. `HTTP_MAX_BODY_BYTES` (1 MiB por defecto) es el archivo más grande, y uno más grande recibe `413 body_too_large`. Sube este valor en una aplicación que recibe archivos más grandes. El valor se aplica a todos los endpoints. Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el archivo ocupa lugar en ese presupuesto, y una solicitud que no encuentra lugar a tiempo recibe `503 overloaded`. Un archivo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Un cuerpo vacío recibe `400 body_required`. Un cuerpo que termina antes de su `Content-Length` recibe `400 invalid_input`, así que el handler nunca recibe una parte de un archivo.
+- **Tamaño y tiempo.** El archivo se lee en memoria, como un cuerpo JSON. `HTTP_MAX_BODY_BYTES` (1 MiB por defecto) es el archivo más grande, y uno más grande recibe `413 body_too_large`. Este valor es el valor por defecto de todos los endpoints. `//dovela:maxbody` lo cambia para un endpoint, y `//dovela:timeout` con `read=` da a un archivo grande más tiempo para llegar ([Límites de un endpoint](RESILIENCE.md#límites-de-un-endpoint)). Cuando la guarda de memoria limita los cuerpos de las solicitudes (`HTTP_BODY_MEMORY`), el archivo ocupa lugar en ese presupuesto, y una solicitud que no encuentra lugar a tiempo recibe `503 overloaded`. Un archivo que no llega dentro de `HTTP_READ_TIMEOUT` recibe `400 body_timeout`. Un cuerpo vacío recibe `400 body_required`. Un cuerpo que termina antes de su `Content-Length` recibe `400 invalid_input`, así que el handler nunca recibe una parte de un archivo.
 - **Formularios.** Dovela no lee formularios (`multipart/form-data` ni `application/x-www-form-urlencoded`), y `//dovela:accepts` no puede declararlos. Una página de otro sitio puede enviar un formulario sin consultar antes al navegador, con las cookies del usuario. Un cuerpo crudo con su propio tipo no se puede enviar de esa forma, salvo `text/plain`. Por eso, DOV117 advierte cuando un endpoint que lee una cookie acepta `text/plain`.
 - **Idempotencia.** Con un `Idempotency-Key`, la huella de una subida cubre su tipo y su nombre, además de sus bytes. Una solicitud con un tipo no aceptado, un cuerpo vacío o un cuerpo demasiado grande o demasiado lento se rechaza antes de reservar la clave, así que la clave queda libre para un reintento corregido. Consulta [IDEMPOTENCY.md](IDEMPOTENCY.md).
 - **Reglas.** DOV117 informa una subida sin `//dovela:accepts`, la directiva sin una subida, un campo `*dovela.Upload`, reglas `validate` en una subida y tipos de contenido que no son exactos, como `text/*` o `text/csv; charset=utf-8`. Una subida junto a otro campo de cuerpo es un segundo cuerpo, que informa DOV106. Una subida en un endpoint `GET`, `HEAD` o `DELETE` es un cuerpo no permitido (DOV109). Un `dovela.Upload` dentro de un cuerpo JSON, como un campo de un struct, es una advertencia de DOV117: se decodifica desde JSON con sus datos en base64, y no recibe nombre ni tipo de contenido de la solicitud. Consulta [RULES.md](RULES.md#endpoints).
 - **Documentación.** OpenAPI describe el cuerpo de la solicitud por tipo de contenido, como contenido binario, con la cabecera opcional `Content-Disposition`. La consola de la documentación tiene un campo de archivo y una lista de los tipos aceptados. Envía archivos de hasta 700 KiB, y muestra su nombre, su tipo y su tamaño, nunca sus bytes. Las simulaciones hacen lo mismo.
-- **Transportes.** gRPC y la mensajería no llevan subidas. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
+- **Transportes.** gRPC lleva subidas cuando `GRPC_FILES` está definida (consulta [Archivos y subidas](TRANSPORTS.md#archivos-y-subidas)). La mensajería no las lleva. Consulta [TRANSPORTS.md](TRANSPORTS.md#el-núcleo-operaciones-invoke-y-transport).
 
 Un front end envía el objeto de archivo de un `<input type="file">` como cuerpo de `fetch`. Fija `Content-Type` en el tipo que acepta el endpoint: los navegadores adivinan el tipo a partir de la extensión, y Windows puede informar un archivo CSV como `application/vnd.ms-excel`. Para un front end en otro origen, Dovela permite la cabecera de solicitud `Content-Disposition` por CORS cuando un endpoint recibe subidas.
 
@@ -549,6 +709,29 @@ Con [certificados de cliente](CONFIGURATION.md#certificados-de-cliente), cada en
 Con claves de idempotencia y `HTTP_MAX_RESPONSE_BYTES` o `HTTP_RESPONSE_BUDGET`, un endpoint `POST` o `PATCH` también puede responder `409 idempotency_response_unavailable` (consulta [Idempotencia](IDEMPOTENCY.md#límites)). La documentación y OpenAPI tampoco lo listan.
 
 Un endpoint que responde con un [archivo](#archivos) documenta los mismos errores. Su respuesta de éxito enumera los tipos de contenido que declara `//dovela:file`. Un endpoint que recibe una [subida de archivo](#subidas-de-archivos) documenta `invalid_input`, `body_required`, `body_timeout`, `body_too_large` y `unsupported_upload_type`, pero no `invalid_json` ni `unsupported_media_type`.
+
+Con `schemas.errorExamples` en `dovela.json`, cada respuesta de error en OpenAPI tiene un ejemplo por cada uno de sus códigos. El ejemplo es el documento de problema con el que responde el servicio: `type`, `title`, `status`, `detail` y `code`. Deja fuera los miembros que cambian con cada solicitud. Los ejemplos se guardan una sola vez, en `components.examples`, con el nombre `problem.<code>`.
+
+#### Declarar obsoleto un endpoint
+
+`//dovela:deprecated` marca un endpoint como obsoleto en la documentación. Otras dos directivas avisan a los clientes en ejecución:
+
+```go
+// GetOrderV1 returns one order in the first format.
+//
+//dovela:route GET /api/v1/orders/{id}
+//dovela:deprecation 2026-06-01
+//dovela:sunset 2027-01-01
+func (h *OrderHandler) GetOrderV1(ctx context.Context, in GetOrderInput) (OrderV1, error)
+```
+
+- `//dovela:deprecation DATE` marca el endpoint como obsoleto, igual que `//dovela:deprecated`, y envía `Deprecation: @1780272000` (RFC 9745): la fecha en segundos Unix.
+- `//dovela:sunset DATE` envía `Sunset: Fri, 01 Jan 2027 00:00:00 GMT` (RFC 8594): la fecha a partir de la cual el endpoint puede dejar de funcionar. Por sí sola no marca el endpoint como obsoleto.
+- Una fecha es un día, como `2027-01-01`, que significa la medianoche UTC, o una hora RFC 3339 con su zona, como `2027-01-01T09:00:00-03:00`. La fecha de retiro no puede ser anterior a la fecha de obsolescencia (DOV142).
+
+Todas las respuestas del endpoint llevan las cabeceras: las respuestas de éxito, los errores como `401`, `400` y `429`, un `304`, el inicio de un stream de eventos, la respuesta al handshake de un WebSocket y las repeticiones idempotentes. Las respuestas que se envían antes de que una solicitud llegue al endpoint no las llevan: los límites de solicitudes del servidor, los preflights de CORS, `404` y `405`. Un handler que fija una de las dos cabeceras en `dovela.Response` reemplaza el valor. Con CORS, las dos cabeceras quedan expuestas a los clientes de navegador. OpenAPI muestra las fechas como `x-dovela-deprecation` y `x-dovela-sunset`, y documenta las cabeceras en las respuestas de éxito.
+
+Las fechas solo se anuncian. El endpoint sigue funcionando después de su fecha de retiro hasta que lo quites.
 
 ### Solicitudes condicionales (ETag)
 
@@ -863,7 +1046,7 @@ func constraintError(err error) error {
 | `zz_dovela_trace.go` | Los decoradores de trazas de los puertos. Con `resilience.breakers`, también contiene los circuit breakers. El archivo se escribe cuando un constructor recibe un puerto. |
 | `dovela.manifest.json`, `dovela.openapi.json` | El manifiesto que muestra la interfaz de documentación (bajo `/_dovela` por defecto) y el documento OpenAPI 3.1. Los dos archivos van incrustados en el binario. |
 
-`New` llama a cada constructor una vez, en orden de dependencias, y devuelve el servidor. `main` le pasa `Deps` y las opciones. Con `dovela.Run`, las opciones salen de `svc.Options()` (consulta [CONFIGURATION.md](CONFIGURATION.md)). La generación se detiene sin número de regla cuando el paquete generado no puede hacer referencia a un tipo que necesita. Esto ocurre con un tipo de handler, de entrada, de mensaje o de `Deps` no exportado. También ocurre con un tipo de un paquete `internal` que el paquete generado no puede importar. Para resolverlo, exporta el tipo o muévelo.
+`New` llama a cada constructor una vez, en orden de dependencias, y devuelve el servidor. `main` le pasa `Deps` y las opciones. Con `dovela.Run`, las opciones salen de `svc.Options()` (consulta [CONFIGURATION.md](CONFIGURATION.md)). Un tipo que el paquete generado necesita y al que no puede hacer referencia se informa como DOV140. Esto ocurre con un tipo de handler, de entrada, de mensaje o de `Deps` no exportado. También ocurre con un tipo de un paquete `internal` que el paquete generado no puede importar. Para resolverlo, exporta el tipo o muévelo.
 
 ## Seguridad por defecto
 

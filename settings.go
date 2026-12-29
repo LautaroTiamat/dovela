@@ -117,10 +117,24 @@ type HTTPSettings struct {
 	// authenticated caller, whatever their IP (0 turns it off).
 	CallerRateLimitRPS   float64 `env:"HTTP_CALLER_RATE_LIMIT_RPS" default:"0" min:"0"`
 	CallerRateLimitBurst int     `env:"HTTP_CALLER_RATE_LIMIT_BURST" default:"0" min:"0"`
+	// RateLimitIPv6Prefix is the size, in bits, of the IPv6 block that the
+	// limits by address count as one client. Lower it to 56 or 48 where
+	// providers give such blocks to each subscriber. 0, in Settings built by
+	// hand, is the default.
+	RateLimitIPv6Prefix int `env:"HTTP_RATE_LIMIT_IPV6_PREFIX" default:"64" min:"48" max:"64"`
+	// EndpointRateLimits turns the limits that endpoints declare with
+	// //dovela:ratelimit on (nil or true) or off, for test environments.
+	EndpointRateLimits *bool `env:"HTTP_ENDPOINT_RATE_LIMITS"`
 	// MaxInFlight caps the API requests handled at once (0 turns it off); a
 	// request over the cap waits up to QueueTimeout, then gets 503 overloaded.
 	MaxInFlight  int           `env:"HTTP_MAX_IN_FLIGHT" default:"0" min:"0"`
 	QueueTimeout time.Duration `env:"HTTP_QUEUE_TIMEOUT" default:"100ms" min:"0s"`
+	// MaxInFlightPerClient caps the API requests of one client handled at
+	// once, on each replica (0 turns it off). A client is the authenticated
+	// caller, or the client address without one. A request over the cap gets
+	// 429 rate_limited at once, without a queue. Event streams and
+	// WebSockets are not counted: they have MaxStreamsPerClient.
+	MaxInFlightPerClient int `env:"HTTP_MAX_IN_FLIGHT_PER_CLIENT" default:"0" min:"0"`
 	// MaxStreams caps the event streams open at once, and MaxStreamsPerClient
 	// those of each authenticated caller, or client IP without one (0 turns
 	// them off). Over them a client gets 503 overloaded or 429
@@ -462,8 +476,17 @@ func (s Settings) Options() []Option {
 	if h.CallerRateLimitRPS > 0 {
 		opts = append(opts, withCallerRateLimit(h.CallerRateLimitRPS, h.CallerRateLimitBurst))
 	}
+	if h.RateLimitIPv6Prefix != 0 { // 0: settings built by hand
+		opts = append(opts, withClientPrefix(h.RateLimitIPv6Prefix))
+	}
+	if h.EndpointRateLimits != nil {
+		opts = append(opts, withEndpointRateLimits(*h.EndpointRateLimits))
+	}
 	if h.MaxInFlight > 0 {
 		opts = append(opts, withMaxInFlight(h.MaxInFlight, h.QueueTimeout))
+	}
+	if h.MaxInFlightPerClient > 0 {
+		opts = append(opts, withMaxInFlightPerClient(h.MaxInFlightPerClient))
 	}
 	if h.StreamHeartbeat > 0 { // else the settings were built without defaults
 		opts = append(opts, withStreams(h.MaxStreams, h.MaxStreamsPerClient, h.StreamMaxDuration, h.StreamHeartbeat))

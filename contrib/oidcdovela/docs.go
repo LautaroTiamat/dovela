@@ -169,6 +169,8 @@ func NewDocsSignIn(s Settings, opts ...Option) (*DocsSignIn, error) {
 	if issuer == "" {
 		issuer = s.Issuer
 	}
+	// Only these: the extra issuers, the audience claim and the introspection
+	// of the API's tokens never apply to the docs sign-in.
 	vs := Settings{
 		Issuer: issuer, Audience: []string{s.Docs.ClientID}, Algorithms: s.Algorithms,
 		ScopesClaim: s.Docs.RolesClaim, SubjectClaim: "sub",
@@ -181,6 +183,9 @@ func NewDocsSignIn(s Settings, opts ...Option) (*DocsSignIn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The checks of WithTokenCheck are for the tokens of the API, never for
+	// the ID tokens of the docs sign-in.
+	v.checks = nil
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err

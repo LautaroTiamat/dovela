@@ -13,7 +13,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -47,14 +46,16 @@ type Verifier struct {
 	log    *slog.Logger
 	now    func() time.Time
 
-	mu         sync.RWMutex
-	inflight   chan struct{}     // closed when the fetch in progress ends; nil if none
-	jwksURL    string            // from the settings or discovery
-	discovered time.Time         // when jwksURL was read from the discovery document
-	keys       []jose.JSONWebKey // usable public signing keys
-	fetched    time.Time         // when keys were fetched
-	tried      time.Time         // last fetch attempt
-	lastErr    error             // of the last attempt
+	// The keys of OIDC_ISSUER.
+	issuerKeys
+	// extra holds the keys of each issuer of OIDC_EXTRA_ISSUERS, by issuer;
+	// empty without them. It never changes after New.
+	extra map[string]*issuerKeys
+	// intro introspects the tokens that are not JWTs; nil without
+	// OIDC_INTROSPECTION_URL.
+	intro *introspector
+	// checks are the checks of WithTokenCheck, in order.
+	checks []func(context.Context, dovela.Principal) error
 }
 
 // Option changes how a Verifier talks to the provider and reports problems.
@@ -86,6 +87,28 @@ func WithLogger(log *slog.Logger) Option {
 	}
 }
 
+// WithTokenCheck adds a check of your own that every token must pass after
+// the verifier accepted it (signature or introspection, issuer, audience,
+// times, subject): a list of revoked tokens (the jti claim), a disabled
+// account, a required claim. check gets a copy of the caller as Verify
+// would return it; Scheme is not set yet. Whatever check changes in the
+// copy is discarded: a check can refuse a token, never change the caller.
+// A nil error accepts the token. Any other error refuses it with 401
+// invalid_token and its text goes to the access log (auth_error), so it
+// must not contain a secret; a *fault.Error of another kind than
+// unauthenticated, such as dovela.ErrAuthUnavailable when your store is
+// down, chooses the response instead. check runs on every request, within
+// the deadline of ctx, also when an introspection answer came from the
+// cache. Given more than once, the checks run in order and the first error
+// wins. A nil check is ignored. The docs sign-in never runs them.
+func WithTokenCheck(check func(ctx context.Context, p dovela.Principal) error) Option {
+	return func(v *Verifier) {
+		if check != nil {
+			v.checks = append(v.checks, check)
+		}
+	}
+}
+
 // New returns a verifier for s, which must be enabled and valid (Check). It
 // does not contact the provider: keys are fetched on first use.
 func New(s Settings, opts ...Option) (*Verifier, error) {
@@ -93,9 +116,39 @@ func New(s Settings, opts ...Option) (*Verifier, error) {
 		return nil, errors.New("oidcdovela: OIDC_ISSUER is not set")
 	}
 	s = s.withDefaults()
-	if err := s.Check(dovela.Settings{}); err != nil {
+	// Not Check: New has no settings of the service, so the rule about
+	// DOCS_READ_ROLES is not its to apply (Check and dovela.New apply it).
+	// With it, a service with bearer tokens and single sign-on to the docs
+	// could not start.
+	if err := s.check(dovela.Settings{}, false); err != nil {
 		return nil, err
 	}
+	v, err := newBase(s, opts)
+	if err != nil {
+		return nil, err
+	}
+	v.issuerKeys = issuerKeys{v: v, issuer: s.Issuer, fixedJWKS: s.JWKSURL, jwksURL: s.JWKSURL}
+	for _, a := range s.Algorithms {
+		v.algs = append(v.algs, jose.SignatureAlgorithm(a))
+	}
+	if len(s.ExtraIssuers) > 0 {
+		v.extra = make(map[string]*issuerKeys, len(s.ExtraIssuers))
+		for _, iss := range s.ExtraIssuers {
+			v.extra[iss] = &issuerKeys{v: v, issuer: iss}
+		}
+	}
+	if s.IntrospectionURL != "" {
+		v.intro = newIntrospector(v)
+	}
+	return v, nil
+}
+
+// newBase returns a Verifier that holds only what talks to the provider and
+// reports problems: the settings, the HTTP client (OIDC_CA_FILE, the
+// redirect rule), the logger and the clock, with the options applied. s has
+// its defaults and was checked by the caller. New builds on it; so does
+// NewTokenSource, which needs no OIDC_ISSUER.
+func newBase(s Settings, opts []Option) (*Verifier, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if s.CAFile != "" {
 		pem, err := os.ReadFile(s.CAFile)
@@ -112,14 +165,10 @@ func New(s Settings, opts ...Option) (*Verifier, error) {
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	v := &Verifier{
-		s:       s,
-		client:  &http.Client{Timeout: s.HTTPTimeout, Transport: tr},
-		log:     slog.Default(),
-		now:     time.Now,
-		jwksURL: s.JWKSURL,
-	}
-	for _, a := range s.Algorithms {
-		v.algs = append(v.algs, jose.SignatureAlgorithm(a))
+		s:      s,
+		client: &http.Client{Timeout: s.HTTPTimeout, Transport: tr},
+		log:    slog.Default(),
+		now:    time.Now,
 	}
 	for _, o := range opts {
 		o(v)
@@ -164,6 +213,66 @@ func (v *Verifier) Ready(ctx context.Context) error {
 
 // Verify checks a bearer token and returns its caller.
 func (v *Verifier) Verify(ctx context.Context, token string) (dovela.Principal, error) {
+	var p dovela.Principal
+	var err error
+	if v.intro != nil && !looksLikeJWT(token) {
+		p, err = v.introspect(ctx, token)
+	} else {
+		p, err = v.verifyJWT(ctx, token)
+	}
+	if err != nil {
+		return dovela.Principal{}, err
+	}
+	if len(v.checks) > 0 {
+		if err := v.runChecks(ctx, p); err != nil {
+			return dovela.Principal{}, err
+		}
+	}
+	return p, nil
+}
+
+// runChecks runs the checks of WithTokenCheck on a copy of p, so that
+// nothing a check writes reaches the caller that Verify returns.
+func (v *Verifier) runChecks(ctx context.Context, p dovela.Principal) error {
+	cp := p
+	cp.Scopes = slices.Clone(p.Scopes)
+	cp.Claims, _ = copyClaims(p.Claims).(map[string]any)
+	for _, check := range v.checks {
+		if err := check(ctx, cp); err != nil {
+			return fmt.Errorf("token check: %w", err)
+		}
+	}
+	return nil
+}
+
+// copyClaims returns a deep copy of a decoded JSON value: maps and arrays
+// are copied, and the scalars encoding/json produces cannot be changed.
+func copyClaims(x any) any {
+	switch x := x.(type) {
+	case map[string]any:
+		if x == nil {
+			return x
+		}
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = copyClaims(e)
+		}
+		return m
+	case []any:
+		if x == nil {
+			return x
+		}
+		a := make([]any, len(x))
+		for i, e := range x {
+			a[i] = copyClaims(e)
+		}
+		return a
+	}
+	return x
+}
+
+// verifyJWT verifies a signed JWT with the keys of its issuer.
+func (v *Verifier) verifyJWT(ctx context.Context, token string) (dovela.Principal, error) {
 	tok, err := jwt.ParseSigned(token, v.algs)
 	if err != nil {
 		return dovela.Principal{}, fmt.Errorf("not a signed JWT with an accepted algorithm: %w", err)
@@ -172,14 +281,22 @@ func (v *Verifier) Verify(ctx context.Context, token string) (dovela.Principal, 
 	if v.s.TokenType != "" && !sameType(h.ExtraHeaders[jose.HeaderType], v.s.TokenType) {
 		return dovela.Principal{}, fmt.Errorf("token type %v, want %s", h.ExtraHeaders[jose.HeaderType], v.s.TokenType)
 	}
-	keys, err := v.keySet(ctx, false)
+	// The keys of one issuer only. With several issuers, the issuer is
+	// chosen from iss before any key is used or fetched.
+	ik := &v.issuerKeys
+	if len(v.extra) > 0 {
+		if ik, err = v.selectIssuer(tok); err != nil {
+			return dovela.Principal{}, err
+		}
+	}
+	keys, err := ik.keySet(ctx, false)
 	if err != nil {
 		return dovela.Principal{}, err
 	}
 	cands := candidates(keys, h)
 	if len(cands) == 0 && h.KeyID != "" {
 		// An unknown key: the provider may have rotated its keys.
-		if keys, err = v.keySet(ctx, true); err != nil {
+		if keys, err = ik.keySet(ctx, true); err != nil {
 			return dovela.Principal{}, err
 		}
 		cands = candidates(keys, h)
@@ -201,7 +318,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (dovela.Principal, 
 	if !verified {
 		// The provider may have changed the key under the same key ID, or
 		// sign without one.
-		fresh, err := v.keySet(ctx, true)
+		fresh, err := ik.keySet(ctx, true)
 		if err != nil {
 			return dovela.Principal{}, err
 		}
@@ -213,23 +330,93 @@ func (v *Verifier) Verify(ctx context.Context, token string) (dovela.Principal, 
 	if !verified {
 		return dovela.Principal{}, errors.New("invalid signature")
 	}
-	if std.Expiry == nil {
-		return dovela.Principal{}, errors.New("token without exp")
+	if err := v.validate(std, all, ik.issuer); err != nil {
+		return dovela.Principal{}, err
 	}
-	err = std.ValidateWithLeeway(jwt.Expected{Issuer: v.s.Issuer, AnyAudience: v.s.Audience, Time: v.now()}, v.s.ClockSkew)
+	return v.principal(all, ik)
+}
+
+// validate checks the verified claims of a JWT of issuer: exp (required),
+// iss, the audience, nbf and iat.
+func (v *Verifier) validate(std jwt.Claims, all map[string]any, issuer string) error {
+	if std.Expiry == nil {
+		return errors.New("token without exp")
+	}
+	want := jwt.Expected{Issuer: issuer, Time: v.now()}
+	own := v.ownAudienceClaim()
+	if !own {
+		want.AnyAudience = v.s.Audience
+	}
+	err := std.ValidateWithLeeway(want, v.s.ClockSkew)
 	switch {
 	case errors.Is(err, jwt.ErrExpired):
-		return dovela.Principal{}, fmt.Errorf("token expired at %s", std.Expiry.Time().UTC().Format(time.RFC3339))
+		return fmt.Errorf("token expired at %s", std.Expiry.Time().UTC().Format(time.RFC3339))
 	case errors.Is(err, jwt.ErrInvalidIssuer):
-		return dovela.Principal{}, fmt.Errorf("token issued by %q, want %q", truncate(std.Issuer), v.s.Issuer)
+		return fmt.Errorf("token issued by %q, want %q", truncate(std.Issuer), issuer)
 	case errors.Is(err, jwt.ErrInvalidAudience):
-		return dovela.Principal{}, fmt.Errorf("token audience %q, want one of %q", truncate(strings.Join(std.Audience, ",")), strings.Join(v.s.Audience, ","))
+		return fmt.Errorf("token audience %q, want one of %q", truncate(strings.Join(std.Audience, ",")), strings.Join(v.s.Audience, ","))
 	case err != nil:
-		return dovela.Principal{}, fmt.Errorf("token not valid now: %w", err)
+		return fmt.Errorf("token not valid now: %w", err)
 	}
+	if own {
+		// aud is not checked: the claim of OIDC_AUDIENCE_CLAIM stands for it.
+		return v.audienceOK(all)
+	}
+	return nil
+}
+
+// ownAudienceClaim reports whether OIDC_AUDIENCE_CLAIM names another claim
+// than aud.
+func (v *Verifier) ownAudienceClaim() bool {
+	return v.s.AudienceClaim != "" && v.s.AudienceClaim != "aud"
+}
+
+// audienceOK checks the audience of a set of claims (the verified claims of
+// a JWT, or an introspection response): the claim of OIDC_AUDIENCE_CLAIM, or
+// aud, must be a string or an array of strings, and one of its values must
+// equal one of OIDC_AUDIENCE, byte for byte. The value is never split.
+func (v *Verifier) audienceOK(claims map[string]any) error {
+	name := v.s.AudienceClaim
+	if name == "" {
+		name = "aud"
+	}
+	var got []string
+	switch x := lookup(claims, name).(type) {
+	case string:
+		got = []string{x}
+	case []any:
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				got = append(got, s)
+			}
+		}
+	default:
+		return fmt.Errorf("token without the audience claim %s", name)
+	}
+	for _, g := range got {
+		if slices.Contains(v.s.Audience, g) {
+			return nil
+		}
+	}
+	if name == "aud" {
+		return fmt.Errorf("token audience %q, want one of %q", truncate(strings.Join(got, ",")), strings.Join(v.s.Audience, ","))
+	}
+	return fmt.Errorf("token %s %q, want one of %q", name, truncate(strings.Join(got, ",")), strings.Join(v.s.Audience, ","))
+}
+
+// principal builds the caller from accepted claims: the subject, qualified
+// for a token of an extra issuer, and the scopes. ik holds the issuer of the
+// token.
+func (v *Verifier) principal(all map[string]any, ik *issuerKeys) (dovela.Principal, error) {
 	sub, _ := lookup(all, v.s.SubjectClaim).(string)
 	if sub == "" {
 		return dovela.Principal{}, fmt.Errorf("token without %s", v.s.SubjectClaim)
+	}
+	if len(v.extra) > 0 {
+		var err error
+		if sub, err = v.qualify(ik, sub); err != nil {
+			return dovela.Principal{}, err
+		}
 	}
 	var scopes []string
 	for _, c := range v.s.ScopesClaim {
@@ -262,23 +449,36 @@ func candidates(keys []jose.JSONWebKey, h jose.Header) []jose.JSONWebKey {
 // a provider that hangs never delays requests that cached keys can verify.
 // Callers that need the fetch (no keys yet, or an unknown key ID) wait for it
 // until ctx ends.
-func (v *Verifier) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKey, error) {
-	now := v.now()
-	v.mu.Lock()
-	keys, lastErr := v.keys, v.lastErr
-	due := keys == nil || refresh || now.Sub(v.fetched) > keysTTL
-	done := v.inflight
-	if !due || (done == nil && now.Sub(v.tried) < minRefresh) {
-		v.mu.Unlock()
+//
+// An extra issuer without keys is the exception: its callers wait for the
+// first attempt only. The replica is ready while that issuer is down (see
+// Verifier.Ready), so once an attempt has failed, only the caller that
+// starts the next attempt waits for it (one every minRefresh) and the other
+// tokens that name the issuer are answered at once. Otherwise anyone could
+// hold requests for OIDC_HTTP_TIMEOUT each by naming an issuer that does not
+// answer. OIDC_ISSUER has no such state: without its keys the replica is not
+// ready.
+func (k *issuerKeys) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKey, error) {
+	now := k.v.now()
+	k.mu.Lock()
+	keys, lastErr := k.keys, k.lastErr
+	due := keys == nil || refresh || now.Sub(k.fetched) > keysTTL
+	done := k.inflight
+	if !due || (done == nil && now.Sub(k.tried) < minRefresh) {
+		k.mu.Unlock()
 		if keys == nil {
 			return nil, unavailable(lastErr)
 		}
 		return keys, nil
 	}
-	if done == nil {
-		done = v.startFetch(ctx)
+	started := done == nil
+	if started {
+		done = k.startFetch(ctx)
 	}
-	v.mu.Unlock()
+	k.mu.Unlock()
+	if keys == nil && lastErr != nil && !started && k != &k.v.issuerKeys {
+		return nil, unavailable(lastErr)
+	}
 	if keys != nil && !refresh {
 		return keys, nil
 	}
@@ -290,9 +490,9 @@ func (v *Verifier) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKey,
 		}
 		return nil, unavailable(ctx.Err())
 	}
-	v.mu.RLock()
-	keys, lastErr = v.keys, v.lastErr
-	v.mu.RUnlock()
+	k.mu.RLock()
+	keys, lastErr = k.keys, k.lastErr
+	k.mu.RUnlock()
 	if keys == nil {
 		return nil, unavailable(lastErr)
 	}
@@ -300,26 +500,27 @@ func (v *Verifier) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKey,
 }
 
 // startFetch fetches the keys in the background and returns a channel closed
-// when the fetch ends. v.mu must be held. The fetch outlives the request that
+// when the fetch ends. k.mu must be held. The fetch outlives the request that
 // started it: others may be waiting for it.
-func (v *Verifier) startFetch(ctx context.Context) chan struct{} {
+func (k *issuerKeys) startFetch(ctx context.Context) chan struct{} {
+	v := k.v
 	done := make(chan struct{})
-	v.inflight, v.tried = done, v.now()
+	k.inflight, k.tried = done, v.now()
 	go func() {
 		defer close(done)
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), v.s.HTTPTimeout)
 		defer cancel()
-		nks, err := v.load(fctx)
-		v.mu.Lock()
+		nks, err := k.load(fctx)
+		k.mu.Lock()
 		if err == nil {
-			v.keys, v.fetched, v.lastErr = nks, v.now(), nil
+			k.keys, k.fetched, k.lastErr = nks, v.now(), nil
 		} else {
-			v.lastErr = err
+			k.lastErr = err
 		}
-		v.inflight = nil
-		v.mu.Unlock()
+		k.inflight = nil
+		k.mu.Unlock()
 		if err != nil {
-			v.log.Warn("oidcdovela: cannot fetch the provider's keys", "issuer", v.s.Issuer, "error", err)
+			v.log.Warn("oidcdovela: cannot fetch the provider's keys", "issuer", k.issuer, "error", err)
 		}
 	}()
 	return done
@@ -336,22 +537,23 @@ func unavailable(cause error) error {
 // OIDC_JWKS_URL the discovery document is read on the first fetch, and again
 // on the first fetch once the URL it gave is older than keysTTL. If reading
 // it again fails, the URL it gave before stays in use.
-func (v *Verifier) load(ctx context.Context) ([]jose.JSONWebKey, error) {
-	v.mu.RLock()
-	jwksURL, discovered := v.jwksURL, v.discovered
-	v.mu.RUnlock()
-	if v.s.JWKSURL == "" && (jwksURL == "" || v.now().Sub(discovered) > keysTTL) {
-		u, err := v.discover(ctx)
+func (k *issuerKeys) load(ctx context.Context) ([]jose.JSONWebKey, error) {
+	v := k.v
+	k.mu.RLock()
+	jwksURL, discovered := k.jwksURL, k.discovered
+	k.mu.RUnlock()
+	if k.fixedJWKS == "" && (jwksURL == "" || v.now().Sub(discovered) > keysTTL) {
+		u, err := k.discover(ctx)
 		switch {
 		case err == nil:
 			jwksURL = u
-			v.mu.Lock()
-			v.jwksURL, v.discovered = u, v.now()
-			v.mu.Unlock()
+			k.mu.Lock()
+			k.jwksURL, k.discovered = u, v.now()
+			k.mu.Unlock()
 		case jwksURL == "":
 			return nil, err
 		default:
-			v.log.Warn("oidcdovela: cannot read the discovery document again; the key set URL it gave before stays in use", "issuer", v.s.Issuer, "error", err)
+			v.log.Warn("oidcdovela: cannot read the discovery document again; the key set URL it gave before stays in use", "issuer", k.issuer, "error", err)
 		}
 	}
 	// Each key on its own: a set may hold keys of types this library does not
@@ -365,15 +567,15 @@ func (v *Verifier) load(ctx context.Context) ([]jose.JSONWebKey, error) {
 	}
 	var keys []jose.JSONWebKey
 	for _, raw := range set.Keys {
-		var k jose.JSONWebKey
-		if err := k.UnmarshalJSON(raw); err != nil {
-			v.log.Warn("oidcdovela: skipped a key of the provider that cannot be read; tokens signed with it are refused", "issuer", v.s.Issuer, "error", err)
+		var jwk jose.JSONWebKey
+		if err := jwk.UnmarshalJSON(raw); err != nil {
+			v.log.Warn("oidcdovela: skipped a key of the provider that cannot be read; tokens signed with it are refused", "issuer", k.issuer, "error", err)
 			continue
 		}
-		if k.Use != "" && k.Use != "sig" || !k.Valid() {
+		if jwk.Use != "" && jwk.Use != "sig" || !jwk.Valid() {
 			continue
 		}
-		pub := k.Public() // a private key published by mistake is never used as such
+		pub := jwk.Public() // a private key published by mistake is never used as such
 		if !pub.Valid() {
 			continue
 		}
@@ -386,18 +588,18 @@ func (v *Verifier) load(ctx context.Context) ([]jose.JSONWebKey, error) {
 }
 
 // discover reads the key set URL (jwks_uri) from the discovery document.
-func (v *Verifier) discover(ctx context.Context) (string, error) {
+func (k *issuerKeys) discover(ctx context.Context) (string, error) {
 	var doc struct {
 		Issuer  string `json:"issuer"`
 		JWKSURI string `json:"jwks_uri"`
 	}
-	if err := v.get(ctx, strings.TrimSuffix(v.s.Issuer, "/")+"/.well-known/openid-configuration", &doc); err != nil {
+	if err := k.v.get(ctx, strings.TrimSuffix(k.issuer, "/")+"/.well-known/openid-configuration", &doc); err != nil {
 		return "", fmt.Errorf("discovery: %w", err)
 	}
-	if doc.Issuer != v.s.Issuer {
-		return "", fmt.Errorf("discovery: the provider says its issuer is %q, not %q", truncate(doc.Issuer), v.s.Issuer)
+	if doc.Issuer != k.issuer {
+		return "", fmt.Errorf("discovery: the provider says its issuer is %q, not %q", truncate(doc.Issuer), k.issuer)
 	}
-	if !strings.HasPrefix(doc.JWKSURI, "https://") && !(strings.HasPrefix(doc.JWKSURI, "http://") && strings.HasPrefix(v.s.Issuer, "http://")) {
+	if !strings.HasPrefix(doc.JWKSURI, "https://") && !(strings.HasPrefix(doc.JWKSURI, "http://") && strings.HasPrefix(k.issuer, "http://")) {
 		return "", fmt.Errorf("discovery: jwks_uri %q is not an https URL", truncate(doc.JWKSURI))
 	}
 	return doc.JWKSURI, nil

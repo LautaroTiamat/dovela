@@ -291,6 +291,8 @@ Desde una terminal, usa `curl -N -H "X-API-Key: …" https://…/events`.
 
 Los nombres que empiezan con `dovela.` están reservados. Si uno de tus eventos usa uno de esos nombres, el stream termina con un error. Lo mismo ocurre con un ID o un nombre que contiene un salto de línea. El tiempo que esperan los clientes antes de reconectarse (`retry:`) es distinto para cada cliente, entre 1 y 5 segundos. Esto evita que todos los clientes se reconecten al mismo tiempo después de un despliegue. `HTTP_STREAM_MAX_DURATION` también varía. Cada stream termina hasta una décima parte antes, para que los streams que empezaron juntos no terminen juntos.
 
+Los streams por otros transportes terminan por los mismos motivos, con el mismo `stream_end`. Por gRPC, el cliente ve un [estado](TRANSPORTS.md#llamadas) en lugar del último evento.
+
 ## WebSockets
 
 Los streams de eventos funcionan en un solo sentido. El cliente envía datos en solicitudes normales, que tienen validación, errores, `Idempotency-Key` y caché. Esto es suficiente para la mayoría de las aplicaciones. Un WebSocket es útil cuando el cliente también envía datos de forma continua, en partes pequeñas y en orden. Algunos ejemplos son una caja, un editor compartido, un juego o un dispositivo.
@@ -451,7 +453,7 @@ Esta configuración forma parte de `dovela.Settings`, en el campo `HTTP` de tipo
 | Variable | Campo | Valor por defecto | |
 |---|---|---|---|
 | `HTTP_MAX_STREAMS` | `MaxStreams` | `1000` | La cantidad de streams abiertos al mismo tiempo en cada réplica. Por encima de esta cantidad, los streams nuevos reciben `503 overloaded`. `0` significa sin límite. Cuando el [control de memoria](RESILIENCE.md#memoria) define el tope de conexiones, los streams pueden usar como máximo tres cuartos de él, también cuando este valor es `0`. Así, las solicitudes siempre encuentran una conexión libre. |
-| `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | El mismo límite para cada cliente. El cliente es quien llama (la clave de API o el sujeto del token). Si no hay nadie identificado, es la dirección IP (la red `/64` en IPv6). Por encima de esta cantidad, los streams nuevos reciben `429 too_many_streams`. `0` significa sin límite. |
+| `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | El mismo límite para cada cliente. El cliente es quien llama (la clave de API o el sujeto del token). Si no hay nadie identificado, es la dirección IP (en IPv6, el bloque de `HTTP_RATE_LIMIT_IPV6_PREFIX`, `/64` por defecto). Por encima de esta cantidad, los streams nuevos reciben `429 too_many_streams`. `0` significa sin límite. |
 | `HTTP_STREAM_MAX_DURATION` | `StreamMaxDuration` | `1h` | Un stream termina después de aproximadamente este tiempo, y el cliente se reconecta. `0` significa nunca. |
 | `HTTP_STREAM_HEARTBEAT` | `StreamHeartbeat` | `15s` | Cuando no hay eventos, se envía un comentario con esta frecuencia para mantener abierta la conexión. El mínimo es `1s`. El valor debe ser menor que el timeout de inactividad de cualquier proxy entre el cliente y el servicio. |
 
@@ -461,6 +463,10 @@ Cada stream usa unos 45 KB de memoria (45 MB para 1.000 streams) y una conexión
 
 Un cliente que no lee solo demora su propio stream. Cuando hay 64 KiB de eventos esperando a ese cliente, el iterador de su stream también espera. Después de 15 segundos sin leer, el stream termina (`slow`).
 
+Los streams de [otros transportes](TRANSPORTS.md#streams-de-eventos), como gRPC, cuentan para los mismos límites. No ocupan una conexión HTTP. Por eso, con `HTTP_MAX_STREAMS=0` igual tienen un límite propio, de 1000 en cada réplica.
+
+Un stream cuyo endpoint recibe un cuerpo, como un `POST`, conserva el lugar de ese cuerpo en el presupuesto de memoria para cuerpos (`HTTP_BODY_MEMORY`) hasta que termina. Muchos streams así con cuerpos grandes pueden llenar el presupuesto, y las demás solicitudes con cuerpo reciben entonces `503 overloaded`. Limita su tamaño, o envía los datos grandes en otra solicitud.
+
 Un WebSocket cuenta como un stream para todos estos límites. `HTTP_STREAM_HEARTBEAT` define cada cuánto el servidor le envía un ping. Un cliente que no responde en 15 segundos se desconecta. Cada WebSocket usa unos 50 KB de memoria. La siguiente configuración se aplica solo a los WebSockets y forma parte de `wsdovela.Settings`:
 
 | Variable | Campo | Valor por defecto | |
@@ -469,7 +475,7 @@ Un WebSocket cuenta como un stream para todos estos límites. `HTTP_STREAM_HEART
 | `WS_MESSAGE_RPS`, `WS_MESSAGE_BURST` | `MessageRPS`, `MessageBurst` | `20`, `40` | La cantidad de mensajes atendidos por segundo en cada conexión, después de una ráfaga inicial de al menos 1. Los mensajes adicionales esperan, porque el servidor deja de leer. Ningún mensaje se rechaza ni se pierde. `WS_MESSAGE_RPS=0` significa sin límite. |
 | `WS_COMPRESSION` | `Compression` | `false` | Comprime los mensajes de más de 512 bytes para los clientes que admiten compresión. Usa CPU y alrededor de 1 MB por cada mensaje que se comprime al mismo tiempo. Mantenla desactivada si un mensaje puede contener un secreto junto con datos que eligió un cliente. |
 
-Una vez que un stream empezó, ya no cuenta para `HTTP_MAX_IN_FLIGHT`. `HTTP_REQUEST_TIMEOUT` y `HTTP_WRITE_TIMEOUT` ya no se le aplican. `Idempotency-Key` no tiene efecto en estos endpoints.
+Una vez que un stream empezó, ya no cuenta para `HTTP_MAX_IN_FLIGHT`. `HTTP_REQUEST_TIMEOUT` y `HTTP_WRITE_TIMEOUT` ya no se le aplican. `//dovela:timeout` no se acepta en un stream de eventos ni en un WebSocket (DOV118). [`//dovela:ratelimit`](RESILIENCE.md#límite-de-solicitudes) se acepta, y cuenta los intentos de abrir la conexión. `//dovela:maxbody` se acepta en un stream que se abre con `POST` y un cuerpo. El stream conserva el espacio de ese cuerpo en `HTTP_BODY_MEMORY` hasta que termina ([lo que cuesta un cuerpo más grande](RESILIENCE.md#lo-que-cuesta-un-tiempo-más-largo-o-un-cuerpo-más-grande)). Los streams y los WebSockets no cuentan para `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. `Idempotency-Key` no tiene efecto en estos endpoints.
 
 **Con un `http.Server` propio** (`srv.Handler()` en lugar de `srv.ListenAndServe`), los streams funcionan igual, y su método `Shutdown` los termina. Sin embargo, no espera a los WebSockets, porque net/http no hace seguimiento de las conexiones que entrega. `srv.ListenAndServe` sí espera, así que cada mensaje en curso termina. Un middleware que envuelve el `ResponseWriter` debe implementar `Unwrap() http.ResponseWriter`. De lo contrario, los eventos no se pueden vaciar (flush) y el stream falla. En ese caso, el log muestra `a middleware around the handler hides http.Flusher`. Un WebSocket falla del mismo modo cuando no se puede acceder a `http.Hijacker`.
 
@@ -498,7 +504,7 @@ Una vez que un stream empezó, ya no cuenta para `HTTP_MAX_IN_FLIGHT`. `HTTP_REQ
   | HAProxy | Solo `timeout tunnel`, que reemplaza a los demás timeouts una vez abierta la conexión |
   | Caddy, Traefik | No requiere configuración |
   | Envoy | `upgrade_configs: [{ upgrade_type: websocket }]`, y `timeout: 0s` en la ruta, también para los streams de eventos |
-- **Despliegues.** Los streams terminan en cuanto se le indica al servicio que se detenga, así que no consumen `HTTP_SHUTDOWN_TIMEOUT`.
+- **Despliegues.** Los streams terminan en cuanto se le indica al servicio que se detenga, así que los clientes que leen no consumen `HTTP_SHUTDOWN_TIMEOUT`. Un cliente que no lee puede demorar la detención hasta 15 segundos. Por gRPC, puede demorarla durante todo `HTTP_SHUTDOWN_TIMEOUT` (consulta [Streams de eventos por gRPC](TRANSPORTS.md#streams-de-eventos)).
 
 ## Logs, métricas y herramientas
 
@@ -507,7 +513,11 @@ Una vez que un stream empezó, ya no cuenta para `HTTP_MAX_IN_FLIGHT`. `HTTP_REQ
 - Una cantidad constante de finales `slow` significa que los clientes no pueden seguir el ritmo de los eventos. Envía menos eventos, o eventos más pequeños.
 - La documentación muestra los eventos del endpoint. En OpenAPI, el endpoint tiene una respuesta `text/event-stream`, y el esquema de los datos está en `x-dovela-event-data`. **Enviar** y **Simular** escuchan durante 4 segundos y muestran los eventos que llegaron.
 - OpenAPI no tiene forma de describir los WebSockets, así que un WebSocket aparece como una respuesta `101`. Los esquemas están en `x-dovela-message-data` y `x-dovela-event-data`. La consola de la documentación envía un mensaje y muestra la respuesta y los eventos.
-- Los streams de eventos y los WebSockets solo están disponibles sobre HTTP. `grpcdovela` deja estas operaciones fuera de su contrato, y `Server.Invoke` devuelve `ErrStreamOperation`. Una ruta de mensajería que apunta a una de estas operaciones se rechaza al arrancar.
+- Un documento AsyncAPI 3.0 describe juntos los streams de eventos y los WebSockets. La documentación lo sirve en `/_dovela/asyncapi.json`, con las mismas reglas de acceso que `/_dovela/openapi.json`, y lo enlaza desde el resumen y desde el menú lateral. El comando `go tool dovela asyncapi` lo imprime. Una aplicación sin streams de eventos y sin WebSockets no tiene documento AsyncAPI. En ese caso, los enlaces no se muestran y el path responde `404`, y el comando imprime un documento sin canales.
+- En el documento AsyncAPI, cada endpoint es un canal, y el ID del canal es el ID del endpoint. La operación `<id>.send` enumera lo que envía el servidor: eventos, reinicios y problemas, y para un WebSocket también posiciones y la respuesta a cada mensaje. La operación `<id>.receive` enumera el mensaje que acepta un WebSocket. Los esquemas son los mismos que en el documento OpenAPI. El `id` de un mensaje tiene `maxLength: 64`, y su descripción indica que el límite es de 64 bytes en UTF-8, porque un esquema solo puede contar caracteres.
+- En el documento AsyncAPI, los parámetros de consulta están en el binding HTTP de la operación, o en el binding WebSocket del canal junto con los headers. Los bindings no tienen un miembro para las cookies, así que los parámetros de cookie están en la extensión `x-dovela-cookies` del mismo binding, como un esquema de objeto igual al de la consulta. Los scopes que exige el endpoint están en `x-dovela-scopes`. AsyncAPI 3.0 no tiene un miembro para marcar un endpoint como obsoleto. Un endpoint con `//dovela:deprecated` tiene `x-dovela-deprecated: true` en sus operaciones, y la descripción de su canal indica que está obsoleto.
+- Los mensajes binarios de un WebSocket no se describen en ninguno de los dos documentos. Los headers de la solicitud y el cuerpo de un stream de eventos, y las respuestas de error que un stream de eventos o un WebSocket da en lugar de abrirse, están en el documento OpenAPI, bajo el mismo ID de operación.
+- Los streams de eventos también están disponibles por gRPC, cuando `GRPC_EVENTS` está definida (consulta [Streams de eventos por gRPC](TRANSPORTS.md#streams-de-eventos)). Cualquier otro transporte puede ejecutarlos con [`Server.InvokeStream`](TRANSPORTS.md#streams-de-eventos-con-invokestream). `Server.Invoke` devuelve `ErrStreamOperation`. Los WebSockets solo están disponibles sobre HTTP. Una ruta de mensajería que apunta a un stream de eventos o a un WebSocket se rechaza al arrancar.
 
 ## Qué esperar
 

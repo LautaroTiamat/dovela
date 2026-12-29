@@ -53,8 +53,8 @@ type File struct {
 }
 
 // ErrFileOperation is returned by Invoke for an operation that answers with
-// a file (Operation.FileTypes): no transport other than HTTP carries files,
-// so nothing runs.
+// a file (Operation.FileTypes), for a call without Call.FileSink: the
+// transport does not carry files, so nothing runs.
 var ErrFileOperation = errors.New("dovela: the operation answers with a file, which this transport does not carry")
 
 // defaultMaxFileBytes is the default of HTTP_MAX_FILE_BYTES.

@@ -456,7 +456,7 @@ func TestCheck(t *testing.T) {
 	st := dovela.Settings{}
 	st.HTTP.Port = 9464
 	for _, s := range []Settings{
-		{Propagators: []string{"b3"}},
+		{Propagators: []string{"xray"}},
 		{Propagators: []string{"none", "baggage"}},
 		{Metrics: "prometheus", PrometheusPort: 9464},
 	} {
@@ -465,7 +465,7 @@ func TestCheck(t *testing.T) {
 		}
 	}
 	st.Language = "es"
-	if err := (Settings{Propagators: []string{"b3"}}).Check(st); err == nil || !strings.Contains(err.Error(), "no es válido") {
+	if err := (Settings{Propagators: []string{"xray"}}).Check(st); err == nil || !strings.Contains(err.Error(), "no es válido") {
 		t.Errorf("Spanish: %v", err)
 	}
 	if err := (Settings{Propagators: []string{"tracecontext", "baggage"}, Metrics: "prometheus", PrometheusPort: 9464}).Check(dovela.Settings{}); err != nil {

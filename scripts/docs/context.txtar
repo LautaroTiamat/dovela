@@ -178,9 +178,16 @@ var s dovela.Settings
 var billingKey, opsKey string
 -- docs/AUTHENTICATION.md: NewAPIKeyRevocations --
 var client *redis.Client
+-- docs/AUTHENTICATION.md: oidcdovela.WithTokenCheck(func( --
+var c struct{ Auth oidcdovela.Settings }
+var list Revoked
 -- docs/AUTHENTICATION.md: //dovela:scope orders:write --
 type Order struct{}
 type CreateOrderInput struct{}
+type OrderHandler struct{}
+-- docs/AUTHENTICATION.md: //dovela:anyscope orders:read orders:admin --
+type Order struct{}
+type GetOrderInput struct{}
 type OrderHandler struct{}
 -- docs/AUTHENTICATION.md: h.orders.Create(ctx, caller.Subject --
 type Order = struct{}
@@ -202,6 +209,8 @@ type ReportHandler struct{ reports Reports }
 type Reports interface {
 	Get(ctx context.Context, id int64) (Report, error)
 }
+-- docs/AUTHENTICATION.md: oidcdovela.NewTokenSource(c.Auth, c.Client --
+var broker messaging.Subscriber
 -- docs/AUTHENTICATION.md: h.sessions.Refresh(ctx, in.Session) --
 type AuthHandler struct{ sessions Sessions }
 
@@ -238,6 +247,10 @@ type H struct{}
 type In struct{}
 type Out struct{}
 type Msg struct{}
+-- docs/CONVENTIONS.md: //dovela:deprecation 2026-06-01 --
+type OrderV1 struct{}
+type GetOrderInput struct{}
+type OrderHandler struct{}
 -- docs/CONVENTIONS.md: type SellBookInput struct --
 type SaleRequest struct{}
 -- docs/CONVENTIONS.md: etag.Versions[domain.Version](in.IfMatch) --
@@ -403,6 +416,9 @@ type OrderHandler struct {
 		List(ctx context.Context, tenant string) ([]Order, error)
 	}
 }
+-- docs/OBSERVABILITY.md: c.Telemetry.ExtraPropagators = append( --
+var c struct{ Telemetry oteldovela.Settings }
+var own = oteldovela.Propagator()
 -- docs/OBSERVABILITY.md: func (s *AuditStore) Record( --
 type AuditStore struct{ db *sql.DB }
 -- docs/REALTIME.md: type StockChange struct --
@@ -448,6 +464,45 @@ type TillInput struct{ After string }
 func toStockChange(domain.StockChange) StockChange { return StockChange{} }
 -- docs/RESILIENCE.md: redisdovela.Setup(svc, c.Redis) --
 type Config struct{ Redis redisdovela.Settings }
+-- docs/RESILIENCE.md: h.reports.Export(ctx, in.Year) --
+type ReportHandler struct{ reports Reports }
+
+type Reports interface {
+	Export(ctx context.Context, year int) (dovela.File, error)
+	Import(ctx context.Context, data []byte) (ImportResult, error)
+	Search(ctx context.Context, query string) (SearchResult, error)
+}
+
+type ExportInput struct{ Year int }
+type ImportInput struct{ File dovela.Upload }
+type ImportResult struct{ Imported int }
+type SearchInput struct{ Query string }
+type SearchResult struct{ Titles []string }
+-- docs/RESILIENCE.md: h.profiles.SetAvatar(ctx --
+type ProfileHandler struct{ profiles Profiles }
+
+type Profiles interface {
+	SetAvatar(ctx context.Context, contentType string, data []byte) error
+	AddNote(ctx context.Context, text string) (Note, error)
+}
+
+type AvatarInput struct{ File dovela.Upload }
+type CreateNoteInput struct{ Body struct{ Text string } }
+type Note struct{ Text string }
+-- docs/RESILIENCE.md: h.sessions.Open(ctx --
+type SessionHandler struct{ sessions Sessions }
+
+type Sessions interface {
+	Open(ctx context.Context, email, password string) (Session, error)
+	Export(ctx context.Context, from string) (Export, error)
+	Reset(ctx context.Context, email string) error
+}
+
+type LoginInput struct{ Body struct{ Email, Password string } }
+type ExportSessionsInput struct{ Body struct{ From string } }
+type ResetInput struct{ Body struct{ Email string } }
+type Session struct{ Token string }
+type Export struct{ ID int64 }
 -- docs/RULES.md: ORDER BY "+column --
 var q *sql.DB
 var column string
