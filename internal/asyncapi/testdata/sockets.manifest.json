@@ -5,7 +5,7 @@
   "security": {"api_key_header": ""},
   "endpoints": [
     {
-      "id": "tills.open", "method": "GET", "path": "/tills/{id}", "summary": "Sells from a till that stays connected.",
+      "id": "tills.open", "deprecated": true, "method": "GET", "path": "/tills/{id}", "summary": "Sells from a till that stays connected.",
       "description": "Each message is a sale.", "tag": "Tills", "security": "apikey", "scopes": ["tills:use"], "status": 101, "stream": true,
       "params": [
         {"name": "id", "in": "path", "field": "ID", "schema": {"type": "integer", "format": "int64"}, "required": true, "description": "ID of the till."},

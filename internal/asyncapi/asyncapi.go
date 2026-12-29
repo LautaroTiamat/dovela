@@ -17,6 +17,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -45,6 +46,10 @@ const (
 	wsReset    = "Events were lost: load the state again."
 	wsProblem  = "A message failed: re names it, and is empty when the message had no id. Without re, it is the reason the conversation ends."
 
+	// deprecatedNote is in the description of the channel of a deprecated
+	// endpoint: AsyncAPI 3.0.0 has no member that says it.
+	deprecatedNote = "This endpoint is deprecated."
+
 	// binaryNote ends the description of every WebSocket channel: whether a
 	// socket accepts binary messages is decided at run time.
 	binaryNote = "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not."
@@ -56,6 +61,10 @@ const (
 // maxMessageID is the longest id of a WebSocket message, in bytes (the
 // dovela.v1 format).
 const maxMessageID = 64
+
+// wsID describes the id of a message. maxLength counts characters and the
+// server counts bytes, so the unit is given here.
+var wsID = "At most " + strconv.Itoa(maxMessageID) + " bytes in UTF-8. It comes back in re."
 
 // obj is a JSON object that keeps insertion order.
 type obj struct {
@@ -183,6 +192,7 @@ func build(m *model.Manifest) *obj {
 			if query := used.params(ep, "query"); query != nil {
 				binding.set("query", query)
 			}
+			cookies(binding, ep, used)
 			binding.set("bindingVersion", httpBinding)
 			operations.set(ep.ID+".send", operation("send", at, ep, newObj().set("http", binding), sent))
 		}
@@ -243,7 +253,7 @@ func streamChannel(ep *model.Endpoint, used *reach) *obj {
 	}
 	messages.set("reset", message("dovela.reset", sseReset, newObj().set("type", "null")))
 	messages.set("problem", message("dovela.problem", sseProblem, problemRef()))
-	return channel(ep, ep.Description, messages)
+	return channel(ep, describe(ep), messages)
 }
 
 // socketChannel describes the WebSocket ep: the text frames of the dovela.v1
@@ -256,7 +266,7 @@ func socketChannel(ep *model.Endpoint, used *reach) *obj {
 	}
 	messages := newObj()
 	messages.set("message", message("", wsMessage, frame([]string{"data"}, newObj().
-		set("id", str().set("maxLength", maxMessageID)).
+		set("id", str().set("maxLength", maxMessageID).set("description", wsID)).
 		set("data", used.typeRef(ep.Message))).
 		set("additionalProperties", false)))
 	if ep.Output != nil {
@@ -278,11 +288,7 @@ func socketChannel(ep *model.Endpoint, used *reach) *obj {
 		set("event", named("dovela.problem")).
 		set("data", problemRef()))))
 
-	description := binaryNote
-	if ep.Description != "" {
-		description = ep.Description + "\n\n" + binaryNote
-	}
-	ch := channel(ep, description, messages)
+	ch := channel(ep, describe(ep, binaryNote), messages)
 	ws := newObj()
 	if method := strings.ToUpper(ep.Method); method == "GET" || method == "POST" {
 		ws.set("method", method)
@@ -293,8 +299,31 @@ func socketChannel(ep *model.Endpoint, used *reach) *obj {
 	if headers := used.params(ep, "header"); headers != nil {
 		ws.set("headers", headers)
 	}
+	cookies(ws, ep, used)
 	ws.set("bindingVersion", wsBinding)
 	return ch.set("bindings", newObj().set("ws", ws))
+}
+
+// describe is the description of the channel of ep: the description of the
+// endpoint, that it is deprecated, and the notes of its kind of channel.
+func describe(ep *model.Endpoint, notes ...string) string {
+	parts := make([]string, 0, len(notes)+2)
+	if ep.Description != "" {
+		parts = append(parts, ep.Description)
+	}
+	if ep.Deprecated {
+		parts = append(parts, deprecatedNote)
+	}
+	return strings.Join(append(parts, notes...), "\n\n")
+}
+
+// cookies writes into binding the cookie parameters of ep, as an object
+// schema like the one of the query. Neither binding has a member for
+// cookies, so they go in an extension of the binding, next to the query.
+func cookies(binding *obj, ep *model.Endpoint, used *reach) {
+	if c := used.params(ep, "cookie"); c != nil {
+		binding.set("x-dovela-cookies", c)
+	}
 }
 
 // channel writes what every channel has: its address, its texts, the
@@ -353,6 +382,10 @@ func operation(action, at string, ep *model.Endpoint, bindings *obj, messages []
 		op.set("tags", []any{newObj().set("name", ep.Tag)})
 	}
 	operationSecurity(op, ep)
+	if ep.Deprecated {
+		// AsyncAPI 3.0.0 has no deprecated member; OpenAPI has, and sets it.
+		op.set("x-dovela-deprecated", true)
+	}
 	if bindings != nil {
 		op.set("bindings", bindings)
 	}
@@ -439,16 +472,15 @@ func (r *reach) typeRef(t *model.TypeRef) any {
 	return newObj()
 }
 
-// params writes the parameters of ep in one place ("query" or "header") as
-// an object schema, which is how a binding describes them; nil without any.
-// Cookies are not described: a parameter that reads the whole Cookie header
-// is left out too.
+// params writes the parameters of ep in one place ("query", "header" or
+// "cookie") as an object schema, which is how a binding describes them; nil
+// without any. A parameter that reads the whole Cookie header is a header.
 func (r *reach) params(ep *model.Endpoint, in string) *obj {
 	props := newObj()
 	var required []string
 	for i := range ep.Params {
 		p := &ep.Params[i]
-		if p.In != in || p.CookieHeader() {
+		if p.In != in {
 			continue
 		}
 		s := p.Schema

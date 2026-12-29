@@ -9,7 +9,7 @@
     "tills.open": {
       "address": "/tills/{id}",
       "summary": "Sells from a till that stays connected.",
-      "description": "Each message is a sale.\n\nOnly text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
+      "description": "Each message is a sale.\n\nThis endpoint is deprecated.\n\nOnly text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
       "parameters": {
         "id": {
           "description": "ID of the till."
@@ -23,7 +23,8 @@
             "properties": {
               "id": {
                 "type": "string",
-                "maxLength": 64
+                "maxLength": 64,
+                "description": "At most 64 bytes in UTF-8. It comes back in re."
               },
               "data": {
                 "$ref": "#/components/schemas/Sale"
@@ -158,11 +159,22 @@
                   "north",
                   "south"
                 ]
+              },
+              "Cookie": {
+                "type": "string"
               }
             },
             "required": [
               "X-Till-Zone"
             ]
+          },
+          "x-dovela-cookies": {
+            "type": "object",
+            "properties": {
+              "session": {
+                "type": "string"
+              }
+            }
           },
           "bindingVersion": "0.1.0"
         }
@@ -180,7 +192,8 @@
             "properties": {
               "id": {
                 "type": "string",
-                "maxLength": 64
+                "maxLength": 64,
+                "description": "At most 64 bytes in UTF-8. It comes back in re."
               },
               "data": {
                 "type": "object",
@@ -329,6 +342,7 @@
       "x-dovela-scopes": [
         "tills:use"
       ],
+      "x-dovela-deprecated": true,
       "messages": [
         {
           "$ref": "#/channels/tills.open/messages/event"
@@ -366,6 +380,7 @@
       "x-dovela-scopes": [
         "tills:use"
       ],
+      "x-dovela-deprecated": true,
       "messages": [
         {
           "$ref": "#/channels/tills.open/messages/message"

@@ -30,7 +30,8 @@
       "tag": "Files", "security": "apikey bearer", "scopes": ["files:read", "files:follow"], "status": 200, "stream": true,
       "params": [
         {"name": "path", "in": "path", "field": "Path", "schema": {"type": "string"}, "required": true, "description": "Path is the folder."},
-        {"name": "depth", "in": "query", "field": "Depth", "schema": {"type": "integer", "format": "int32", "minimum": 0, "maximum": 8, "default": 1}}
+        {"name": "depth", "in": "query", "field": "Depth", "schema": {"type": "integer", "format": "int32", "minimum": 0, "maximum": 8, "default": 1}},
+        {"name": "visitor", "in": "cookie", "field": "Visitor", "schema": {"type": "string", "min_length": 16}, "required": true, "description": "Visitor is the session of the browser."}
       ],
       "body": {"name": "FollowRequest", "go_type": "rest.FollowRequest"},
       "output": {"go_type": "[]rest.Entry", "schema": {"type": "array", "items": {"ref": "Entry"}, "max_items": 100}},
@@ -40,6 +41,7 @@
     },
     {
       "id": "clock.ticks", "method": "GET", "path": "/clock/{$}", "summary": "Ticks once a second.",
+      "description": "Use the time of the events of the stock instead.", "deprecated": true,
       "tag": "Clock", "security": "bearer", "status": 200, "stream": true,
       "responses": [{"status": 200, "description": "Success."}]
     }

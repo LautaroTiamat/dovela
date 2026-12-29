@@ -19,6 +19,7 @@ import (
 
 	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/openapi"
+	"github.com/LautaroTiamat/dovela/internal/schematest"
 )
 
 // fixtures returns the manifests of testdata by name: one with event
@@ -268,10 +269,10 @@ func TestContents(t *testing.T) {
 		t.Errorf("security schemes: %v", schemes)
 	}
 
-	// A WebSocket: the six frames, both operations, the binding with the
-	// query and the headers, and no cookie.
+	// A WebSocket: the six frames, both operations, and the binding with the
+	// query, the headers and the cookies.
 	open := at(sockets, "channels", "tills.open")
-	if at(open, "address") != "/tills/{id}" || at(open, "description") != "Each message is a sale.\n\n"+binaryNote {
+	if at(open, "address") != "/tills/{id}" || at(open, "description") != "Each message is a sale.\n\n"+deprecatedNote+"\n\n"+binaryNote {
 		t.Errorf("tills.open: %v %q", at(open, "address"), at(open, "description"))
 	}
 	if got := members(at(open, "messages")); !slices.Equal(got, []string{"event", "message", "ok", "position", "problem", "reset"}) {
@@ -279,7 +280,8 @@ func TestContents(t *testing.T) {
 	}
 	msg := at(open, "messages", "message", "payload")
 	if at(msg, "type") != "object" || at(msg, "additionalProperties") != false || fmt.Sprint(at(msg, "required")) != "[data]" ||
-		at(msg, "properties", "id", "maxLength") != float64(64) || at(msg, "properties", "data", "$ref") != "#/components/schemas/Sale" {
+		at(msg, "properties", "id", "maxLength") != float64(64) || at(msg, "properties", "id", "description") != "At most 64 bytes in UTF-8. It comes back in re." ||
+		at(msg, "properties", "data", "$ref") != "#/components/schemas/Sale" {
 		t.Errorf("message frame: %v", msg)
 	}
 	for frame, want := range map[string]string{
@@ -297,14 +299,24 @@ func TestContents(t *testing.T) {
 	ws := at(open, "bindings", "ws")
 	if at(ws, "method") != "GET" || at(ws, "bindingVersion") != "0.1.0" ||
 		!slices.Equal(members(at(ws, "query", "properties")), []string{"after", "shop"}) || fmt.Sprint(at(ws, "query", "required")) != "[shop]" ||
-		!slices.Equal(members(at(ws, "headers", "properties")), []string{"X-Till-Zone"}) || fmt.Sprint(at(ws, "headers", "required")) != "[X-Till-Zone]" {
+		!slices.Equal(members(at(ws, "headers", "properties")), []string{"Cookie", "X-Till-Zone"}) || fmt.Sprint(at(ws, "headers", "required")) != "[X-Till-Zone]" {
 		t.Errorf("ws binding: %v", ws)
 	}
 	if at(ws, "query", "properties", "shop", "$ref") != "#/components/schemas/ShopID" || at(sockets, "components", "schemas", "ShopID", "format") != "uuid" {
 		t.Error("the schema of a query parameter is not in the components")
 	}
-	if doc := generate(t, fx["sockets"]); bytes.Contains(doc, []byte(`"session"`)) || bytes.Contains(doc, []byte(`"Cookie"`)) {
-		t.Error("a cookie is described")
+	// Cookies have no member in a binding: they are in an extension of it.
+	if got, _ := json.Marshal(at(ws, "x-dovela-cookies")); string(got) != `{"properties":{"session":{"type":"string"}},"type":"object"}` {
+		t.Errorf("cookies of a WebSocket: %s", got)
+	}
+	if got, _ := json.Marshal(at(followSend, "bindings", "http", "x-dovela-cookies")); string(got) !=
+		`{"properties":{"visitor":{"description":"Visitor is the session of the browser.","minLength":16,"type":"string"}},"required":["visitor"],"type":"object"}` {
+		t.Errorf("cookies of an event stream: %s", got)
+	}
+	for _, binding := range []any{at(sockets, "channels", "chat.talk", "bindings", "ws"), at(events, "operations", "stock.watch.send", "bindings", "http")} {
+		if binding == nil || at(binding, "x-dovela-cookies") != nil {
+			t.Errorf("cookies without a cookie parameter: %v", binding)
+		}
 	}
 	sendMsgs, recvMsgs := fmt.Sprint(at(sockets, "operations", "tills.open.send", "messages")), fmt.Sprint(at(sockets, "operations", "tills.open.receive", "messages"))
 	if sendMsgs != "[map[$ref:#/channels/tills.open/messages/event] map[$ref:#/channels/tills.open/messages/position] map[$ref:#/channels/tills.open/messages/ok] map[$ref:#/channels/tills.open/messages/reset] map[$ref:#/channels/tills.open/messages/problem]]" ||
@@ -313,7 +325,7 @@ func TestContents(t *testing.T) {
 	}
 	for _, id := range []string{"tills.open.send", "tills.open.receive"} {
 		op := at(sockets, "operations", id)
-		if at(op, "action") != strings.TrimPrefix(id, "tills.open.") || at(op, "bindings") != nil ||
+		if at(op, "action") != strings.TrimPrefix(id, "tills.open.") || at(op, "bindings") != nil || at(op, "x-dovela-deprecated") != true ||
 			fmt.Sprint(at(op, "security")) != "[map[$ref:#/components/securitySchemes/apiKey]]" || fmt.Sprint(at(op, "x-dovela-scopes")) != "[tills:use]" {
 			t.Errorf("%s: %v", id, op)
 		}
@@ -481,7 +493,7 @@ func structure(doc map[string]any) (problems []string) {
 		if msgs, _ := at(ch, "messages").(map[string]any); len(msgs) == 0 {
 			bad("channel %s has no messages", id)
 		}
-		for name, binding := range map[string]any{"query": at(ch, "bindings", "ws", "query"), "headers": at(ch, "bindings", "ws", "headers")} {
+		for name, binding := range map[string]any{"query": at(ch, "bindings", "ws", "query"), "headers": at(ch, "bindings", "ws", "headers"), "x-dovela-cookies": at(ch, "bindings", "ws", "x-dovela-cookies")} {
 			// "This schema MUST be of type object and have a properties key."
 			if binding != nil && (at(binding, "type") != "object" || at(binding, "properties") == nil) {
 				bad("channel %s: %s of the ws binding is not an object schema with properties", id, name)
@@ -528,6 +540,12 @@ func structure(doc map[string]any) (problems []string) {
 		if query := at(op, "bindings", "http", "query"); query != nil && (at(query, "type") != "object" || at(query, "properties") == nil) {
 			bad("operation %s: the query of the http binding is not an object schema with properties", id)
 		}
+		if cookies := at(op, "bindings", "http", "x-dovela-cookies"); cookies != nil && (at(cookies, "type") != "object" || at(cookies, "properties") == nil) {
+			bad("operation %s: the cookies of the http binding are not an object schema with properties", id)
+		}
+		if d, has := op.(map[string]any)["x-dovela-deprecated"]; has && d != true {
+			bad("operation %s: x-dovela-deprecated is %v", id, d)
+		}
 		if action == "receive" && at(target, "bindings", "ws") == nil {
 			bad("operation %s receives on a channel that is not a WebSocket", id)
 		}
@@ -543,7 +561,7 @@ func structure(doc map[string]any) (problems []string) {
 			usedSchemes[strings.TrimPrefix(r, "#/components/securitySchemes/")] = true
 		}
 		for k := range op.(map[string]any) {
-			if strings.HasPrefix(k, "x-") && k != "x-dovela-scopes" && k != "x-dovela-any-scopes" {
+			if strings.HasPrefix(k, "x-") && k != "x-dovela-scopes" && k != "x-dovela-any-scopes" && k != "x-dovela-deprecated" {
 				bad("operation %s has the extension %s", id, k)
 			}
 		}
@@ -658,15 +676,26 @@ func TestStructure(t *testing.T) {
 	}
 }
 
+// officialSchema is the JSON Schema of AsyncAPI 3.0.0 as the AsyncAPI
+// Initiative publishes it, unchanged:
+//
+//	https://github.com/asyncapi/spec-json-schemas, schemas/3.0.0.json,
+//	commit 1ae5c69d7679f1925a20ab93fd2c7faeef0916cf
+//	SHA-256 1786a007ac00344a8f529e5a6fc5db786b0be6757e0b94a8b95a8a6a52b7fe9a
+//
+// It is licensed under the Apache License 2.0; its LICENSE and NOTICE are
+// next to it. It is test data: nothing of it is compiled into Dovela.
+const officialSchema = "testdata/official/asyncapi-3.0.0.json"
+
 // The documents are valid against the official JSON Schema of AsyncAPI
 // 3.0.0, and the validator used here rejects documents that are not.
 func TestOfficialSchema(t *testing.T) {
-	schema, err := loadSchema(officialSchema)
+	schema, err := schematest.Load(officialSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check := func(doc any) []string {
-		problems, err := schema.validate(doc)
+		problems, err := schema.Validate(doc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -749,17 +778,9 @@ func TestOfficialSchema(t *testing.T) {
 			t.Errorf("a document with %s was accepted", name)
 		}
 	}
-	if len(schema.unsupported) > 0 {
-		t.Errorf("the validator does not know these keywords of the schema, so it proved less than it says: %v", members(anyMap(schema.unsupported)))
+	if unknown := schema.Unsupported(); len(unknown) > 0 {
+		t.Errorf("the validator does not know these keywords of the schema, so it proved less than it says: %v", unknown)
 	}
-}
-
-func anyMap(m map[string]bool) map[string]any {
-	out := map[string]any{}
-	for k := range m {
-		out[k] = true
-	}
-	return out
 }
 
 // oddNames is a manifest whose names and texts hold everything that could
@@ -927,7 +948,7 @@ func TestSecurityHasOnePlace(t *testing.T) {
 				return true
 			}
 			s, _ := strconv.Unquote(lit.Value)
-			if s == "security" || strings.HasPrefix(s, "x-dovela-") {
+			if s == "security" || strings.Contains(s, "scopes") {
 				found++
 				if fn.Name.Name != "operationSecurity" {
 					t.Errorf("%s writes %q: operationSecurity is the place for it", fn.Name.Name, s)
@@ -990,6 +1011,33 @@ func TestSharedWithOpenAPI(t *testing.T) {
 				}
 			} else if got := at(ch, "messages", "event", "payload"); event != nil && !same(got, event) {
 				t.Errorf("%s: the event of %s differs from x-dovela-event-data", name, id)
+			}
+			// Deprecated in one document, deprecated in the other, where the
+			// extension and the description say it.
+			deprecated := at(op, "deprecated") == true
+			for _, action := range []string{"send", "receive"} {
+				if o := at(doc, "operations", id+"."+action); o != nil && (at(o, "x-dovela-deprecated") == true) != deprecated {
+					t.Errorf("%s: %s.%s and OpenAPI disagree about the deprecation", name, id, action)
+				}
+			}
+			if description, _ := at(ch, "description").(string); strings.Contains(description, deprecatedNote) != deprecated {
+				t.Errorf("%s: the description of %s and OpenAPI disagree about the deprecation: %q", name, id, description)
+			}
+			// The cookies of one document are the cookies of the other.
+			var cookies []string
+			parameters, _ := at(op, "parameters").([]any)
+			for _, p := range parameters {
+				if at(p, "in") == "cookie" {
+					cookies = append(cookies, at(p, "name").(string))
+				}
+			}
+			sort.Strings(cookies)
+			binding := at(doc, "operations", id+".send", "bindings", "http")
+			if ep.Message != nil {
+				binding = at(ch, "bindings", "ws")
+			}
+			if got := members(at(binding, "x-dovela-cookies", "properties")); !slices.Equal(got, cookies) {
+				t.Errorf("%s: the cookies of %s are %v, and %v in OpenAPI", name, id, got, cookies)
 			}
 			// A manifest that the analyzer wrote gives the type of the events
 			// to both documents or to neither.
@@ -1081,5 +1129,41 @@ func TestSchemasAreTheOnesReferenced(t *testing.T) {
 	}
 	if got := members(at(tree(t, generate(t, docs["next to a reference"])), "components", "schemas")); !same(got, []string{"A", "B", "DovelaProblem"}) {
 		t.Errorf("the schemas next to a reference: %v", got)
+	}
+}
+
+// A deprecated endpoint says so where a reader looks: in the description of
+// its channel, after the text of the endpoint, and in an extension of each
+// of its operations. No other endpoint has either.
+func TestDeprecated(t *testing.T) {
+	fx := fixtures(t)
+	events, sockets := tree(t, generate(t, fx["events"])), tree(t, generate(t, fx["sockets"]))
+	if got := at(events, "channels", "clock.ticks", "description"); got != "Use the time of the events of the stock instead.\n\n"+deprecatedNote {
+		t.Errorf("a deprecated event stream: %q", got)
+	}
+	if got := at(sockets, "channels", "tills.open", "description"); got != "Each message is a sale.\n\n"+deprecatedNote+"\n\n"+binaryNote {
+		t.Errorf("a deprecated WebSocket: %q", got)
+	}
+	want := map[string]bool{"clock.ticks.send": true, "tills.open.send": true, "tills.open.receive": true}
+	found := 0
+	for _, doc := range []map[string]any{events, sockets} {
+		for id, op := range at(doc, "operations").(map[string]any) {
+			flag, has := op.(map[string]any)["x-dovela-deprecated"]
+			if has != want[id] || has && flag != true {
+				t.Errorf("%s: x-dovela-deprecated is %v", id, flag)
+			}
+			if has {
+				found++
+			}
+		}
+		for id, ch := range at(doc, "channels").(map[string]any) {
+			description, _ := at(ch, "description").(string)
+			if strings.Contains(description, deprecatedNote) != (want[id+".send"]) {
+				t.Errorf("%s: %q", id, description)
+			}
+		}
+	}
+	if found != len(want) {
+		t.Errorf("%d operations are deprecated, want %d", found, len(want))
 	}
 }

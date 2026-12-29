@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"github.com/LautaroTiamat/dovela/internal/model"
+	"github.com/LautaroTiamat/dovela/internal/schematest"
 )
 
 // official is the JSON Schema of AsyncAPI, nil where the test data is not
 // at hand (a fuzzing binary that runs elsewhere).
-var official = sync.OnceValue(func() *jsonSchema {
-	s, err := loadSchema(officialSchema)
+var official = sync.OnceValue(func() *schematest.Schema {
+	s, err := schematest.Load(officialSchema)
 	if err != nil {
 		return nil
 	}
@@ -58,6 +59,7 @@ func FuzzGenerate(f *testing.F) {
 	f.Add([]byte(`{"schema":1,"endpoints":[{"id":"a/b~c %{d}","path":"/{x...}/{$}","stream":true,"message":{},"security":"apikey bearer","scopes":["s"],"tag":"t"}]}`))
 	f.Add([]byte(`{"schema":1,"endpoints":[{"id":"a","stream":true,"message":{"name":"A"}},{"id":"a","stream":true},{"id":"a.send","stream":true,"output":{"schema":{"items":{"ref":"A"}}}}],"schemas":[{"name":"A","properties":[{"name":"a","schema":{"ref":"A"}}]},{"name":"A","ref":"B"}]}`))
 	f.Add([]byte(`{"schema":1,"endpoints":[{"id":"q","method":"brew","path":"{}{a}{a}","stream":true,"params":[{"name":"","in":"query","required":true},{"name":"","in":"query","required":true},{"name":"Cookie","in":"header"},{"name":"a","in":"path","description":"d"}]}]}`))
+	f.Add([]byte(`{"schema":1,"endpoints":[{"id":"d","stream":true,"deprecated":true,"description":"x","message":{},"params":[{"name":"s","in":"cookie","required":true},{"name":"Cookie","in":"header"}]},{"id":"e","method":"GET","stream":true,"deprecated":true,"params":[{"name":"s","in":"cookie"},{"name":"s","in":"cookie","required":true}]}]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		m, err := model.Decode(data)
 		if err != nil {
@@ -100,7 +102,7 @@ func FuzzGenerate(f *testing.F) {
 		if err := json.Unmarshal(plain, &v); err != nil {
 			t.Fatal(err)
 		}
-		problems, err := schema.validate(v)
+		problems, err := schema.Validate(v)
 		if err != nil {
 			t.Fatal(err)
 		}

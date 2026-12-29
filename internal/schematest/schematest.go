@@ -1,4 +1,9 @@
-package asyncapi
+// Package schematest validates JSON values against a schema of JSON Schema
+// draft-07, for tests: the standard library has no validator, and the tests
+// of the AsyncAPI document check it against the official schema of AsyncAPI
+// and check real messages against the document. Nothing but tests imports
+// it.
+package schematest
 
 import (
 	"encoding/json"
@@ -12,30 +17,19 @@ import (
 	"unicode/utf8"
 )
 
-// officialSchema is the JSON Schema of AsyncAPI 3.0.0 as the AsyncAPI
-// Initiative publishes it, unchanged:
-//
-//	https://github.com/asyncapi/spec-json-schemas, schemas/3.0.0.json,
-//	commit 1ae5c69d7679f1925a20ab93fd2c7faeef0916cf
-//	SHA-256 1786a007ac00344a8f529e5a6fc5db786b0be6757e0b94a8b95a8a6a52b7fe9a
-//
-// It is licensed under the Apache License 2.0; its LICENSE and NOTICE are
-// next to it. It is test data: nothing of it is compiled into Dovela.
-const officialSchema = "testdata/official/asyncapi-3.0.0.json"
-
-// jsonSchema validates a JSON value against a schema of JSON Schema draft-07.
-// It knows the keywords that the official schema of AsyncAPI uses, and
-// records any other keyword it meets instead of ignoring it: a test that
-// uses it must find unsupported empty, or it proves less than it says.
-type jsonSchema struct {
+// Schema validates JSON values against a schema of JSON Schema draft-07. It
+// knows the keywords that the official schema of AsyncAPI uses, and records
+// any other keyword it meets instead of ignoring it: a test that uses it
+// must find Unsupported empty, or it proves less than it says.
+type Schema struct {
 	root        map[string]any
 	ids         map[string]map[string]any // $id, without a fragment, to its schema
 	regexps     map[string]*regexp.Regexp
 	unsupported map[string]bool
 }
 
-// loadSchema reads the schema in file and indexes its resources.
-func loadSchema(file string) (*jsonSchema, error) {
+// Load reads the schema in file and indexes its resources.
+func Load(file string) (*Schema, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -44,14 +38,20 @@ func loadSchema(file string) (*jsonSchema, error) {
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, err
 	}
-	v := &jsonSchema{root: root, ids: map[string]map[string]any{}, regexps: map[string]*regexp.Regexp{}, unsupported: map[string]bool{}}
+	return New(root), nil
+}
+
+// New returns the validator of the schema root, or of the schemas inside a
+// document root that ValidateAt names.
+func New(root map[string]any) *Schema {
+	v := &Schema{root: root, ids: map[string]map[string]any{}, regexps: map[string]*regexp.Regexp{}, unsupported: map[string]bool{}}
 	v.index(root)
-	return v, nil
+	return v
 }
 
 // index records every schema below n that has an $id. Values that are data,
 // not schemas, are not searched.
-func (v *jsonSchema) index(n any) {
+func (v *Schema) index(n any) {
 	switch n := n.(type) {
 	case map[string]any:
 		if id, ok := n["$id"].(string); ok {
@@ -71,16 +71,41 @@ func (v *jsonSchema) index(n any) {
 	}
 }
 
-// validate returns what is wrong with doc, in a stable order; nil when it is
+// Validate returns what is wrong with doc, in a stable order; nil when it is
 // valid. A schema that cannot be followed (an unknown $ref) is an error of
 // the validator itself.
-func (v *jsonSchema) validate(doc any) (problems []string, err error) {
+func (v *Schema) Validate(doc any) (problems []string, err error) {
+	return v.ValidateAt("#", doc)
+}
+
+// ValidateAt validates doc against the schema that the JSON Pointer at names
+// inside the root ("#/channels/a/messages/event/payload"). References of that
+// schema resolve against the root, so a document that holds schemas, as an
+// AsyncAPI document does, is validated against as it is.
+func (v *Schema) ValidateAt(at string, doc any) (problems []string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			problems, err = nil, fmt.Errorf("the schema cannot be followed: %v", r)
 		}
 	}()
-	return v.check(v.root, v.root, doc, ""), nil
+	schema, resource := v.resolve(at, v.root)
+	return v.check(schema, resource, doc, ""), nil
+}
+
+// Unsupported lists, sorted, the keywords met so far that the validator does
+// not know and so did not check.
+func (v *Schema) Unsupported() []string {
+	out := make([]string, 0, len(v.unsupported))
+	for k := range v.unsupported {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Pointer escapes s as one reference token of a JSON Pointer.
+func Pointer(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
 // annotations are the keywords that assert nothing.
@@ -92,7 +117,7 @@ var annotations = map[string]bool{
 
 // check validates inst against schema. base is the resource that schema
 // belongs to, against which "#/..." references resolve.
-func (v *jsonSchema) check(schema any, base map[string]any, inst any, at string) []string {
+func (v *Schema) check(schema any, base map[string]any, inst any, at string) []string {
 	s, ok := schema.(map[string]any)
 	if !ok {
 		if allowed, isBool := schema.(bool); isBool {
@@ -317,7 +342,7 @@ func (v *jsonSchema) check(schema any, base map[string]any, inst any, at string)
 
 // resolve follows a $ref found in the resource base, and returns the schema
 // it names with the resource that schema belongs to.
-func (v *jsonSchema) resolve(ref string, base map[string]any) (any, map[string]any) {
+func (v *Schema) resolve(ref string, base map[string]any) (any, map[string]any) {
 	id, fragment, _ := strings.Cut(ref, "#")
 	resource := base
 	if id != "" {
@@ -343,7 +368,7 @@ func (v *jsonSchema) resolve(ref string, base map[string]any) (any, map[string]a
 	return node, resource
 }
 
-func (v *jsonSchema) regexp(pattern string) *regexp.Regexp {
+func (v *Schema) regexp(pattern string) *regexp.Regexp {
 	re, ok := v.regexps[pattern]
 	if !ok {
 		re = regexp.MustCompile(pattern)

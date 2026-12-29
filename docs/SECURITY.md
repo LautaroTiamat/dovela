@@ -103,7 +103,7 @@ The docs show internal details of your API and can run endpoints. Treat the docs
 - **Compression and caching.**
   - Pages are compressed with gzip. The CSRF token is masked with a new random pad in every response, so compression cannot reveal it (BREACH).
   - Pages behind the sign-in are sent with `Cache-Control: no-store`. Only static assets (CSS, JavaScript, icons) can be cached.
-- **Documents.** The OpenAPI document, the AsyncAPI document and the manifest (`openapi.json`, `asyncapi.json`, `manifest.json`) require a session, like every page, and are sent with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The AsyncAPI document exists only when the application has an event stream or a WebSocket. It is built once at startup from the manifest, so a request only sends bytes that are already in memory. It describes only endpoints and schemas that the OpenAPI document of the same reader also describes. If it cannot be built, a warning is logged, the path answers `404` and the application starts normally.
+- **Documents.** The OpenAPI document, the AsyncAPI document and the manifest (`openapi.json`, `asyncapi.json`, `manifest.json`) require a session, like every page, and are sent with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The AsyncAPI document exists only when the application has an event stream or a WebSocket. It is built once at startup from the manifest, so a request only sends bytes that are already in memory. It describes only what the manifest, which the same reader can download, also describes. If it cannot be built, a warning is logged, the path answers `404` and the application starts normally.
 
 ### Simulations
 
