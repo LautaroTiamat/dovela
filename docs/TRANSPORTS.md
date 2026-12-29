@@ -303,7 +303,7 @@ A consumer of `messaging` v1.0.x retries a `501` like any other `5xx`, until the
 
 `NewConsumer` needs a group and at least one route. Each route needs a topic and exactly one of `Operation` and `Handle`. A topic can have only one route. `Header` and `Credentials` apply only to operations, and `NewConsumer` refuses a route with `Handle` that sets them. At startup, `Serve` checks that every route names an existing operation that is not a stream, does not answer with a file and does not take an upload. A message whose headers cannot form a call goes to the dead letters, for example when a path parameter is missing or is `.` or `..`. The same happens to a message whose topic has no route.
 
-The consumer is the transport named `messaging`. Its calls carry that name in logs, metrics and the audit log. `messaging.WithConsumerLogger` sets its logger. Without it, the consumer uses `slog.Default`.
+The consumer is the transport named `messaging`. Its calls carry that name in logs, metrics and the audit log. `messaging.WithConsumerLogger` sets its logger. Without it, the consumer uses `slog.Default`. With `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, the routes that send the same credential count as one client ([Rate limits](RESILIENCE.md#rate-limits)). Routes without a credential are not counted.
 
 **A function instead of an operation.** Use `Route.Handle` for work that is not an operation of the API:
 

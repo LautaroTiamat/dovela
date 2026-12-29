@@ -198,8 +198,10 @@ func (s *Server) idempotentHandle(r Route, opts *routeOptions) func(http.Respons
 		}
 	}
 	// Claims expire on their own when a replica dies mid-request; no request
-	// outlives the write timeout, or the one of its endpoint.
-	lock := min(s.writeBound(opts), cfg.ttl)
+	// outlives the write timeout, or the one of its endpoint. A claim never
+	// ends before the time that the handler has, whatever the ttl: a retry
+	// would run the handler again while the first request still runs.
+	lock := max(min(s.writeBound(opts), cfg.ttl), s.handlerTimeout(opts))
 	next := r.Handle
 	return func(w http.ResponseWriter, req *http.Request) error {
 		vals := req.Header.Values("Idempotency-Key")

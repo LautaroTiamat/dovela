@@ -3,6 +3,7 @@ package dovela
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -20,21 +21,29 @@ import (
 // of it, half of the budget, so that together they never hold more than
 // that half: a request on any other route always finds the other half free
 // of them. By the rule above, one body of an extended route fits in the
-// share.
+// share. A file larger than the share is the one thing that does not: it
+// takes the whole share, and its true size from the budget (reserveFile).
 
 // takeBoth takes n bytes from part and from all, waiting up to wait in all,
 // and nothing when either has no room. part is nil for a request that takes
 // from the budget alone. Its errors are those of take.
 func takeBoth(ctx context.Context, part, all *bodyBudget, n int64, wait time.Duration) error {
-	if part == nil {
-		return all.take(ctx, n, wait)
+	return takeEach(ctx, part, all, n, n, wait)
+}
+
+// takeEach is takeBoth with an amount for each: fromPart bytes from part,
+// when part is not nil and there is something to take from it, and fromAll
+// from all.
+func takeEach(ctx context.Context, part, all *bodyBudget, fromPart, fromAll int64, wait time.Duration) error {
+	if part == nil || fromPart <= 0 {
+		return all.take(ctx, fromAll, wait)
 	}
 	start := time.Now()
-	if err := part.take(ctx, n, wait); err != nil {
+	if err := part.take(ctx, fromPart, wait); err != nil {
 		return err
 	}
-	if err := all.take(ctx, n, max(wait-time.Since(start), 0)); err != nil {
-		part.give(n)
+	if err := all.take(ctx, fromAll, max(wait-time.Since(start), 0)); err != nil {
+		part.give(fromPart)
 		return err
 	}
 	return nil
@@ -98,7 +107,11 @@ func (s *Server) planEndpointBodies(m *model.Manifest) error {
 		if s.settings.memory.bodyMemory == 0 && budget == s.mem.limit/memBodyShare {
 			automatic = " (an eighth of the memory limit)"
 		}
-		return fmt.Errorf("dovela: endpoint %s holds bodies of up to %d bytes: the body budget must be at least twice that (%d) and is %d%s; raise HTTP_BODY_MEMORY or MEMORY_LIMIT, or lower the limits of the endpoint", id, bytes, 2*bytes, budget, automatic)
+		unbound := ""
+		if ep, ok := m.Endpoint(id); ok && !model.ShapeOf(ep).HasBody {
+			unbound = " (the body of a request with an Idempotency-Key is read)"
+		}
+		return fmt.Errorf("dovela: endpoint %s holds bodies of up to %d bytes%s: the body budget must be at least twice that (%d) and is %d%s; raise HTTP_BODY_MEMORY or MEMORY_LIMIT, or lower the limits of the endpoint", id, bytes, unbound, 2*bytes, budget, automatic)
 	}
 	s.extendedBodies = newBodyBudget(budget / 2)
 	return nil
@@ -106,14 +119,14 @@ func (s *Server) planEndpointBodies(m *model.Manifest) error {
 
 // largestBodyLimit returns the largest body that an endpoint with extended
 // limits holds in memory, and the endpoint: its body limit, or
-// HTTP_MAX_BODY_BYTES when it declares none and reads a body; 0 when no such
-// endpoint reads a body. raised reports that some endpoint declares more
-// than HTTP_MAX_BODY_BYTES.
+// HTTP_MAX_BODY_BYTES when it declares none and its body is read (readsBody);
+// 0 when the body of no such endpoint is read. raised reports that some
+// endpoint declares more than HTTP_MAX_BODY_BYTES.
 func (s *Server) largestBodyLimit(m *model.Manifest) (id string, bytes int64, raised bool) {
 	for i := range m.Endpoints {
 		ep := &m.Endpoints[i]
 		l, err := s.resolveLimits(ep)
-		if err != nil || !l.extended || !model.ShapeOf(ep).HasBody {
+		if err != nil || !l.extended || !s.readsBody(ep) {
 			continue
 		}
 		raised = raised || l.body > s.settings.maxBodyBytes
@@ -128,6 +141,18 @@ func (s *Server) largestBodyLimit(m *model.Manifest) (id string, bytes int64, ra
 	return id, bytes, raised
 }
 
+// readsBody reports whether the server reads the body of a request to ep
+// into memory: for the handler, when the endpoint binds a body, or for the
+// idempotency check, which reads the body of every POST and PATCH that
+// carries an Idempotency-Key, bound or not (idempotentHandle).
+func (s *Server) readsBody(ep *model.Endpoint) bool {
+	if model.ShapeOf(ep).HasBody {
+		return true
+	}
+	return s.settings.idempotency != nil && (ep.Method == http.MethodPost || ep.Method == http.MethodPatch) &&
+		!ep.NoIdempotency && !ep.Stream
+}
+
 // Left is the most bytes that the body can still hand over (membody.Bounded).
 func (g *bodyGuard) Left() int64 { return g.limit - g.read }
 
@@ -135,9 +160,23 @@ func (g *bodyGuard) Left() int64 { return g.limit - g.read }
 // about to be read into (membody.Bounded), on a route with extended limits:
 // there the budget counts the buffer before it exists. On every other route
 // the budget counts the bytes read, as it always did.
+//
+// What Read checks before it reads is checked here first, in the same order:
+// a body that announces more than its limit is refused before any room is
+// taken or waited for, as on every other route, and that is no refusal for
+// memory.
 func (g *bodyGuard) Grow(n int64) error {
 	if g.share == nil {
 		return nil
+	}
+	if g.err != nil {
+		return g.err
+	}
+	if g.srv.underPressure() {
+		return g.overloaded()
+	}
+	if g.read == 0 && g.announced > g.limit {
+		return g.fail(&http.MaxBytesError{Limit: g.limit})
 	}
 	if err := g.reserve(n); err != nil {
 		return g.refuse(err)

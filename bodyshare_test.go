@@ -325,6 +325,12 @@ func TestBodyBudgetTwiceEndpointLimit(t *testing.T) {
 	}
 }
 
+// withoutKeys is e with //dovela:noidempotency.
+func withoutKeys(e limitedEndpoint) limitedEndpoint {
+	e.NoIdempotency = true
+	return e
+}
+
 func TestLargestBodyLimit(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -334,6 +340,16 @@ func TestLargestBodyLimit(t *testing.T) {
 		bytes  int64
 		raised bool
 	}{
+		// The idempotency check reads the body of a POST or PATCH, bound or
+		// not: with it, such an endpoint holds a body of the server's limit.
+		{"idempotent: a longer timeout on a POST without a body", []limitedEndpoint{bodiless("a", http.MethodPost, ms(300_000))}, "a", 1 << 20, false},
+		{"idempotent: a longer timeout on a PATCH without a body", []limitedEndpoint{bodiless("a", http.MethodPatch, ms(300_000))}, "a", 1 << 20, false},
+		{"idempotent: a longer timeout on a PUT without a body", []limitedEndpoint{bodiless("a", http.MethodPut, ms(300_000))}, "", 0, false},
+		{"idempotent: a longer timeout on a GET", []limitedEndpoint{plainEndpoint("a", ms(300_000), untilDone)}, "", 0, false},
+		{"idempotent: a POST that ignores the key", []limitedEndpoint{withoutKeys(bodiless("a", http.MethodPost, ms(300_000)))}, "", 0, false},
+		{"idempotent: a POST without limits", []limitedEndpoint{bodiless("a", http.MethodPost, nil)}, "", 0, false},
+		{"idempotent: next to a raised body", []limitedEndpoint{bodiless("a", http.MethodPost, ms(300_000)), uploadEndpoint("b", maxBody(8<<20), nil)}, "b", 8 << 20, true},
+		{"a longer timeout on a POST without a body", []limitedEndpoint{bodiless("a", http.MethodPost, ms(300_000))}, "", 0, false},
 		{"no limits", []limitedEndpoint{jsonEndpoint("a", nil, nil)}, "", 0, false},
 		{"only lower", []limitedEndpoint{jsonEndpoint("a", maxBody(4096), nil)}, "", 0, false},
 		{"a longer timeout without a body", []limitedEndpoint{plainEndpoint("a", ms(300_000), untilDone)}, "", 0, false},
@@ -341,11 +357,15 @@ func TestLargestBodyLimit(t *testing.T) {
 		{"raised", []limitedEndpoint{jsonEndpoint("a", patient(), nil), uploadEndpoint("b", maxBody(8<<20), nil), uploadEndpoint("c", maxBody(2<<20), nil)}, "b", 8 << 20, true},
 		{"lower and extended", []limitedEndpoint{jsonEndpoint("a", &model.Limits{TimeoutMS: 60_000, ReadTimeoutMS: 60_000, MaxBodyBytes: 4096}, nil)}, "a", 4096, false},
 	} {
-		srv := limitsServer(t, c.eps, withMemory(memoryConfig{bodyMemory: 64 << 20}))
+		opts := []Option{withMemory(memoryConfig{bodyMemory: 64 << 20})}
+		if strings.HasPrefix(c.name, "idempotent: ") {
+			opts = append(opts, WithIdempotency(nil, 0))
+		}
+		srv := limitsServer(t, c.eps, opts...)
 		if id, bytes, raised := srv.largestBodyLimit(srv.manifest); id != c.id || bytes != c.bytes || raised != c.raised {
 			t.Errorf("%s: %q, %d, %v", c.name, id, bytes, raised)
 		}
-		if extended := c.name != "no limits" && c.name != "only lower"; (srv.extendedBodies != nil) != extended {
+		if extended := c.name != "no limits" && c.name != "only lower" && c.name != "idempotent: a POST without limits"; (srv.extendedBodies != nil) != extended {
 			t.Errorf("%s: a share of the budget: %v", c.name, srv.extendedBodies != nil)
 		}
 	}
@@ -814,10 +834,25 @@ func TestEarly413UnderPressure(t *testing.T) {
 	if _, err := big().Read(make([]byte, 8)); !errors.As(err, &mbe) || mbe.Limit != 1<<10 {
 		t.Fatalf("without pressure: %v", err)
 	}
+	early := big()
+	early.share = newBodyBudget(1 << 20)
+	if err := early.Grow(512); !errors.As(err, &mbe) || mbe.Limit != 1<<10 || inUse(early.share) != 0 {
+		t.Fatalf("without pressure, before the buffer is made: %v, %d taken", err, inUse(early.share))
+	}
 	memWatch.pressure.Store(true)
 	t.Cleanup(func() { memWatch.pressure.Store(false) })
 	if _, err := big().Read(make([]byte, 8)); !errors.Is(err, ErrOverloaded) {
 		t.Errorf("under pressure: %v", err)
+	}
+	// On a route with extended limits the buffer is announced before the
+	// first read: the order is the same there.
+	extended := big()
+	extended.share = newBodyBudget(1 << 20)
+	if err := extended.Grow(512); !errors.Is(err, ErrOverloaded) {
+		t.Errorf("under pressure, before the buffer is made: %v", err)
+	}
+	if err := extended.Grow(512); !errors.Is(err, ErrOverloaded) || inUse(extended.share) != 0 {
+		t.Errorf("a body that was stopped: %v, %d taken", err, inUse(extended.share))
 	}
 	// Through the server, the request is refused before its route: the same
 	// 503 as ever.

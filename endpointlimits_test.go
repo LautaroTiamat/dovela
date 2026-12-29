@@ -585,7 +585,10 @@ func TestEndpointTimeoutIdempotencyLock(t *testing.T) {
 		want map[string]time.Duration
 	}{
 		{24 * time.Hour, map[string]time.Duration{"plain": 35 * time.Second, "short": 35 * time.Second, "long": 125 * time.Second, "written": 180 * time.Second, "quick": 2 * time.Second}},
-		{time.Minute, map[string]time.Duration{"plain": 35 * time.Second, "long": time.Minute, "written": time.Minute}},
+		// A claim never ends before the time that the handler has, whatever
+		// the ttl: a retry would run the handler a second time.
+		{time.Minute, map[string]time.Duration{"plain": 35 * time.Second, "long": 2 * time.Minute, "written": 2 * time.Minute}},
+		{10 * time.Second, map[string]time.Duration{"plain": 30 * time.Second, "short": 10 * time.Second, "long": 2 * time.Minute, "quick": 2 * time.Second}},
 	} {
 		store := lockStore{locks: make(chan time.Duration, 1)}
 		srv := limitsServer(t, eps, WithIdempotency(store, c.ttl))
