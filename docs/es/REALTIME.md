@@ -465,6 +465,8 @@ Un cliente que no lee solo demora su propio stream. Cuando hay 64 KiB de eventos
 
 Los streams de [otros transportes](TRANSPORTS.md#streams-de-eventos), como gRPC, cuentan para los mismos límites. No ocupan una conexión HTTP. Por eso, con `HTTP_MAX_STREAMS=0` igual tienen un límite propio, de 1000 en cada réplica.
 
+Un stream cuyo endpoint recibe un cuerpo, como un `POST`, conserva el lugar de ese cuerpo en el presupuesto de memoria para cuerpos (`HTTP_BODY_MEMORY`) hasta que termina. Muchos streams así con cuerpos grandes pueden llenar el presupuesto, y las demás solicitudes con cuerpo reciben entonces `503 overloaded`. Limita su tamaño, o envía los datos grandes en otra solicitud.
+
 Un WebSocket cuenta como un stream para todos estos límites. `HTTP_STREAM_HEARTBEAT` define cada cuánto el servidor le envía un ping. Un cliente que no responde en 15 segundos se desconecta. Cada WebSocket usa unos 50 KB de memoria. La siguiente configuración se aplica solo a los WebSockets y forma parte de `wsdovela.Settings`:
 
 | Variable | Campo | Valor por defecto | |
@@ -500,7 +502,7 @@ Una vez que un stream empezó, ya no cuenta para `HTTP_MAX_IN_FLIGHT`. `HTTP_REQ
   | HAProxy | Solo `timeout tunnel`, que reemplaza a los demás timeouts una vez abierta la conexión |
   | Caddy, Traefik | No requiere configuración |
   | Envoy | `upgrade_configs: [{ upgrade_type: websocket }]`, y `timeout: 0s` en la ruta, también para los streams de eventos |
-- **Despliegues.** Los streams terminan en cuanto se le indica al servicio que se detenga, así que no consumen `HTTP_SHUTDOWN_TIMEOUT`.
+- **Despliegues.** Los streams terminan en cuanto se le indica al servicio que se detenga, así que los clientes que leen no consumen `HTTP_SHUTDOWN_TIMEOUT`. Un cliente que no lee puede demorar la detención hasta 15 segundos. Por gRPC, puede demorarla durante todo `HTTP_SHUTDOWN_TIMEOUT` (consulta [Streams de eventos por gRPC](TRANSPORTS.md#streams-de-eventos)).
 
 ## Logs, métricas y herramientas
 

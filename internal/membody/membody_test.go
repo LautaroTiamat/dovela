@@ -86,3 +86,15 @@ func TestReader(t *testing.T) {
 		t.Error("a bytes.Reader is taken for a body in memory")
 	}
 }
+
+// A body that was read is not kept by its reader.
+func TestReaderLetsGo(t *testing.T) {
+	r := New([]byte("some body"))
+	if _, err := io.ReadAll(r); err != nil || r.b != nil {
+		t.Errorf("after a read: %q %v", r.b, err)
+	}
+	r = New([]byte("some body"))
+	if r.Take(); r.b != nil || r.Len() != 0 {
+		t.Errorf("after Take: %q", r.b)
+	}
+}

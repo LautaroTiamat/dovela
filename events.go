@@ -288,6 +288,9 @@ func sendEvents[T any](st *stream, events live.Events[T]) error {
 // start sends the headers and leaves the request out of what bounds the
 // others.
 func (st *stream) start(w http.ResponseWriter) error {
+	if err := invocationOf(st.ctx).countBody(st.ctx); err != nil {
+		return err
+	}
 	if !st.limit.Stop() {
 		return context.DeadlineExceeded
 	}
@@ -363,7 +366,7 @@ func (st *stream) finish(failure error) {
 	if st.slow {
 		st.reason = "slow"
 	}
-	st.reason = invocationOf(st.ctx).streamEnded(st.reason)
+	st.reason = invocationOf(st.ctx).streamEnded(st, st.reason)
 	if ri := info(st.ctx); ri != nil && ri.stream != nil {
 		ri.stream.Events, ri.stream.Reason, ri.stream.Duration = st.events, st.reason, time.Since(st.began)
 		if st.sock != nil {

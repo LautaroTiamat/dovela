@@ -10,10 +10,13 @@ import (
 	"os"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/live"
+	"github.com/LautaroTiamat/dovela/rt"
 )
 
 // Streams of events for other transports. InvokeStream runs the route as an
@@ -29,7 +32,7 @@ import (
 type EventSink struct {
 	// Start is called once, when the stream starts, with the headers of the
 	// response (X-Request-Id, Deprecation…) and before any event. Optional.
-	// An error ends the stream as "client".
+	// Its errors are as those of Event.
 	Start func(header http.Header) error
 	// Event is called with each event, in order, never by two goroutines at
 	// once. Required. e.Data is the JSON of the data and is valid only during
@@ -43,8 +46,9 @@ type EventSink struct {
 	// too long to read (the stream then ends as "slow") or when the call
 	// ends. The events that were waiting when the call ended still come, with
 	// a ctx that is done: a sink that can send them may, and one that cannot
-	// returns ctx.Err(). An error ends the stream as "client". A sink that
-	// panics ends it as "error", and the Result is a 500.
+	// returns ctx.Err(). An error ends the stream as "client", or, when it is
+	// or wraps a fault.Error, as "error", and the Result is that problem. A
+	// sink that panics ends it as "error", and the Result is a 500.
 	Event func(ctx context.Context, e live.Event[json.RawMessage]) error
 }
 
@@ -69,7 +73,13 @@ type EventSink struct {
 // (HTTP_MAX_STREAMS, HTTP_MAX_STREAMS_PER_CLIENT, HTTP_STREAM_MAX_DURATION).
 // With HTTP_MAX_STREAMS=0, which leaves HTTP streams to the limit of
 // connections, the streams of InvokeStream are limited to 1000. It ends as
-// "shutdown" when the server stops, and as "client" when ctx is canceled.
+// "shutdown" when the server stops, and as "client" when ctx is canceled. A
+// Server on which any ListenAndServe or Serve has ended starts no more streams
+// of InvokeStream: they end as "shutdown" at once.
+//
+// As over HTTP, the headers, the path and the query of the call together may
+// have at most 32 KiB (the Result is a 431, headers_too_large), and the value
+// of a header no control characters (400, invalid_input).
 func (s *Server) InvokeStream(ctx context.Context, c Call, sink EventSink) (*Result, error) {
 	op, ok := s.Operation(c.Operation)
 	switch {
@@ -91,10 +101,15 @@ func (s *Server) InvokeStream(ctx context.Context, c Call, sink EventSink) (*Res
 	// request like any other, which the shutdown waits for.
 	w.onStart = func() { s.invoked.started(w, cancel) }
 	defer s.invoked.ended(w)
-	req, err := s.invocationRequest(run, c, op, &invocation{target: op.ID, transport: c.Transport, internal: c.RemoteAddr == "", events: w})
+	inv := &invocation{target: op.ID, transport: c.Transport, internal: c.RemoteAddr == "", events: w}
+	req, err := s.invocationRequest(run, c, op, inv)
 	if err != nil {
 		return nil, err
 	}
+	inv.refused = s.checkStreamRequest(req)
+	// The stream may last for hours: what the call brought lives only for as
+	// long as the request needs it.
+	c = Call{}
 	s.handler.ServeHTTP(w, req)
 	if !w.started {
 		delete(w.header, "Content-Length")
@@ -118,6 +133,55 @@ func (s *Server) InvokeStream(ctx context.Context, c Call, sink EventSink) (*Res
 		}
 	}
 	return res, nil
+}
+
+// headerSlack is what net/http reads of a request over MaxHeaderBytes.
+const headerSlack = 4 << 10
+
+var errHeadersTooLarge = &statusError{status: http.StatusRequestHeaderFieldsTooLarge, code: "headers_too_large", message: "The headers and the parameters of the request are too large."}
+
+// checkStreamRequest refuses what net/http refuses before a request over HTTP
+// gets to the server: headers, path and query over the limit of the server,
+// which a stream would hold for as long as it is open, and values that a
+// header cannot have, which a handler does not expect (a line break in a
+// Last-Event-ID).
+func (s *Server) checkStreamRequest(req *http.Request) error {
+	limit := s.settings.maxHeaderBytes
+	if limit <= 0 {
+		limit = http.DefaultMaxHeaderBytes
+	}
+	n := len(req.URL.EscapedPath()) + len(req.URL.RawQuery)
+	var bad string
+	for k, vs := range req.Header {
+		for _, v := range vs {
+			n += len(k) + len(v) + len(": \r\n")
+			if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+				bad = k
+			}
+		}
+	}
+	switch {
+	case n > limit+headerSlack:
+		return errHeadersTooLarge
+	case bad != "":
+		return rt.ErrInvalidInput.WithDetail(bad)
+	}
+	return nil
+}
+
+// countBody counts in the budget of bodies the body of an invoked stream that
+// its handler has not read when the stream starts: it may still read it, so
+// it stays in memory. A body that was read is no longer held here, and its
+// room is given back when the stream ends, as over HTTP: what the handler
+// made of it lives as long. inv may be nil.
+func (inv *invocation) countBody(ctx context.Context) error {
+	if inv == nil || inv.events == nil {
+		return nil
+	}
+	if ri := info(ctx); ri != nil && ri.body != nil {
+		return ri.body.countUnread()
+	}
+	return nil
 }
 
 // eventWriter is the response of an invoked stream. Until the stream starts it
@@ -300,15 +364,22 @@ func (inv *invocation) streamFailed(p problem, retryAfter time.Duration) {
 }
 
 // streamEnded keeps why an invoked stream ended, and returns it: a stream
-// whose last events the sink did not take is not "done". inv may be nil.
-func (inv *invocation) streamEnded(reason string) string {
+// whose last events the sink did not take is not "done", and one that ended
+// for a fault of the sink is a failure. inv may be nil.
+func (inv *invocation) streamEnded(st *stream, reason string) string {
 	if inv == nil || inv.events == nil {
 		return reason
 	}
 	w := inv.events
+	_, failed := fault.As(w.err)
 	switch {
 	case w.panicked:
 		reason = "error"
+	case failed && w.problem == nil:
+		reason = "error"
+		p, retryAfter := st.s.describe(st.req, w.err)
+		st.s.report(st.req, p, w.err)
+		inv.streamFailed(p, retryAfter)
 	case w.err != nil && reason == "done":
 		reason = "client"
 	}

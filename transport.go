@@ -443,6 +443,7 @@ type invocation struct {
 	internal  bool         // no network peer: skip the rate limit per IP
 	message   bool         // a message of a WebSocket, which may change anything
 	events    *eventWriter // of InvokeStream; nil otherwise
+	refused   error        // why InvokeStream does not take the request; nil otherwise
 }
 
 type invocationKey struct{}

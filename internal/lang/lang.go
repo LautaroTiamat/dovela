@@ -183,6 +183,7 @@ var builtin = map[string]map[string]string{
 
 	// Protocol checks of the middleware (HTTP_ALLOWED_HOSTS, compressed bodies).
 	"misdirected_request":          {English: "This server does not answer requests for this host.", Spanish: "Este servidor no atiende solicitudes para este host."},
+	"headers_too_large":            {English: "The headers and the parameters of the request are too large.", Spanish: "Los encabezados y los parámetros de la solicitud son demasiado grandes."},
 	"unsupported_content_encoding": {English: "Compressed request bodies are not accepted: send the body without Content-Encoding.", Spanish: "No se aceptan cuerpos de solicitud comprimidos: enviar el cuerpo sin Content-Encoding."},
 
 	// Uploads (dovela.Upload) whose Content-Type //dovela:accepts does not list.
@@ -237,23 +238,24 @@ func BuiltinEnglish() []string {
 
 var titles = map[string]map[int]string{
 	Spanish: {
-		http.StatusBadRequest:            "Solicitud incorrecta",
-		http.StatusUnauthorized:          "No autenticado",
-		http.StatusForbidden:             "Prohibido",
-		http.StatusNotFound:              "No encontrado",
-		http.StatusMethodNotAllowed:      "Método no permitido",
-		http.StatusConflict:              "Conflicto",
-		http.StatusMisdirectedRequest:    "Solicitud mal dirigida",
-		http.StatusPreconditionFailed:    "Falló la precondición",
-		http.StatusRequestEntityTooLarge: "Contenido demasiado grande",
-		http.StatusUnsupportedMediaType:  "Tipo de contenido no soportado",
-		http.StatusUnprocessableEntity:   "Entidad no procesable",
-		http.StatusUpgradeRequired:       "Cambio de protocolo requerido",
-		http.StatusPreconditionRequired:  "Precondición requerida",
-		http.StatusTooManyRequests:       "Demasiadas solicitudes",
-		http.StatusInternalServerError:   "Error interno del servidor",
-		http.StatusNotImplemented:        "No implementado",
-		http.StatusServiceUnavailable:    "Servicio no disponible",
+		http.StatusBadRequest:                  "Solicitud incorrecta",
+		http.StatusUnauthorized:                "No autenticado",
+		http.StatusForbidden:                   "Prohibido",
+		http.StatusNotFound:                    "No encontrado",
+		http.StatusMethodNotAllowed:            "Método no permitido",
+		http.StatusConflict:                    "Conflicto",
+		http.StatusMisdirectedRequest:          "Solicitud mal dirigida",
+		http.StatusPreconditionFailed:          "Falló la precondición",
+		http.StatusRequestEntityTooLarge:       "Contenido demasiado grande",
+		http.StatusUnsupportedMediaType:        "Tipo de contenido no soportado",
+		http.StatusUnprocessableEntity:         "Entidad no procesable",
+		http.StatusUpgradeRequired:             "Cambio de protocolo requerido",
+		http.StatusPreconditionRequired:        "Precondición requerida",
+		http.StatusRequestHeaderFieldsTooLarge: "Encabezados demasiado grandes",
+		http.StatusTooManyRequests:             "Demasiadas solicitudes",
+		http.StatusInternalServerError:         "Error interno del servidor",
+		http.StatusNotImplemented:              "No implementado",
+		http.StatusServiceUnavailable:          "Servicio no disponible",
 	},
 }
 

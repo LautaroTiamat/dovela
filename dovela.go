@@ -561,6 +561,10 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			s.writeError(w, req, errNotFound)
 			return
 		}
+		if inv := invocationOf(req.Context()); inv != nil && inv.refused != nil {
+			s.writeError(w, req, inv.refused)
+			return
+		}
 		if socket {
 			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {

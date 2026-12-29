@@ -223,6 +223,10 @@ func TestInvokeStreamEnds(t *testing.T) {
 		"a slow sink at the last event": {f: yields(one), tune: func(s *streamSettings) { s.writeTimeout = 50 * time.Millisecond },
 			event: func(ctx context.Context, _ live.Event[json.RawMessage]) error { <-ctx.Done(); return nil }, reason: "slow", status: 200},
 		"the sink fails": {f: forever(1), event: func(context.Context, live.Event[json.RawMessage]) error { return errors.New("gone") }, reason: "client", status: 200},
+		"the sink fails for a fault": {f: forever(1), event: func(context.Context, live.Event[json.RawMessage]) error { return fmt.Errorf("sink: %w", busy) },
+			reason: "error", status: 503, code: "feed_down", log: "status=503 error="},
+		"the sink fails for a fault at the last event": {f: yields(one), event: func(context.Context, live.Event[json.RawMessage]) error { return busy },
+			reason: "error", status: 503, code: "feed_down", log: "status=503 error="},
 		// Not "done": the caller did not take everything.
 		"the sink fails at the last event":  {f: yields(one), event: func(context.Context, live.Event[json.RawMessage]) error { return errors.New("gone") }, reason: "client", status: 200},
 		"Start fails":                       {f: forever(1), start: func(http.Header) error { return errors.New("gone") }, event: takes, reason: "client", status: 200, sinkErr: true},
@@ -670,4 +674,131 @@ func TestInvokeStreamPendingAtTheEnd(t *testing.T) {
 	if err != nil || n != events || res.StreamEnd != "client" {
 		t.Errorf("%d events, %+v, %v", n, res, err)
 	}
+}
+
+// What net/http refuses before a request gets to the server, InvokeStream
+// refuses too: a stream would hold it for as long as it is open.
+func TestInvokeStreamRequestLimits(t *testing.T) {
+	const max = 32 << 10
+	srv, _ := streamServer(t, forever(1))
+	header := func(v string) Call { return Call{Operation: "items.watch", Header: http.Header{"Last-Event-Id": {v}}} }
+	for name, c := range map[string]struct {
+		call   Call
+		status int
+		code   string
+		detail string
+	}{
+		"a large header":   {header(strings.Repeat("x", max+headerSlack)), 431, "headers_too_large", ""},
+		"a large query":    {Call{Operation: "items.watch", Query: map[string][]string{"q": {strings.Repeat("x", max+headerSlack)}}}, 431, "headers_too_large", ""},
+		"large together":   {Call{Operation: "items.watch", Query: map[string][]string{"q": {strings.Repeat("x", max/2+headerSlack)}}, Header: header(strings.Repeat("x", max/2)).Header}, 431, "headers_too_large", ""},
+		"many headers":     {Call{Operation: "items.watch", Header: http.Header{"X-A": make([]string, max/4)}}, 431, "headers_too_large", ""},
+		"within the limit": {header(strings.Repeat("x", max)), 200, "", ""},
+		"a line break":     {header("a\r\nid: 9"), 400, "invalid_input", "Last-Event-Id"},
+		"a zero":           {header("a\x00"), 400, "invalid_input", "Last-Event-Id"},
+		"a delete":         {header("a\x7f"), 400, "invalid_input", "Last-Event-Id"},
+		"a tab":            {header("a\tñ"), 200, "", ""},
+	} {
+		stop, res := openStream(t, srv, c.call)
+		if c.status == 200 {
+			if res != nil {
+				t.Errorf("%s: %+v", name, res)
+				continue
+			}
+			stop()
+			continue
+		}
+		if res == nil {
+			t.Errorf("%s: a stream", name)
+			stop()
+			continue
+		}
+		if p := res.Problem(); res.Status != c.status || p.Code != c.code || p.RequestID == "" || !strings.Contains(p.Detail, c.detail) || strings.Contains(p.Detail, "id: 9") {
+			t.Errorf("%s: %d %+v", name, res.Status, p)
+		}
+	}
+	noStreams(t, srv)
+	// Invoke takes what it took.
+	for _, v := range []string{strings.Repeat("x", 2*max), "a\r\nb"} {
+		if res, err := srv.Invoke(t.Context(), Call{Operation: "items.list", Header: http.Header{"Last-Event-Id": {v}}}); err != nil || res.Status != 200 {
+			t.Errorf("%+v %v", res, err)
+		}
+	}
+}
+
+// bodyServer has a stream that takes a body, which read may read.
+func bodyServer(t *testing.T, read func(*http.Request)) *Server {
+	t.Helper()
+	srv, err := New(App{Manifest: []byte(`{"schema": 1, "generator": "dovela test", "app": {"name": "Items", "version": "1.0.0", "module": "example.com/items"}, "endpoints": [
+	    {"id": "items.pick", "method": "POST", "path": "/pick", "summary": "Follows.", "security": "none", "status": 200, "stream": true, "body": {"name": "B", "schema": {"type": "object"}}}
+	  ]}`), Routes: []Route{{ID: "items.pick", Method: "POST", Path: "/pick", Security: "none", Handle: func(w http.ResponseWriter, r *http.Request) error {
+		read(r)
+		return ServeEvents(w, r, live.Events[int](func(yield func(live.Event[int], error) bool) {
+			yield(live.Event[int]{}, nil)
+			<-r.Context().Done()
+			read(r) // it may still
+		}))
+	}}}}, WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+// The body of an open stream is not in memory once it was read. One that was
+// not read is, and is counted.
+func TestInvokeStreamBodyMemory(t *testing.T) {
+	const streams, size = 30, 1 << 20
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	body := func() Call { return Call{Operation: "items.pick", Body: bytes.Repeat([]byte(" "), size)} }
+
+	srv := bodyServer(t, func(r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) })
+	srv.bodies = newBodyBudget(streams * size)
+	before := heap()
+	var stops []func() *Result
+	for range streams {
+		stop, res := openStream(t, srv, body())
+		if res != nil {
+			t.Fatalf("%+v", res)
+		}
+		stops = append(stops, stop)
+	}
+	if grown := heap() - before; grown > streams*size/4 {
+		t.Errorf("%d streams whose body was read hold %d KiB", streams, grown>>10)
+	}
+	for _, stop := range stops {
+		stop()
+	}
+
+	var late atomic.Int64
+	srv = bodyServer(t, func(r *http.Request) {
+		if r.Context().Err() != nil {
+			n, _ := io.Copy(io.Discard, r.Body)
+			late.Add(n)
+		}
+	})
+	srv.bodies = newBodyBudget(2 * size)
+	srv.settings.queueTimeout = 0
+	one, res1 := openStream(t, srv, body())
+	two, res2 := openStream(t, srv, body())
+	if res1 != nil || res2 != nil {
+		t.Fatal(res1, res2)
+	}
+	if srv.bodies.used != 2*size {
+		t.Errorf("%d bytes counted", srv.bodies.used)
+	}
+	if _, res := openStream(t, srv, body()); res == nil || res.Status != 503 || res.Problem().Code != "overloaded" {
+		t.Errorf("over the budget: %+v", res)
+	}
+	one()
+	two()
+	if srv.bodies.used != 0 || late.Load() != 2*size {
+		t.Errorf("%d bytes still counted, %d read late", srv.bodies.used, late.Load())
+	}
+	noStreams(t, srv)
 }

@@ -120,10 +120,11 @@ func follow(ctx context.Context, server *dovela.Server, last string) (string, er
 - `Start` es opcional. Se llama una vez, con los encabezados de la respuesta, antes del primer evento. Una llamada rechazada, por ejemplo por sus credenciales o su entrada, nunca llega al sink. Su `Result` es el mismo problema que da `Invoke`.
 - `Event` se llama con cada evento, en orden y de a uno. `e.Kind` es `live.Data` para un evento, `live.Position` para una posición desde la que se puede continuar, y `live.Reset` cuando se perdieron eventos. Un `live.Position` sin ID es un latido. Ignora los tipos que no conoces. `e.Data` es el JSON del evento y solo es válido durante la llamada.
 - `Event` debe volver cuando termina su contexto. Eso ocurre cuando el cliente tarda demasiado en leer, o cuando se cancela la llamada. Los eventos que esperaban cuando se canceló la llamada igual llegan, con un contexto que ya terminó.
-- Un error de `Start` o de `Event` termina el stream. Un panic en ellas también lo termina, y el resultado es un `500`.
+- Un error de `Start` o de `Event` termina el stream como `client`. Si es o envuelve un `fault.Error`, el stream termina como `error`, y ese error es el problema del `Result`. Un panic también termina el stream como `error`, y el resultado es un `500`.
+- Los encabezados, la ruta y la consulta de la llamada están limitados en conjunto a 32 KiB, igual que por HTTP. Una llamada más grande recibe `431 headers_too_large`. Un valor de encabezado con caracteres de control recibe `400 invalid_input`.
 - `Result.StreamEnd` es el motivo por el que terminó el stream, con los [mismos valores que por HTTP](REALTIME.md#cómo-termina-un-stream). Solo `done` significa que se entregaron todos los eventos. Cuando una falla terminó el stream (`error`, `credentials`), el `Result` es ese problema.
 - El stream sigue las mismas reglas que por HTTP, incluidos sus límites, sus latidos y la comprobación de las credenciales cada 30 segundos. Cuenta para `HTTP_MAX_STREAMS` y `HTTP_MAX_STREAMS_PER_CLIENT`. Con `HTTP_MAX_STREAMS=0`, como máximo puede haber 1000 streams de `InvokeStream` abiertos a la vez en cada réplica.
-- Cuando el servidor se detiene, estos streams terminan primero, con `shutdown`.
+- Cuando el servidor se detiene, estos streams terminan primero, con `shutdown`. Después de que termina un `ListenAndServe` o un `Serve` de un `Server`, su `InvokeStream` ya no inicia streams, aunque lo sirvas otra vez: terminan enseguida con `shutdown`. Crea un `Server` nuevo en su lugar.
 
 ### Registrar un transporte
 
@@ -297,10 +298,12 @@ message BooksWatchStockEvent {
 - **Reconexión.** Los clientes gRPC no reconectan un stream por sí mismos. Guarda el último `id` que recibes. Cuando la llamada termina con `UNAVAILABLE`, o porque se perdió la conexión, espera un tiempo al azar entre 1 y 5 segundos. Después llama otra vez con el valor guardado en `last_event_id`. Espera más después de cada intento que falla. Para que funcione, la operación debe declarar el parámetro `Last-Event-ID` (consulta [Reanudación y reinicios](REALTIME.md#reanudación-y-reinicios)).
 - **Finales previstos.** Un stream termina con `UNAVAILABLE` después de aproximadamente `HTTP_STREAM_MAX_DURATION` y cuando el servidor se detiene. Con `GRPC_CLIENT_CA_RELOAD`, el servidor también cierra cada conexión después de aproximadamente una hora, y sus streams terminan con ella.
 - **Límites.** Cada stream ocupa uno de los `HTTP_MAX_STREAMS` y de los `HTTP_MAX_STREAMS_PER_CLIENT`, que comparte con los streams por HTTP. También ocupa una de las `GRPC_MAX_CONCURRENT_STREAMS` de su conexión mientras está abierto. Por eso, un cliente con muchos streams en una conexión tiene menos llamadas disponibles en ella. Aumenta ese valor, o usa otra conexión para los streams.
-- **Clientes lentos.** Un cliente que no lee solo demora su propio stream. En el servidor esperan como máximo 64 KiB de eventos, y gRPC retiene como máximo 64 KiB y un mensaje más. Después de 15 segundos sin lugar para el mensaje siguiente, la llamada se cancela. Lo que retiene gRPC se libera cuando el cliente lo lee o cuando se cierra su conexión.
+- **Clientes lentos.** Un cliente que no lee solo demora su propio stream. En el servidor esperan como máximo 64 KiB de eventos, y gRPC retiene como máximo 64 KiB y un mensaje más. El servidor envía de una vez todo lo que espera y le da a gRPC 15 segundos para tomarlo por completo. Si gRPC no puede, la llamada se cancela. Por eso, un cliente que lee menos de unos 64 KiB en 15 segundos mientras siguen llegando eventos también se corta, aunque nunca deje de leer. Lo que retiene gRPC se libera cuando el cliente lo lee o cuando se cierra su conexión.
+- **Apagado.** Los streams terminan en cuanto el servidor se detiene, pero gRPC espera a que cada cliente lea lo que ya se le envió. Por eso, un cliente que no lee puede hacer que el apagado dure todo `HTTP_SHUTDOWN_TIMEOUT`. Después, el transporte cierra las conexiones, y `ListenAndServe` devuelve un error.
+- **Parámetros.** Los parámetros y los metadatos de una llamada están limitados en conjunto a 32 KiB, igual que por HTTP, porque un stream abierto los conserva. Una llamada más grande termina con `RESOURCE_EXHAUSTED` (`headers_too_large`). Un parámetro de encabezado con caracteres de control, como un salto de línea, la termina con `INVALID_ARGUMENT` (`invalid_input`). Los métodos que no son streams de eventos no tienen estos dos límites.
 - **Credenciales.** Se comprueban antes de enviar nada, y otra vez cada 30 segundos. Un stream cuya clave o cuyo token ya no es válido termina con `UNAUTHENTICATED`, o con `PERMISSION_DENIED` cuando una clave con nombre perdió un alcance que exige la operación.
-- **Datos que no caben.** Un evento que no se puede escribir como dice el contrato, por ejemplo con una fecha fuera del rango de `Timestamp` o un ID que no es UTF-8 válido, termina la llamada con `INTERNAL`. El log dice qué campo está mal, sin su valor.
-- **Interceptores.** Todo lo que [Archivos y subidas](#archivos-y-subidas) dice sobre los interceptores también vale para estos métodos. **Los interceptores unarios no se ejecutan para ellos.** Agrega un interceptor de streams para lo que imponga tu aplicación antes de definir `GRPC_EVENTS`.
+- **Datos que no caben.** Un evento que no se puede escribir como dice el contrato, por ejemplo con una fecha fuera del rango de `Timestamp` o un ID que no es UTF-8 válido, termina la llamada con `INTERNAL`, y el stream se registra como `error`. El log dice qué campo está mal, sin su valor.
+- **Interceptores.** Todo lo que [Archivos y subidas](#archivos-y-subidas) dice sobre los interceptores también vale para estos métodos. **Los interceptores unarios no se ejecutan para ellos.** Agrega un interceptor de streams para lo que imponga tu aplicación antes de definir `GRPC_EVENTS`. Si un interceptor le da un plazo al contexto, la llamada termina con `DEADLINE_EXCEEDED` cuando se agota, o con `CANCELLED` hasta un segundo después cuando el cliente no lee.
 
 ### Llamadas
 
@@ -352,7 +355,7 @@ Un método que transmite eventos ([`GRPC_EVENTS`](#streams-de-eventos)) termina 
 | `max_duration`, `shutdown` | `UNAVAILABLE`. Llama otra vez para continuar. |
 | `slow`: el cliente no leyó a tiempo | `CANCELLED` |
 | `client`: el cliente canceló la llamada, o se agotó su plazo | `CANCELLED` o `DEADLINE_EXCEEDED` |
-| Un evento no coincide con el contrato, o un interceptor entró en pánico | `INTERNAL` |
+| `error`: un evento no coincide con el contrato, o un interceptor entró en pánico al enviar un evento | `INTERNAL` |
 
 ## Mensajería: outbox, relay y consumidor
 

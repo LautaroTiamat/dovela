@@ -621,6 +621,9 @@ func TestEventStreamBadData(t *testing.T) {
 			if len(got) != 1 || outcome(err) != "Internal" || status.Convert(err).Message() != "internal error" {
 				t.Errorf("%s: %v, %v", name, got, err)
 			}
+			if ends := f.reasons(t, 1); ends[0] != "error" {
+				t.Errorf("%s: recorded as %s", name, ends[0])
+			}
 			log := strings.ReplaceAll(book.String(), `\"`, `"`)
 			if !strings.Contains(log, "level=ERROR") || !strings.Contains(log, "request_id=r-9") || !strings.Contains(log, c.log) || strings.Contains(log, c.data) {
 				t.Errorf("%s: %s", name, log)
@@ -1269,11 +1272,13 @@ func TestEventStreamWriteDeadline(t *testing.T) {
 	h := &handler{c: c, out: out, event: newEventFields(out), log: quiet()}
 	for _, client := range []time.Duration{0, 20 * time.Millisecond} {
 		call, cancel := context.WithCancel(t.Context())
+		var deadline time.Time
 		if client > 0 {
 			call, cancel = context.WithTimeout(call, client)
+			deadline, _ = call.Deadline()
 		}
 		canceled := 0
-		sink := &eventSink{h: h, stream: waitingStream{ctx: call}, cancel: func() { canceled++; cancel() }}
+		sink := &eventSink{h: h, stream: waitingStream{ctx: call}, cancel: func() { canceled++; cancel() }, deadline: deadline}
 		write, done := context.WithTimeout(call, 40*time.Millisecond)
 		err := sink.event(write, live.Event[json.RawMessage]{Kind: live.Position})
 		done()
@@ -1285,5 +1290,68 @@ func TestEventStreamWriteDeadline(t *testing.T) {
 		if outcome(err) != want || canceled != times {
 			t.Errorf("deadline of the client %s: %v, canceled %d times", client, err, canceled)
 		}
+	}
+}
+
+// limitedStream is the stream of an interceptor that gives calls a deadline.
+type limitedStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s limitedStream) Context() context.Context { return s.ctx }
+
+// gRPC does not know the deadline that an interceptor gives to a call: a
+// client that does not read is cut all the same, and one that reads gets the
+// status of the deadline.
+func TestEventStreamInterceptorDeadline(t *testing.T) {
+	f := &feed{watch: flood(8 << 10)}
+	h, addr := startTCP(t, f.server(t, feedSettings()), Settings{Events: true}, WithServerOptions(grpc.StreamInterceptor(
+		func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+			ctx, cancel := context.WithTimeout(ss.Context(), 500*time.Millisecond)
+			defer cancel()
+			return next(srv, limitedStream{ss, ctx})
+		})))
+	deaf := dialTCP(t, addr, grpc.WithInitialWindowSize(65535), grpc.WithInitialConnWindowSize(1<<20))
+	// The deadline of the client, far away, changes nothing.
+	far, cancel := context.WithTimeout(withKey(t.Context()), time.Hour)
+	defer cancel()
+	for _, ctx := range []context.Context{withKey(t.Context()), far} {
+		h.listen(ctx, deaf, "FeedWatch", `{"topic": "a"}`)
+	}
+	reader := h.listen(withKey(t.Context()), h.conn, "FeedWatch", `{"topic": "a"}`)
+	began := time.Now()
+	if _, err := h.rest(reader, "FeedWatch"); outcome(err) != "DeadlineExceeded" {
+		t.Error("a client that reads:", err)
+	}
+	for _, reason := range f.reasons(t, 3) {
+		if reason != "client" {
+			t.Error("ended as", reason)
+		}
+	}
+	if took := time.Since(began); took > 12*time.Second { // well before the 15 seconds to read
+		t.Errorf("the clients that do not read held their streams for %s", took)
+	}
+}
+
+// What a stream holds of its call is bounded as over HTTP, and its header
+// parameters are what a header can be.
+func TestEventStreamParameterLimits(t *testing.T) {
+	f := &feed{watch: func(*http.Request) (ticks, error) { t.Error("the handler ran"); return nil, errors.New("no") }}
+	h, _ := startTCP(t, f.server(t, feedSettings()), Settings{Events: true})
+	call := func(id string) error {
+		params, _ := json.Marshal(map[string]string{"topic": "a", "Last-Event-ID": id})
+		_, err := h.next(h.listen(withKey(t.Context()), h.conn, "FeedWatch", string(params)), "FeedWatch")
+		return err
+	}
+	if err := call(strings.Repeat("x", 1_000_000)); outcome(err) != "ResourceExhausted headers_too_large" {
+		t.Error(err)
+	}
+	if err := call("a\r\nid: 9\x00"); outcome(err) != "InvalidArgument invalid_input" {
+		t.Error(err)
+	}
+	f.watch = follow(1)
+	if err := call(strings.Repeat("x", 32<<10)); err != nil {
+		t.Error("within the limit:", err)
 	}
 }

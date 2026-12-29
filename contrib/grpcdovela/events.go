@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/LautaroTiamat/dovela"
+	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/live"
 )
 
@@ -66,12 +67,13 @@ func (h *handler) follow(_ any, stream grpc.ServerStream) (err error) {
 	}
 	// The transport that stops ends its streams, also when the server that
 	// would tell them goes on.
-	closing := closingOf(ctx)
+	tapped := receiveOf(ctx)
+	closing := tapped.closing
 	run, leave := context.WithCancel(ctx)
 	defer leave()
 	defer context.AfterFunc(closing, leave)()
 
-	sink := &eventSink{h: h, stream: stream, cancel: cancel}
+	sink := &eventSink{h: h, stream: stream, cancel: cancel, deadline: tapped.deadline}
 	res, err := h.srv.InvokeStream(run, call, dovela.EventSink{Start: sink.start, Event: sink.event})
 	if err != nil {
 		if errors.Is(err, dovela.ErrStreamOperation) {
@@ -104,6 +106,10 @@ func (h *handler) ended(ctx context.Context, res *dovela.Result, sink *eventSink
 	case closing && (res.StreamEnd == "client" || res.StreamEnd == "" && res.Status == statusClientClosed):
 		// This transport canceled it.
 		return tryAgain("shutdown")
+	case res.Status == http.StatusRequestHeaderFieldsTooLarge && res.StreamEnd == "":
+		// Too large, as a message is. The code of a 431 stays the one of any
+		// other 4xx for the methods of v1.2.0, which never answer it.
+		return withCode(problemStatus(res.Problem(), h.srv.App().Name), codes.ResourceExhausted)
 	case !res.OK():
 		return problemStatus(res.Problem(), h.srv.App().Name)
 	}
@@ -131,6 +137,13 @@ func (h *handler) ended(ctx context.Context, res *dovela.Result, sink *eventSink
 	return tryAgain(res.StreamEnd)
 }
 
+// withCode returns the status of err with another code.
+func withCode(err error, code codes.Code) error {
+	p := status.Convert(err).Proto()
+	p.Code = int32(code)
+	return status.ErrorProto(p)
+}
+
 // statusClientClosed is the status of a request whose context was canceled.
 const statusClientClosed = 499
 
@@ -147,11 +160,23 @@ type eventSink struct {
 	stream grpc.ServerStream
 	cancel context.CancelFunc
 
+	// deadline is the one of the client, if any (receive.deadline).
+	deadline time.Time
+
 	started   bool
 	requestID string
 	err       error // of the last message that was sent
 	mismatch  bool  // an event could not be written as the contract says
 }
+
+// errMismatch ends the stream as a failure of the server, which the server
+// reports: it is the problem of a stream that fails over HTTP.
+var errMismatch = fault.Internal("internal_error", "An unexpected error occurred.")
+
+// lateFor is how long the messages that wait may still leave after a deadline
+// that an interceptor gave to the call, before the call is canceled: a client
+// that reads then gets the status of the deadline.
+const lateFor = time.Second
 
 // start sends the metadata before the first event.
 func (s *eventSink) start(header http.Header) error {
@@ -164,16 +189,21 @@ func (s *eventSink) event(ctx context.Context, e live.Event[json.RawMessage]) er
 	if err != nil {
 		s.mismatch = true
 		s.h.log.ErrorContext(ctx, "grpcdovela: an event does not match the operation's schema", "operation", s.h.m.op.ID, "error", withoutData(err), "request_id", s.requestID)
-		return err
+		return errMismatch
 	}
 	if msg == nil {
 		return nil
 	}
 	// The server gives the client some time to read: canceling the call is
 	// what unblocks SendMsg when it passes. A transport that stops, which also
-	// ends ctx, does not cut the message on its way. gRPC itself ends a call at the deadline of its client.
+	// ends ctx, does not cut the message on its way. gRPC itself ends a call at
+	// the deadline of its client, and only at that one: the deadline that an
+	// interceptor gives to the context means nothing to it.
 	if d, ok := ctx.Deadline(); ok {
-		if own, has := s.stream.Context().Deadline(); !has || d.Before(own) {
+		if s.deadline.IsZero() || d.Before(s.deadline) {
+			if given, has := s.stream.Context().Deadline(); has && !d.Before(given) {
+				d = given.Add(lateFor)
+			}
 			timer := time.AfterFunc(time.Until(d), s.cancel)
 			defer timer.Stop()
 		}
