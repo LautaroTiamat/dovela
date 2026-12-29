@@ -138,7 +138,11 @@ func Run(ctx context.Context, handler http.Handler, begin BeginFunc, ep *model.E
 	if begin == nil || !ep.Simulable {
 		return nil, ErrNotSimulable
 	}
-	return execute(ctx, handler, begin, ep, req, "127.0.0.1:0")
+	res, err := execute(ctx, handler, begin, ep, req, "127.0.0.1:0")
+	if err == nil && res != nil && len(ep.SimulationWarnings) > 0 {
+		res.Warnings = append(res.Warnings, WarnOutsideUnitOfWork)
+	}
+	return res, err
 }
 
 // Trace executes ep through handler as a real request from remoteAddr and
@@ -300,6 +304,10 @@ const (
 	// discards a transaction that is not committed, but the server could not
 	// confirm it. Its log has the cause.
 	WarnRollbackFailed = "The rollback could not be confirmed. The changes were never committed, so the database discards them; the server log has the cause."
+	// WarnOutsideUnitOfWork: the analyzer found database access that the
+	// unit of work does not cover in code that the endpoint reaches (rules
+	// DOV501 and DOV502). The endpoint page names the places.
+	WarnOutsideUnitOfWork = "This endpoint reaches database code outside the unit of work. What that code wrote was not rolled back."
 )
 
 // warnings explains gaps in a trace. Missing SQL is reported only when the

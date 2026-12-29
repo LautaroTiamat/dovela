@@ -31,7 +31,7 @@ The command `go tool dovela generate` (`cmd/dovela`) runs these steps:
    - Stray directives on statements, fields and types (DOV100).
    - `fault` error declarations (DOV4xx).
    - Ports, their implementations and their direction (DOV2xx).
-   - GORM models, which become the tables of the data model, and the unit-of-work checks for GORM and `database/sql` (DOV500).
+   - GORM models, which become the tables of the data model, and the unit-of-work checks for GORM and `database/sql` (DOV500 in the outbound adapters, DOV501 in the other layers), and for sqlx and pgx handles (DOV502).
    - Handlers, inputs, validation rules, outputs and the doc comments of endpoints (DOV1xx).
    - Use cases.
    - **Flows**. The analyzer goes through each handler and each use case. It records the port calls, the guards (`if cond { return ErrX }`), the domain calls, the transactions and the tables that each adapter uses. It also follows calls transitively to find every error that an endpoint can return.
@@ -106,7 +106,7 @@ A simulation (`internal/sim`) works in these steps:
 
 The docs UI offers simulations only when all of these conditions are met:
 
-- The analyzer found no database access outside the transaction of the request context.
+- The analyzer found no database access outside the transaction of the request context in an outbound adapter (DOV500). Such access in another layer, or on a sqlx or pgx handle, leaves simulations on (DOV501 and DOV502), and the page of the endpoint names the places.
 - The server has a `Simulator`.
 - `DOCS_SIMULATION` allows simulations. They are off in production.
 - The endpoint is not marked with `//dovela:nosimulate`.

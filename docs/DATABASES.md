@@ -5,7 +5,7 @@
 Dovela works with any database through its ports. An outbound adapter is ordinary Go code. The database integrations add features that the framework can provide only when it has access to the database:
 
 - **Units of work**: one transaction per use case. Every repository joins that transaction.
-- **Simulations**: the docs UI (`/_dovela`) runs an endpoint against the real database and always rolls the transaction back. Simulations are offered only when the analyzer finds no statement outside the request's transaction (rule DOV500). During a simulation, the instrumented database also refuses any statement that carries the request's context but would run outside its transaction. Work started without that context is not covered, for example a goroutine or a GORM call without `WithContext`. See [Several databases](#several-databases) below.
+- **Simulations**: the docs UI (`/_dovela`) runs an endpoint against the real database and always rolls the transaction back. Simulations are offered only when the analyzer finds no statement outside the request's transaction in an outbound adapter (rule DOV500). When it finds one in another layer (DOV501) or on a sqlx or pgx handle (DOV502), simulations stay available, and the docs console names the places that a simulation does not roll back. During a simulation, the instrumented database also refuses any statement that carries the request's context but would run outside its transaction. Work started without that context is not covered, for example a goroutine or a GORM call without `WithContext`. See [Several databases](#several-databases) below.
 - **Traces**: every SQL statement appears in the request's trace with its operation, tables, rows and duration. In simulations, the trace also shows a sample of the rows returned.
 - **Logs**: failed and slow statements are logged with their placeholders. Argument values are never logged. See [Logs](#logs).
 - **Outages**: when the database cannot be reached, the service answers `503 database_unavailable` with `Retry-After: 5` instead of `500`. The exception is a write whose outcome is unknown. See [Writes in doubt](#writes-in-doubt).
@@ -154,6 +154,8 @@ The context passed to `Conn` and `WithinTx` must be the request's context or a c
 
 Simulations stay disabled while any adapter breaks the rule. The docs list the places to fix.
 
+The same access in code of another layer, such as a use case or a handler, is a warning (DOV501). A statement on a `*sqlx.DB`, a `*pgxpool.Pool` or a `*pgx.Conn` is also a warning (DOV502), in every layer, because those handles never join the unit of work. These warnings do not disable simulations. The docs console names the places instead, because a simulation does not roll back what that code writes. See [RULES.md](RULES.md#data).
+
 The tables of each endpoint come from the SQL text passed as a constant to `ExecContext`, `QueryContext`, `QueryRowContext` or `PrepareContext`, or to their short forms. This includes sqlc's query constants. SQL built at run time is not read. The statement still runs, and traces and simulations still show it, but the endpoint page does not list its tables.
 
 ### Dialects
@@ -235,7 +237,7 @@ Importing a dialect package also registers with `gormdovela` the outage and conf
 
 `gormdovela.HealthCheck(db)`, `gormdovela.Simulator(db)` and `gormdovela.Close(db)` are the pieces that `Setup` adds. For a `*gorm.DB` opened elsewhere, `gormdovela.Instrument(db)` adds traces and the simulation guard. It does not add the outage and conflict errors, which require `Open` or `Setup`.
 
-The unit of work is `gormdovela.WithinTx(ctx, db, fn)`, or a `gormdovela.TxManager` (`gormdovela.NewTxManager(db)`) embedded in the adapter. The same rules apply as for `sqldovela`. Every query starts with `gormdovela.Conn(ctx, r.db)`. See [Unit of work](CONVENTIONS.md#unit-of-work). `gormdovela.Get` and `gormdovela.Applied` turn "no row" and "duplicate key" errors into domain errors. See [Repository helpers](CONVENTIONS.md#repository-helpers).
+The unit of work is `gormdovela.WithinTx(ctx, db, fn)`, or a `gormdovela.TxManager` (`gormdovela.NewTxManager(db)`) embedded in the adapter. The same rules apply as for `sqldovela`. Every query starts with `gormdovela.Conn(ctx, r.db)`. A query on the raw handle in an adapter is an error (DOV500), and in another layer, such as a use case, it is a warning (DOV501). See [Unit of work](CONVENTIONS.md#unit-of-work). `gormdovela.Get` and `gormdovela.Applied` turn "no row" and "duplicate key" errors into domain errors. See [Repository helpers](CONVENTIONS.md#repository-helpers).
 
 For lists, `gormdovela` provides these functions:
 
@@ -252,13 +254,15 @@ A simulation runs an endpoint from the docs UI (`/_dovela`). It runs inside a tr
 
 Handlers can call `dovela.Simulating(ctx)` to disable other side effects, such as e-mails or payments. Jobs published to the [queue](JOBS.md) and messages stored in the outbox are rolled back with everything else.
 
+A simulation rolls back only what runs in the unit of work. The analyzer can find database access that the unit of work does not cover: a query outside the outbound layer (rule DOV501) or a statement on a sqlx or pgx handle (rule DOV502). The overview page of the docs then lists those places. The page of each endpoint that reaches one of them shows a notice with the places, and the result of its simulation carries a warning. To remove the notice, move the access to an outbound adapter and start it with `Conn(ctx, db)`. To keep a simulation away from the endpoint, mark its handler with `//dovela:nosimulate`.
+
 ## Several databases
 
 An application can use several databases, with either integration or with both. Transactions are tracked per database. `Conn(ctx, db)` returns the transaction of that database, and `InTx(ctx, db)` reports whether there is one. A `WithinTx` on one database never joins a transaction on another database.
 
 Each database needs its own simulator. `Setup` adds it. With `Open`, pass `dovela.WithSimulator(gormdovela.Simulator(db))` or `dovela.WithSimulator(sqldovela.Simulator(db))` once for each database. A simulation begins a transaction on every database and rolls all of them back.
 
-During a simulation, a database opened with `Setup` or `Open` refuses any statement outside the simulation's transaction. This also applies to a GORM database instrumented with `Instrument`. The error names the missing call. A database without a simulator refuses all statements, so a missing simulator makes the simulation fail instead of writing real data. The guard identifies a statement by its context. Some statements run without that context, for example `db.Exec(…)` instead of `ExecContext`, GORM without `WithContext`, or a goroutine with its own context. These statements are not refused, because other requests and background work may use the database at the same time. They are committed. While a simulation is in progress, the database logs a warning about such statements, at most once a minute.
+During a simulation, a database opened with `Setup` or `Open` refuses any statement outside the simulation's transaction. This also applies to a GORM database instrumented with `Instrument`. The error names the missing call. A database without a simulator refuses all statements, so a missing simulator makes the simulation fail instead of writing real data. The guard identifies a statement by its context. Some statements run without that context, for example `db.Exec(…)` instead of `ExecContext`, GORM without `WithContext`, or a goroutine with its own context. These statements are not refused, because other requests and background work may use the database at the same time. They are committed. While a simulation is in progress, the database logs a warning about such statements, at most once a minute. A pgx pool is not instrumented, so the guard does not see its statements at all. Rule DOV502 reports them when the code is analyzed.
 
 ## Logs
 

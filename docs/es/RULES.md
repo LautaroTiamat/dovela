@@ -54,11 +54,16 @@ Cuando hay errores, el comando muestra la cantidad de errores y advertencias y t
 | DOV404 | Error no alcanzado | advertencia | `//dovela:unreached` |
 | DOV405 | Extensión de error inválida | error | |
 | DOV500 | Unidad de trabajo eludida | error | `simulation.disabled` (desactiva la comprobación) |
+| DOV501 | Base de datos consultada fuera de la capa de salida | advertencia | `simulation.disabled` (desactiva la comprobación) |
+| DOV502 | Handle de base de datos que la unidad de trabajo no cubre | advertencia | `simulation.disabled` (desactiva la comprobación) |
 | DOV600 | Símbolo exportado sin documentar | advertencia | |
 | DOV700 | Autorización a nivel de objeto sin comprobar | advertencia | `//dovela:shared` |
 | DOV701 | SQL construido a partir de texto | advertencia | `//dovela:trustedsql` |
 | DOV702 | Secreto en una respuesta | advertencia | `//dovela:public` |
 | DOV703 | Secreto en un log | advertencia | `//dovela:logsafe` |
+| DOV704 | Cookie fijada en un endpoint idempotente | advertencia | `//dovela:noidempotency` |
+| DOV705 | Endpoint con cookie abierto a solicitudes de otros sitios | advertencia | `//dovela:csrfsafe` |
+| DOV706 | Texto de un error enviado al cliente | advertencia | `//dovela:public` |
 
 ## Proyecto
 
@@ -229,6 +234,26 @@ La regla también sigue el handle dentro de las llamadas. Informa cuando se pasa
 
 La parte de la regla sobre GORM se aplica a los módulos que usan GORM, es decir, cuando una capa importa `gorm.io/gorm` o la capa de salida tiene modelos de GORM. La parte sobre `database/sql` se aplica a los módulos que importan `contrib/sqldovela`. Las simulaciones siguen desactivadas mientras algún adaptador tenga este problema. Con `simulation.disabled`, la regla no se comprueba en absoluto. Actívalo solo si no quieres simulaciones.
 
+**DOV501 — Base de datos consultada fuera de la capa de salida** (advertencia). Un código de la capa de dominio, de puertos, de aplicación o de entrada hace lo que DOV500 informa en un adaptador de salida. Consulta un `*gorm.DB` o un `*sql.DB` sin `Conn(ctx, db)`, o llama a `Conn`, `WithinTx` o `TxManager.WithinTx` con un contexto que no es el de la solicitud. Un ejemplo es un caso de uso que guarda el handle y llama a `s.db.Create(&order)`. La detección es la misma que en DOV500, y sus condiciones también: la parte sobre GORM se aplica a los módulos que usan GORM, y la parte sobre `database/sql` se aplica a los módulos que importan `contrib/sqldovela`. La versión v1.3.0 agregó esta regla.
+
+Un handle que empieza en `gormdovela.Conn(ctx, db)` o `sqldovela.Conn(ctx, db)` con el contexto de la solicitud se une a la unidad de trabajo, así que la regla no lo informa en ninguna capa. Como en DOV500, la regla no informa un handle que una función recibe como parámetro cuando la función no es un método, porque el llamador responde por ese handle. Tampoco informa el parámetro de un hook de GORM de un modelo, como `BeforeCreate(tx *gorm.DB)`, porque GORM pasa el handle de la sentencia que se está ejecutando.
+
+La regla es una advertencia, y no desactiva las simulaciones. No puede probar que el código informado escribe datos, ni que un endpoint llega a él. Una simulación no revierte lo que escribe ese código, así que la consola de la documentación muestra un aviso. La página de inicio lista todos los lugares que informan DOV501 y DOV502. La página de un endpoint lista los lugares a los que llega el endpoint a través de las llamadas que sigue el analizador, diez como máximo. El resultado de una simulación de ese endpoint lleva una advertencia. Estos lugares también están en el manifiesto, en `simulation.warnings` y en `simulation_warnings` de cada endpoint.
+
+Ninguna directiva silencia la regla. Mueve la consulta a un adaptador de salida detrás de un puerto e iníciala con `Conn(ctx, db)`. El adaptador también documenta las tablas de la consulta, cosa que el código de otra capa no hace. Para que un endpoint no se pueda simular, marca su handler con `//dovela:nosimulate`. Con `simulation.disabled`, la regla no se comprueba.
+
+**DOV502 — Handle de base de datos que la unidad de trabajo no cubre** (advertencia). Un código de las capas ejecuta una sentencia en un `*sqlx.DB`, un `*pgxpool.Pool` o un `*pgx.Conn`. La unidad de trabajo de una solicitud es una transacción de un `*gorm.DB` o de un `*sql.DB`. Una sentencia en uno de estos otros handles toma una conexión propia, así que nunca se une a esa transacción. Un caso de uso no la revierte, y una simulación tampoco. La protección en tiempo de ejecución de las simulaciones tampoco ve un pool de pgx. La regla se aplica a los módulos que tienen una unidad de trabajo, es decir, los que usan GORM o importan `contrib/sqldovela`. Comprueba todas las capas. La versión v1.3.0 agregó esta regla.
+
+La regla informa una llamada a estos métodos:
+
+- `*sqlx.DB`: `Get`, `Select`, `Queryx`, `QueryRowx`, `MustExec`, `NamedExec`, `NamedQuery`, `Preparex`, `PrepareNamed` y sus formas `Context`, `Beginx`, `BeginTxx`, `MustBegin`, `MustBeginTx` y `Connx`. Los métodos que sqlx obtiene del `*sql.DB` que contiene, como `ExecContext` y `BeginTx`, quedan para DOV500 y DOV501.
+- `*pgxpool.Pool`: `Exec`, `Query`, `QueryRow`, `SendBatch`, `Begin`, `BeginTx`, `CopyFrom`, `Acquire`, `AcquireFunc` y `AcquireAllIdle`.
+- `*pgx.Conn`: `Exec`, `Query`, `QueryRow`, `SendBatch`, `Begin`, `BeginTx`, `CopyFrom` y `Prepare`.
+
+También informa un handle de estos tipos que se pasa a una función de las capas, cuando esa función no es un método y ejecuta una sentencia en el handle que recibe. Dentro de esa función no se informa nada, porque el llamador responde por el handle. En cambio, un método que recibe un handle se informa en su propia sentencia. Un constructor que solo guarda el handle no se informa. Los métodos que no ejecutan nada, como `Ping`, `Stat`, `Close` y `Config`, no se informan. La regla no conoce las funciones de paquete de sqlx que reciben el handle como argumento, como `sqlx.GetContext(ctx, db, ...)`.
+
+Como DOV501, la regla no desactiva las simulaciones, y la consola de la documentación muestra el mismo aviso. Ninguna directiva la silencia. Ejecuta la sentencia a través de `sqldovela.Conn(ctx, db)` o `gormdovela.Conn(ctx, db)`, para que se una a la unidad de trabajo. Si el módulo no usa simulaciones, activa `simulation.disabled`, y la regla no se comprueba.
+
 ## Documentación
 
 **DOV600 — Símbolo exportado sin documentar** (advertencia). Un tipo exportado de una capa no tiene comentario de documentación.
@@ -238,6 +263,10 @@ La parte de la regla sobre GORM se aplica a los módulos que usan GORM, es decir
 Estas reglas buscan errores de seguridad comunes. Son heurísticas, por lo que producen advertencias. Cada regla tiene una directiva que registra tu decisión de que un caso informado es aceptable. Escribe el motivo junto a la directiva.
 
 **DOV700 — Autorización a nivel de objeto sin comprobar** (advertencia). Un endpoint acepta tokens bearer (`bearer` o `apikey bearer`) y tiene parámetros de path, como en `GET /orders/{id}`. Sin embargo, nada de lo que alcanza el endpoint lee el llamador. Ninguna función de su flujo usa `dovela.PrincipalFrom` o un `dovela.Principal`. El flujo incluye el handler, los casos de uso y los adaptadores que llama, y cada implementación a la que se llega a través de los puertos. Como resultado, cualquiera que tenga un token válido puede leer o cambiar cualquier pedido adivinando IDs. Este problema se llama autorización a nivel de objeto rota, o IDOR. Carga el recurso por su ID *y* su dueño, y responde 404 cuando el recurso no pertenece al llamador. Consulta [Autorización a nivel de objeto](AUTHENTICATION.md#autorización-a-nivel-de-objeto). Si cualquier llamador autenticado puede acceder a cualquier recurso, como en un catálogo compartido, marca el handler con `//dovela:shared`. La regla no informa los endpoints que solo aceptan claves de API, porque una clave de API identifica a un servicio de confianza y no a un usuario. Tampoco informa los endpoints públicos. Una llamada a un paquete del módulo fuera de las capas cuenta como lectura del llamador cuando ese paquete importa el paquete `dovela`, porque el analizador no lee el código de ese paquete.
+
+Un endpoint sin parámetros de path también puede identificar un recurso, como en `GET /orders?customer_id=7`, o en un `POST /transfers` cuyo cuerpo tiene un `account_id`. Desde la versión v1.3.0, la regla también comprueba esos endpoints. Lee los parámetros de query y los campos de primer nivel del cuerpo JSON, con los campos de las structs incrustadas. Un campo del cuerpo cuenta por su nombre JSON o por su nombre de Go. Un nombre cuenta cuando su última palabra es `id`, `ids`, `uuid` o `uuids`, como en `customer_id`, `accountID` u `order-uuid`. No cuenta cuando la palabra anterior es `after`, `before`, `since`, `until`, `last`, `first`, `max`, `min`, `start`, `end`, `cursor`, `page`, `request`, `trace`, `span` o `correlation`, porque ese nombre es una posición en una lista o un valor de trazas. Un booleano y un número decimal nunca son identificadores, así que un `include_ids` booleano no cuenta. La regla no lee los campos de las structs anidadas, las subidas, ni un cuerpo que no es una struct. La advertencia nombra las entradas, como en `GET /orders addresses a resource by the query parameter customer_id but never checks who the caller is`. Un endpoint con parámetros de path se informa como antes, solo por sus parámetros de path.
+
+Desde la misma versión, una comprobación cuyos resultados se descartan todos no cuenta como lectura del llamador. Algunos ejemplos son `_ = s.authz.Check(ctx, id)`, la sentencia `s.authz.Check(ctx, id)` sola cuando `Check` devuelve un error, y la misma llamada después de `go` o `defer`. Nada decide según el resultado de esa llamada, así que la regla no la sigue. Una llamada que conserva un resultado sigue contando, como en `u, _ := s.current(ctx)`, porque el valor que se conserva puede contener al llamador. Una llamada a una función sin resultados también cuenta, porque esa función puede detener la solicitud con un panic. Un uso directo de `dovela.PrincipalFrom` o de un `dovela.Principal` en la propia función siempre cuenta. Para corregir la advertencia, usa el resultado de la comprobación.
 
 **DOV701 — SQL construido a partir de texto** (advertencia). La regla informa el texto SQL que se construye a partir de valores que no son constantes. El texto puede construirse por concatenación, con formato (`fmt.Sprintf`), con una unión (`strings.Join`), o escribiéndolo en un `strings.Builder` o un `bytes.Buffer`. La regla comprueba el texto SQL que se pasa a estas API:
 
@@ -296,6 +325,95 @@ type Part struct {
 	// PIN es el número de identificación de la pieza, que se imprime en la etiqueta.
 	PIN string //dovela:logsafe
 }
+```
+
+**DOV704 — Cookie fijada en un endpoint idempotente** (advertencia). Un endpoint que acepta un `Idempotency-Key` fija una cookie. Una respuesta repetida nunca lleva `Set-Cookie` (consulta [IDEMPOTENCY.md](IDEMPOTENCY.md#el-contrato-del-cliente)). Por eso, un cliente que repite la solicitud con la misma clave recibe la respuesta guardada sin la cookie. Cuando la cookie contiene un token de renovación que el servidor ya rotó, el cliente conserva el token anterior, y la siguiente renovación falla o parece una reutilización. La versión v1.3.0 agregó esta regla.
+
+La regla se aplica cuando `http.idempotency` está activado en `dovela.json`, porque con ese campo un proyecto declara que usa claves de idempotencia. Comprueba los endpoints que aceptan la clave: los endpoints `POST` y `PATCH` sin `//dovela:noidempotency` que no son un stream de eventos ni un WebSocket. Informa un endpoint que declara la cabecera con `//dovela:header Set-Cookie`. También informa un handler que devuelve un `dovela.Response` cuando el handler, o una función de la capa de entrada que el handler llama, escribe la cabecera. La regla busca el nombre `Set-Cookie` en tres lugares: como clave de un literal de `http.Header` o de `map[string][]string`, como primer argumento de `Set` o `Add` de un `http.Header`, y como índice de una asignación a un `http.Header`. El nombre debe ser una constante, con cualquier combinación de mayúsculas y minúsculas. La regla no ve una cabecera que se escribe en otra capa o con un nombre que no es una constante.
+
+Marca el handler con `//dovela:noidempotency` y escribe el motivo. La directiva también es la corrección: el endpoint ignora entonces la clave, cada solicitud se ejecuta, y cada respuesta lleva su cookie.
+
+**DOV705 — Endpoint con cookie abierto a solicitudes de otros sitios** (advertencia). Un endpoint `POST` público lee una cookie, no recibe cuerpo y no exige ninguna cabecera que pruebe de dónde viene la solicitud. Una página de otro sitio puede enviar esa solicitud con un formulario simple, sin preflight, y el navegador le agrega las cookies del usuario. Esto es una falsificación de solicitudes entre sitios (CSRF). La versión v1.3.0 agregó esta regla.
+
+La regla informa un endpoint cuando se cumplen todas estas condiciones:
+
+1. El método es `POST`. Una página de otro sitio no puede enviar `PUT`, `PATCH` ni `DELETE` sin un preflight. Dovela rechaza el preflight para los orígenes que la configuración de CORS no permite, y nunca permite credenciales. `GET` y `HEAD` no se informan, porque no deberían cambiar el estado.
+2. La seguridad es `none`. Cualquier otro esquema necesita `Authorization` o la cabecera de la clave de API, y las dos obligan a hacer un preflight.
+3. La entrada lee una cookie, con `cookie:"name"` o `header:"Cookie"`.
+4. La entrada no tiene cuerpo. Un cuerpo JSON necesita `Content-Type: application/json`, que obliga a hacer un preflight. Una [subida](CONVENTIONS.md#subidas-de-archivos) necesita uno de sus tipos declarados, y todos ellos obligan a hacer un preflight salvo `text/plain`, que informa DOV117.
+5. Ninguna cabecera de la entrada prueba de dónde viene la solicitud.
+6. El handler no tiene `//dovela:csrfsafe`.
+
+Para la condición 5, exactamente dos cosas prueban de dónde viene una solicitud:
+
+- **Una cabecera propia obligatoria.** El campo tiene la regla `required` y no tiene `default`. Una cabecera obligatoria solo cuenta cuando un navegador nunca la envía por sí mismo, una página no puede fijarla sin un preflight, y ningún proxy delante de la aplicación la agrega. `X-Requested-With` y `X-CSRF-Token` son cabeceras de ese tipo. La tabla siguiente lista los nombres que el analizador conoce y rechaza. La tabla no puede ser completa. Una cabecera que tu propio proxy agrega a cada solicitud tampoco prueba nada, así que no uses una.
+- **Un `Sec-Fetch-Site` obligatorio.** El campo se llama `Sec-Fetch-Site`, y tiene la regla `required`, ningún `default`, y una regla `oneof` cuyos valores son todos `same-origin` o `none`.
+
+Cualquier otro campo `Sec-Fetch-Site` no prueba nada por sí solo. Un campo opcional deja pasar a todo navegador que no envía la cabecera, porque para un parámetro ausente solo se comprueba la regla `required`. El valor `same-site` admite a los subdominios hermanos. Un `default` hace que la regla se cumpla para una solicitud sin la cabecera.
+
+| Nombres que no prueban nada (con cualquier combinación de mayúsculas y minúsculas) | Motivo |
+|---|---|
+| `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, `Range` | Una página puede fijarlas sin un preflight. |
+| `Accept-Charset`, `Accept-Encoding`, `Connection`, `Content-Length`, `Cookie`, `Cookie2`, `Date`, `DNT`, `Expect`, `Host`, `Keep-Alive`, `Origin`, `Referer`, `Set-Cookie`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `Via`, y todo nombre que empieza con `Sec-`, `Proxy-` o `Access-Control-` | El navegador las fija, y una página no puede. |
+| `User-Agent`, `Upgrade-Insecure-Requests`, `Cache-Control`, `Pragma`, `Priority`, `Save-Data`, `DPR`, `Width`, `Viewport-Width`, `Device-Memory`, `Downlink`, `ECT`, `RTT`, `If-Modified-Since`, `If-None-Match`, `If-Match`, `If-Unmodified-Since`, `If-Range`, `Authorization`, `Last-Event-ID`, `Ping-From`, `Ping-To` | Un navegador las agrega por sí mismo al envío de un formulario, a una navegación o a un ping. |
+| `Forwarded`, `X-Real-IP`, `X-Request-ID`, `X-Correlation-ID`, `True-Client-IP`, `CDN-Loop`, `Traceparent`, `Tracestate`, `Baggage`, `B3`, `X-Cloud-Trace-Context`, y todo nombre que empieza con `X-Forwarded-`, `X-B3-`, `X-Amz` o `CF-` | Los proxies las agregan. |
+
+Para corregir la advertencia, exige una cabecera propia, como hace la receta [Renovar la sesión con una cookie](AUTHENTICATION.md#renovar-la-sesión-con-una-cookie):
+
+```go
+type SignOutInput struct {
+	Session string `cookie:"__Host-refresh"`
+	// Requested obliga a hacer un preflight a una página de otro origen.
+	Requested string `header:"X-Requested-With" validate:"required"`
+}
+```
+
+La directiva `//dovela:csrfsafe` silencia la regla. Escríbela en el comentario de documentación del handler, con el motivo. Declara que una solicitud desde una página de otro sitio es aceptable en este endpoint, o que la aplicación rechaza esa solicitud por otros medios. Con ella aceptas esto: cualquier sitio que el usuario visite puede llamar al endpoint con las cookies del usuario. Un cierre de sesión forzado puede ser aceptable. Un endpoint que renueva una sesión, o que cambia datos, no lo es. El atributo `SameSite` de la cookie no basta para agregar la directiva, porque no detiene a una página de un subdominio hermano. La directiva no cambia CORS ni el tratamiento de la solicitud.
+
+```go
+// SignOut borra la cookie de sesión.
+//
+//dovela:route POST /api/v1/auth/sign-out
+//dovela:security none
+//dovela:csrfsafe a forced sign-out is harmless
+```
+
+La regla solo comprueba la entrada declarada. No ve una cabecera que el handler lee y comprueba en su propio código, en un middleware o en el proxy. En ese caso, agrega la directiva y nombra esa comprobación como motivo.
+
+**DOV706 — Texto de un error enviado al cliente** (advertencia). El texto de un error entra en una parte de un error fault que el cliente lee. El texto de un error de un driver, de la biblioteca estándar o del cliente de otro servicio está escrito para un log. Puede nombrar tablas, hosts, archivos y consultas. La versión v1.3.0 agregó esta regla.
+
+La regla comprueba estos lugares, en cada función de las capas:
+
+- el argumento de `WithDetail`;
+- el segundo argumento de `WithField` y de `WithExtension`;
+- el `Message` de un literal de `fault.FieldError`;
+- el mensaje de `fault.New` y de los constructores por tipo, como `fault.Invalid` y `fault.NotFound`.
+
+En esos lugares, informa los valores siguientes:
+
+- `err.Error()`, cuando el tipo de `err` es la interfaz `error`, otra interfaz, o un tipo declarado fuera del módulo;
+- `fmt.Sprint`, `fmt.Sprintf` o `fmt.Sprintln` con ese texto o ese error entre sus argumentos, salvo que el verbo no imprima el texto, como `%T` o `%d`;
+- una concatenación con `+` y una función del paquete `strings` con ese texto;
+- una variable local que recibe uno de esos valores con `=` o `+=`, seguida a través de cuatro variables como máximo.
+
+```go
+// Se informa: el texto del driver llega al cliente.
+return domain.ErrPaymentFailed.WithDetail(err.Error())
+
+// No se informa: la causa se registra y nunca se envía.
+return domain.ErrPaymentFailed.Wrap(err)
+```
+
+Envía un texto fijo, y conserva la causa con `Wrap(err)`. La regla no informa el `Error()` de un tipo de error que declara el módulo, porque la aplicación escribe ese texto. Tampoco informa el `Error()` de un `*fault.Error`. Ten cuidado con este último caso: el texto de un `*fault.Error` contiene su código, su mensaje y su detalle, y también el texto de una causa fijada con `Wrap`. Para copiar el texto de un error fault en otro, usa sus métodos `Message()` y `Detail()` y no `Error()`.
+
+Esta regla es una comprobación parcial. Sigue el texto dentro de una sola función. No sigue un texto que viene de un campo de una struct, del resultado de otra función de la aplicación o de un parámetro. No comprueba los campos del cuerpo de una respuesta.
+
+A veces el texto está escrito para el cliente, como en una biblioteca de validación cuyos mensajes están pensados para mostrarse. Marca la sentencia o toda la función con `//dovela:public` y escribe el motivo. La directiva va en el comentario de documentación de la función, en la línea anterior a la sentencia o al final de su línea, igual que `//dovela:trustedsql`. La versión v1.3.0 agregó este uso de la directiva, y una versión anterior la ignora en esos lugares.
+
+```go
+// Los mensajes del validador están escritos para el usuario.
+//dovela:public
+return domain.ErrInvalidOrder.WithDetail(err.Error())
 ```
 
 ### Nombres que parecen secretos

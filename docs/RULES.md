@@ -54,11 +54,16 @@ When there are errors, the command prints the number of errors and warnings and 
 | DOV404 | Unreached error | warning | `//dovela:unreached` |
 | DOV405 | Invalid error extension | error | |
 | DOV500 | Unit of work bypassed | error | `simulation.disabled` (turns the check off) |
+| DOV501 | Database queried outside the outbound layer | warning | `simulation.disabled` (turns the check off) |
+| DOV502 | Database handle that the unit of work does not cover | warning | `simulation.disabled` (turns the check off) |
 | DOV600 | Undocumented exported symbol | warning | |
 | DOV700 | Object-level authorization not checked | warning | `//dovela:shared` |
 | DOV701 | SQL built from text | warning | `//dovela:trustedsql` |
 | DOV702 | Secret in a response | warning | `//dovela:public` |
 | DOV703 | Secret in a log | warning | `//dovela:logsafe` |
+| DOV704 | Cookie set on an idempotent endpoint | warning | `//dovela:noidempotency` |
+| DOV705 | Cookie endpoint open to cross-site requests | warning | `//dovela:csrfsafe` |
+| DOV706 | Error text sent to the client | warning | `//dovela:public` |
 
 ## Project
 
@@ -229,6 +234,26 @@ The rule also follows the handle into calls. It reports passing the raw `r.db` t
 
 The GORM part of the rule applies to modules that use GORM, which means that a layer imports `gorm.io/gorm` or the outbound layer has GORM models. The `database/sql` part applies to modules that import `contrib/sqldovela`. Simulations stay disabled while any adapter has this problem. With `simulation.disabled`, the rule is not checked at all. Set it only if you do not want simulations.
 
+**DOV501 — Database queried outside the outbound layer** (warning). Code of the domain, ports, application or inbound layer does what DOV500 reports in an outbound adapter. It queries a `*gorm.DB` or a `*sql.DB` without `Conn(ctx, db)`, or it calls `Conn`, `WithinTx` or `TxManager.WithinTx` with a context that is not the request's. An example is a use case that holds the handle and calls `s.db.Create(&order)`. The detection is the same as in DOV500, and so are its conditions: the GORM part applies to modules that use GORM, and the `database/sql` part applies to modules that import `contrib/sqldovela`. Release v1.3.0 added this rule.
+
+A handle that starts at `gormdovela.Conn(ctx, db)` or `sqldovela.Conn(ctx, db)` with the request's context joins the unit of work, so the rule does not report it in any layer. As in DOV500, the rule does not report a handle that a function takes as a parameter when the function is not a method, because the caller answers for that handle. It does not report the parameter of a GORM hook of a model either, such as `BeforeCreate(tx *gorm.DB)`, because GORM passes the handle of the statement that is running.
+
+The rule is a warning, and it does not turn simulations off. It cannot prove that the reported code writes data, or that an endpoint reaches it. A simulation does not roll back what such code writes, so the docs console shows a notice. The overview page lists every place that DOV501 and DOV502 report. The page of an endpoint lists the places that the endpoint reaches through the calls that the analyzer follows, at most ten of them. The result of a simulation of such an endpoint carries a warning. These places are also in the manifest, in `simulation.warnings` and in `simulation_warnings` of each endpoint.
+
+No directive silences the rule. Move the query to an outbound adapter behind a port and start it with `Conn(ctx, db)`. The adapter also documents the tables of the query, which code of another layer does not. To keep a simulation away from one endpoint, mark its handler with `//dovela:nosimulate`. With `simulation.disabled`, the rule is not checked.
+
+**DOV502 — Database handle that the unit of work does not cover** (warning). Code of the layers runs a statement on a `*sqlx.DB`, a `*pgxpool.Pool` or a `*pgx.Conn`. The unit of work of a request is a transaction of a `*gorm.DB` or of a `*sql.DB`. A statement on one of these other handles takes a connection of its own, so it never joins that transaction. A use case does not roll it back, and neither does a simulation. The run-time guard of simulations does not see a pgx pool either. The rule applies to the modules that have a unit of work, which are the modules that use GORM or import `contrib/sqldovela`. It checks every layer. Release v1.3.0 added this rule.
+
+The rule reports a call of these methods:
+
+- `*sqlx.DB`: `Get`, `Select`, `Queryx`, `QueryRowx`, `MustExec`, `NamedExec`, `NamedQuery`, `Preparex`, `PrepareNamed` and their `Context` forms, `Beginx`, `BeginTxx`, `MustBegin`, `MustBeginTx` and `Connx`. The methods that sqlx gets from the `*sql.DB` inside it, such as `ExecContext` and `BeginTx`, are left to DOV500 and DOV501.
+- `*pgxpool.Pool`: `Exec`, `Query`, `QueryRow`, `SendBatch`, `Begin`, `BeginTx`, `CopyFrom`, `Acquire`, `AcquireFunc` and `AcquireAllIdle`.
+- `*pgx.Conn`: `Exec`, `Query`, `QueryRow`, `SendBatch`, `Begin`, `BeginTx`, `CopyFrom` and `Prepare`.
+
+It also reports such a handle that is passed to a function of the layers, when that function is not a method and runs a statement on the handle that it receives. Inside that function nothing is reported, because the caller answers for the handle. A method that receives a handle is reported at its own statement instead. A constructor that only stores the handle is not reported. Methods that run nothing, such as `Ping`, `Stat`, `Close` and `Config`, are not reported. The rule does not know the package functions of sqlx that take the handle as an argument, such as `sqlx.GetContext(ctx, db, ...)`.
+
+Like DOV501, the rule does not turn simulations off, and the docs console shows the same notice. No directive silences it. Run the statement through `sqldovela.Conn(ctx, db)` or `gormdovela.Conn(ctx, db)`, so that it joins the unit of work. If the module does not use simulations, set `simulation.disabled`, and the rule is not checked.
+
 ## Documentation
 
 **DOV600 — Undocumented exported symbol** (warning). An exported type of a layer has no doc comment.
@@ -238,6 +263,10 @@ The GORM part of the rule applies to modules that use GORM, which means that a l
 These rules look for common security mistakes. They are heuristics, so they produce warnings. Each rule has a directive that records your decision that a reported case is acceptable. Write the reason next to the directive.
 
 **DOV700 — Object-level authorization not checked** (warning). An endpoint accepts bearer tokens (`bearer` or `apikey bearer`) and has path parameters, as in `GET /orders/{id}`. However, nothing that the endpoint reaches reads the caller. No function along its flow uses `dovela.PrincipalFrom` or a `dovela.Principal`. The flow includes the handler, the use cases and adapters that it calls, and every implementation reached through ports. As a result, anyone with a valid token can read or change any order by guessing IDs. This problem is called broken object-level authorization, or IDOR. Load the resource by its ID *and* its owner, and answer 404 when the resource does not belong to the caller. See [Object-level authorization](AUTHENTICATION.md#object-level-authorization). If every authenticated caller may access every resource, as in a shared catalog, mark the handler with `//dovela:shared`. The rule does not report endpoints that accept only API keys, because an API key identifies a trusted service rather than a user. It does not report public endpoints either. A call into a module package outside the layers counts as reading the caller when that package imports the `dovela` package, because the analyzer does not read the code of that package.
+
+An endpoint without path parameters can address a resource too, as in `GET /orders?customer_id=7`, or in a `POST /transfers` whose body has an `account_id`. Since release v1.3.0, the rule also checks such an endpoint. It reads the query parameters and the top-level fields of the JSON body, with the fields of embedded structs. A field of the body counts by its JSON name or by its Go name. A name counts when its last word is `id`, `ids`, `uuid` or `uuids`, as in `customer_id`, `accountID` or `order-uuid`. It does not count when the word before is `after`, `before`, `since`, `until`, `last`, `first`, `max`, `min`, `start`, `end`, `cursor`, `page`, `request`, `trace`, `span` or `correlation`, because such a name is a position in a list or a tracing value. A boolean and a decimal number are never identifiers, so a boolean `include_ids` does not count. The rule does not read the fields of nested structs, uploads, or a body that is not a struct. The warning names the inputs, as in `GET /orders addresses a resource by the query parameter customer_id but never checks who the caller is`. An endpoint with path parameters is reported as before, by its path parameters only.
+
+Since the same release, a check whose results are all thrown away does not count as reading the caller. Examples are `_ = s.authz.Check(ctx, id)`, the statement `s.authz.Check(ctx, id)` alone when `Check` returns an error, and the same call after `go` or `defer`. Nothing decides on the result of such a call, so the rule does not follow it. A call that keeps a result still counts, as in `u, _ := s.current(ctx)`, because the value that is kept can carry the caller. A call of a function without results also counts, because such a function can stop the request with a panic. A direct use of `dovela.PrincipalFrom` or of a `dovela.Principal` in the function itself always counts. To fix the warning, use the result of the check.
 
 **DOV701 — SQL built from text** (warning). The rule reports SQL text that is built from values that are not constants. The text can be built by concatenation, by formatting (`fmt.Sprintf`), by joining (`strings.Join`), or by writing into a `strings.Builder` or `bytes.Buffer`. The rule checks the SQL text passed to these APIs:
 
@@ -296,6 +325,95 @@ type Part struct {
 	// PIN is the part identification number, which is printed on the label.
 	PIN string //dovela:logsafe
 }
+```
+
+**DOV704 — Cookie set on an idempotent endpoint** (warning). An endpoint that accepts an `Idempotency-Key` sets a cookie. A replayed response never carries `Set-Cookie` (see [IDEMPOTENCY.md](IDEMPOTENCY.md#the-client-contract)). A client that repeats the request with the same key therefore gets the stored response without the cookie. When the cookie holds a refresh token that the server has rotated, the client keeps the old token, and the next renewal fails or looks like a reuse. Release v1.3.0 added this rule.
+
+The rule applies when `http.idempotency` is set in `dovela.json`, because that field is how a project states that it uses idempotency keys. It checks the endpoints that accept the key: `POST` and `PATCH` endpoints without `//dovela:noidempotency` that are neither an event stream nor a WebSocket. It reports an endpoint that declares the header with `//dovela:header Set-Cookie`. It also reports a handler that returns a `dovela.Response` when the handler, or a function of the inbound layer that it calls, writes the header. The rule finds the name `Set-Cookie` in three places: as a key of an `http.Header` or `map[string][]string` literal, as the first argument of `Set` or `Add` of an `http.Header`, and as the index of an assignment to an `http.Header`. The name must be a constant, in any letter case. The rule does not see a header that is written in another layer or under a name that is not a constant.
+
+Mark the handler with `//dovela:noidempotency` and write the reason. The directive is also the fix: the endpoint then ignores the key, every request runs, and every response carries its cookie.
+
+**DOV705 — Cookie endpoint open to cross-site requests** (warning). A public `POST` endpoint reads a cookie, takes no body and requires no header that proves where the request comes from. A page of another site can send such a request with a plain form, without a preflight, and the browser adds the user's cookies to it. This is cross-site request forgery. Release v1.3.0 added this rule.
+
+The rule reports an endpoint when all of these conditions hold:
+
+1. The method is `POST`. A page of another site cannot send `PUT`, `PATCH` or `DELETE` without a preflight. Dovela refuses the preflight for origins that the CORS settings do not allow, and it never allows credentials. `GET` and `HEAD` are not reported, because they should not change state.
+2. The security is `none`. Every other scheme needs `Authorization` or the API key header, and both force a preflight.
+3. The input reads a cookie, with `cookie:"name"` or `header:"Cookie"`.
+4. The input has no body. A JSON body needs `Content-Type: application/json`, which forces a preflight. An [upload](CONVENTIONS.md#uploads) needs one of its declared types, and every such type forces a preflight except `text/plain`, which DOV117 reports.
+5. No header input proves where the request comes from.
+6. The handler has no `//dovela:csrfsafe`.
+
+For condition 5, exactly two things prove where a request comes from:
+
+- **A required custom header.** The field has the rule `required` and no `default`. A required header counts only when a browser never sends it by itself, a page cannot set it without a preflight, and no proxy in front of the application adds it. `X-Requested-With` and `X-CSRF-Token` are such headers. The table below lists the names that the analyzer knows and refuses. The table cannot be complete. A header that your own proxy adds to every request proves nothing either, so do not use one.
+- **A required `Sec-Fetch-Site`.** The field is named `Sec-Fetch-Site`, and it has the rule `required`, no `default`, and a `oneof` rule whose values are all `same-origin` or `none`.
+
+Any other `Sec-Fetch-Site` field proves nothing by itself. An optional field lets through every browser that does not send the header, because only the rule `required` is checked for an absent parameter. The value `same-site` admits sibling subdomains. A `default` makes the rule pass for a request without the header.
+
+| Names that prove nothing (in any letter case) | Reason |
+|---|---|
+| `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, `Range` | A page may set them without a preflight. |
+| `Accept-Charset`, `Accept-Encoding`, `Connection`, `Content-Length`, `Cookie`, `Cookie2`, `Date`, `DNT`, `Expect`, `Host`, `Keep-Alive`, `Origin`, `Referer`, `Set-Cookie`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `Via`, and every name that starts with `Sec-`, `Proxy-` or `Access-Control-` | The browser sets them, and a page cannot. |
+| `User-Agent`, `Upgrade-Insecure-Requests`, `Cache-Control`, `Pragma`, `Priority`, `Save-Data`, `DPR`, `Width`, `Viewport-Width`, `Device-Memory`, `Downlink`, `ECT`, `RTT`, `If-Modified-Since`, `If-None-Match`, `If-Match`, `If-Unmodified-Since`, `If-Range`, `Authorization`, `Last-Event-ID`, `Ping-From`, `Ping-To` | A browser adds them by itself to a form post, a navigation or a ping. |
+| `Forwarded`, `X-Real-IP`, `X-Request-ID`, `X-Correlation-ID`, `True-Client-IP`, `CDN-Loop`, `Traceparent`, `Tracestate`, `Baggage`, `B3`, `X-Cloud-Trace-Context`, and every name that starts with `X-Forwarded-`, `X-B3-`, `X-Amz` or `CF-` | Proxies add them. |
+
+To fix the warning, require a custom header, as the recipe [Session renewal with a cookie](AUTHENTICATION.md#session-renewal-with-a-cookie) does:
+
+```go
+type SignOutInput struct {
+	Session string `cookie:"__Host-refresh"`
+	// Requested forces a preflight on a page of another origin.
+	Requested string `header:"X-Requested-With" validate:"required"`
+}
+```
+
+The directive `//dovela:csrfsafe` silences the rule. Write it in the doc comment of the handler, with the reason. It states that a request from a page of another site is acceptable on this endpoint, or that the application refuses such a request by other means. It accepts this: any site that the user visits can call the endpoint with the user's cookies. A forced sign-out can be acceptable. An endpoint that renews a session, or that changes data, is not. The `SameSite` attribute of the cookie is not enough to add the directive, because it does not stop a page on a sibling subdomain. The directive changes neither CORS nor the handling of the request.
+
+```go
+// SignOut clears the session cookie.
+//
+//dovela:route POST /api/v1/auth/sign-out
+//dovela:security none
+//dovela:csrfsafe a forced sign-out is harmless
+```
+
+The rule checks the declared input only. It does not see a header that the handler reads and checks in its own code, in a middleware or in the proxy. In that case, add the directive and name that check as the reason.
+
+**DOV706 — Error text sent to the client** (warning). The text of an error goes into a part of a fault error that the client reads. The text of an error of a driver, of the standard library or of the client of another service is written for a log. It can name tables, hosts, files and queries. Release v1.3.0 added this rule.
+
+The rule checks these places, in every function of the layers:
+
+- the argument of `WithDetail`;
+- the second argument of `WithField` and of `WithExtension`;
+- the `Message` of a `fault.FieldError` literal;
+- the message of `fault.New` and of the kind constructors, such as `fault.Invalid` and `fault.NotFound`.
+
+In those places, it reports the following values:
+
+- `err.Error()`, when the type of `err` is the interface `error`, another interface, or a type that is declared outside the module;
+- `fmt.Sprint`, `fmt.Sprintf` or `fmt.Sprintln` with such a text or such an error among its arguments, unless the verb does not print the text, as with `%T` or `%d`;
+- a concatenation with `+` and a function of package `strings` with such a text;
+- a local variable that gets such a value with `=` or `+=`, followed through at most four variables.
+
+```go
+// Reported: the text of the driver goes to the client.
+return domain.ErrPaymentFailed.WithDetail(err.Error())
+
+// Not reported: the cause is logged and never sent.
+return domain.ErrPaymentFailed.Wrap(err)
+```
+
+Send a fixed text, and keep the cause with `Wrap(err)`. The rule does not report the `Error()` of an error type that the module declares, because the application writes that text. It does not report the `Error()` of a `*fault.Error` either. Take care with that last case: the text of a `*fault.Error` holds its code, its message and its detail, and also the text of a cause set with `Wrap`. To copy the text of a fault error into another one, use its methods `Message()` and `Detail()` and not `Error()`.
+
+This rule is a partial check. It follows the text inside one function. It does not follow a text that comes from a struct field, from the result of another function of the application, or from a parameter. It does not check the fields of a response body.
+
+Sometimes the text is written for the client, as with a validation library whose messages are meant to be shown. Mark the statement or the whole function with `//dovela:public` and write the reason. The directive goes in the doc comment of the function, on the line above the statement or at the end of its line, as `//dovela:trustedsql` does. Release v1.3.0 added this use of the directive, and an older release ignores it there.
+
+```go
+// The messages of the validator are written for the user.
+//dovela:public
+return domain.ErrInvalidOrder.WithDetail(err.Error())
 ```
 
 ### Names that look like secrets

@@ -178,6 +178,9 @@ func (a *analysis) manifest() *model.Manifest {
 		m.Tables = append(m.Tables, *a.models[n])
 	}
 	m.Simulation = a.simulation()
+	if m.Simulation.Safe {
+		m.Simulation.Warnings = a.outsideWarnings()
+	}
 	own, builtin := map[string]model.ErrorDef{}, map[string]model.ErrorDef{}
 	for _, e := range m.Errors {
 		if !e.Builtin {
@@ -231,6 +234,9 @@ func (a *analysis) manifest() *model.Manifest {
 		ep.IdempotencyKey = a.acceptsIdempotencyKey(ep)
 		ep.Responses = a.responses(r, own, builtin)
 		ep.Simulable = ep.Simulable && m.Simulation.Safe
+		if ep.Simulable {
+			ep.SimulationWarnings = a.outsideFor(r)
+		}
 		m.Endpoints = append(m.Endpoints, *ep)
 	}
 	m.Schemas = a.schemas.list()

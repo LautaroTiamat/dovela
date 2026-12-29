@@ -154,6 +154,12 @@ type analysis struct {
 	constGlobals map[*types.Var]bool
 	// logFields caches logSecretFields.
 	logFields map[logFieldsKey]*typeutil.Map
+	// outsideDB are the places that DOV501 and DOV502 report: database access
+	// that the unit of work does not cover and that leaves simulations on
+	// (uow.go).
+	outsideDB []outsideUse
+	// handleUse caches usesHandle (handles.go); it is made on first use.
+	handleUse map[*types.Var]bool
 }
 
 // Run analyzes the module that contains opts.Dir.

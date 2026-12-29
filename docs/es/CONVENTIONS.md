@@ -38,7 +38,7 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
 | `security.default` | Seguridad de los endpoints que no tienen la directiva `//dovela:security`. Los valores son `apikey` (el valor por defecto), `bearer`, `apikey bearer` (cualquiera de los dos) y `none`. Consulta [AUTHENTICATION.md](AUTHENTICATION.md). |
 | `security.apiKeyHeader` | Cabecera que lleva las claves de API. El valor por defecto es `X-API-Key`. |
 | `rules.allowUndocumented` | Informa como advertencias, en lugar de errores, los comentarios de documentación que faltan en endpoints, puertos y métodos de puertos (DOV108). |
-| `simulation.disabled` | Desactiva las simulaciones. También desactiva la comprobación de la unidad de trabajo que mantiene seguras las simulaciones (DOV500). |
+| `simulation.disabled` | Desactiva las simulaciones. También desactiva las comprobaciones de la unidad de trabajo que mantienen seguras las simulaciones (DOV500, DOV501 y DOV502). |
 | `database.outages` | Documenta `503 database_unavailable` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `Open` o `Setup` de `gormdovela` o `sqldovela`, porque estas funciones devuelven esa respuesta (consulta [CONFIGURATION.md](CONFIGURATION.md)). Desactivado por defecto. |
 | `database.conflicts` | Documenta `503 transaction_conflict` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `gormdovela` o `sqldovela` y un paquete de dialecto. Estos paquetes devuelven esa respuesta cuando el servidor de base de datos aborta una transacción por un conflicto con otra transacción (consulta [DATABASES.md](DATABASES.md#conflictos)). Desactivado por defecto. |
 | `resilience.breakers` | Genera un circuit breaker alrededor de cada llamada a un puerto de salida. También documenta `503 dependency_unavailable` en los endpoints que llaman a un puerto de salida. Consulta [RESILIENCE.md](RESILIENCE.md). Desactivado por defecto. Cuando está desactivado, el código generado no cambia. |
@@ -143,7 +143,7 @@ Se aplican estas reglas:
 - Una extensión no cambia la identidad del error. `errors.Is` sigue comparando códigos, y el endpoint documenta el código de la variable.
 - Un documento sin extensiones no tiene el miembro `extensions`.
 
-Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
+Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. `dovela check` advierte cuando el texto de un error entra en una extensión, un detalle, un mensaje de campo o el mensaje de un error fault (DOV706). Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
 
 ## Puertos
 
@@ -192,7 +192,7 @@ type UnitOfWork struct{ *gormdovela.TxManager }
 func NewUnitOfWork(db *gorm.DB) *UnitOfWork { return &UnitOfWork{gormdovela.NewTxManager(db)} }
 ```
 
-**Los adaptadores de salida deben acceder a la base de datos a través del contexto de la solicitud**, con `gormdovela.Conn(ctx, r.db)`. Así, cada consulta se une a la transacción en curso. Esto incluye la transacción de una simulación, que siempre se revierte. Si un adaptador usa `r.db` directamente, el build falla con DOV500, porque una simulación escribiría datos reales.
+**Los adaptadores de salida deben acceder a la base de datos a través del contexto de la solicitud**, con `gormdovela.Conn(ctx, r.db)`. Así, cada consulta se une a la transacción en curso. Esto incluye la transacción de una simulación, que siempre se revierte. Si un adaptador usa `r.db` directamente, el build falla con DOV500, porque una simulación escribiría datos reales. El mismo acceso en el código de otra capa es una advertencia (DOV501), y también lo es una sentencia en un handle de sqlx o de pgx (DOV502). Estas advertencias no desactivan las simulaciones. La consola de la documentación nombra los lugares que una simulación no revierte.
 
 La misma regla se aplica a `database/sql`, con `sqldovela.Conn(ctx, r.db)`. Usa `sqldovela.WithinTx` o `sqldovela.TxManager` para implementar la unidad de trabajo. Consulta [Bases de datos](DATABASES.md).
 
@@ -290,13 +290,14 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
 | `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
 | `//dovela:shared` | Se usa en un handler. Declara que cualquier llamador autenticado puede acceder a cualquier recurso que el handler direcciona. Silencia DOV700. |
+| `//dovela:csrfsafe [reason]` | Se usa en un handler. Declara que una solicitud desde una página de otro sitio es aceptable en este endpoint, o que la aplicación la rechaza por otros medios. No cambia CORS ni el tratamiento de la solicitud. Silencia DOV705. |
 | `//dovela:trustedsql reason` | Se usa en una sentencia o una función. Declara que el texto SQL se construye solo con partes de confianza, como una columna de una lista permitida. Silencia DOV701. |
-| `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. |
+| `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. Se usa en una sentencia o una función, con un motivo opcional. Declara que el texto del error que hay en ella está escrito para el cliente. Silencia DOV706. |
 | `//dovela:logsafe reason` | Se usa en una sentencia, una función o un campo de struct. Declara que el valor registrado en el log no es un secreto. En un campo, declara que el campo no es un secreto cuando se registra un valor de su struct. Silencia DOV703. |
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:csrfsafe`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función.
 
 ### Entrada
 

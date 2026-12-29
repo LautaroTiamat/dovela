@@ -157,6 +157,13 @@ type Endpoint struct {
 	// POST or PATCH that is not NoIdempotency, a stream or a WebSocket. It
 	// only documents: HTTP_IDEMPOTENCY decides at run time.
 	IdempotencyKey bool `json:"idempotency_key,omitempty"`
+	// SimulationWarnings are the places that this endpoint reaches where the
+	// analyzer found database access that the unit of work does not cover
+	// (rules DOV501 and DOV502), as "file:line Func (rule)": a simulation
+	// does not roll back what that code writes. It is set only for a
+	// simulable endpoint and only informs: Simulable does not depend on it,
+	// and the runtime works without it.
+	SimulationWarnings []string `json:"simulation_warnings,omitempty"`
 }
 
 // Param is a path, query, header or cookie parameter.
@@ -443,6 +450,11 @@ type DepEdge struct {
 type Simulation struct {
 	Safe    bool     `json:"safe"`
 	Reasons []string `json:"reasons,omitempty"`
+	// Warnings are the places where the analyzer found database access that
+	// the unit of work does not cover and that leaves simulations on (rules
+	// DOV501 and DOV502), as "file:line Func (rule)". It is set only when
+	// Safe is true and only informs: the runtime works without it.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Decode parses a manifest of any supported schema version.

@@ -3,6 +3,7 @@ package analyzer
 import (
 	"go/ast"
 	"go/types"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -11,11 +12,12 @@ import (
 	"github.com/LautaroTiamat/dovela/internal/secretname"
 )
 
-// Security checks (rules DOV700 to DOV703). They look for common mistakes
-// that the type system cannot catch: endpoints that never ask who the caller
-// is, SQL built from text, secrets in responses and in logs. They are
-// heuristics, so they are warnings, and each one has a directive that says
-// "this one is fine" where a person decided so.
+// Security checks (rules DOV700 to DOV706, and DOV502). They look for common
+// mistakes that the type system cannot catch: endpoints that never ask who
+// the caller is, SQL built from text, secrets in responses and in logs,
+// cookies that a replay or a page of another site gets wrong, error text sent
+// to the client. They are heuristics, so they are warnings, and each one has
+// a directive that says "this one is fine" where a person decided so.
 
 // checkSecurity runs the security checks.
 func (a *analysis) checkSecurity() {
@@ -24,6 +26,9 @@ func (a *analysis) checkSecurity() {
 	a.checkSQLText(fns)
 	a.checkResponseSecrets()
 	a.checkLogSecrets(fns)
+	a.checkForeignHandles(fns)
+	a.checkCookieRules()
+	a.checkErrorText(fns)
 }
 
 // sortedFuncs returns the functions of the layers with a body, by package
@@ -51,6 +56,11 @@ func (a *analysis) sortedFuncs() []*types.Func {
 // valid token (broken object-level authorization, or IDOR). Endpoints that
 // accept only API keys are not reported: an API key identifies a trusted
 // service, not a user who owns some resources and not others.
+//
+// An endpoint without path parameters addresses a resource too when a query
+// parameter or a top-level field of its body is named like an identifier
+// (GET /orders?customer_id=, POST /transfers {"account_id": ...}): it is
+// reported in the same way, with those inputs in the message.
 func (a *analysis) checkObjectAccess() {
 	memo := map[*types.Func]bool{}
 	for _, r := range a.routes {
@@ -59,6 +69,9 @@ func (a *analysis) checkObjectAccess() {
 			continue
 		}
 		params := pathParams(ep.Path)
+		if len(params) == 0 {
+			params = r.identifierInputs()
+		}
 		if len(params) == 0 || a.readsCaller(r.Method, memo) {
 			continue
 		}
@@ -66,6 +79,187 @@ func (a *analysis) checkObjectAccess() {
 			"load the resource by its ID and the caller (dovela.PrincipalFrom) and answer 404 when it is not theirs; mark the handler //dovela:shared if every caller may access every resource",
 			"%s %s addresses a resource by %s but never checks who the caller is", ep.Method, ep.Path, strings.Join(params, ", "))
 	}
+}
+
+// identifierInputs returns the inputs of r, other than path parameters, that
+// are named like the identifier of a resource: its query parameters, and the
+// top-level fields of its JSON body, also those of embedded structs. Each is
+// written as the message of DOV700 names it, in the order of the input.
+func (r *Route) identifierInputs() []string {
+	if r.Input == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range r.Input.Fields {
+		switch {
+		case f.Source == InQuery:
+			if identifierName(f.Param) && holdsIdentifier(f.Type) {
+				out = append(out, "the query parameter "+f.Param)
+			}
+		case f.Source == InBody && !f.Upload:
+			st, ok := deref(f.Type).Underlying().(*types.Struct)
+			if !ok {
+				continue // a list, a map or a basic value has no named fields
+			}
+			for _, name := range bodyIdentifiers(st, map[*types.Struct]bool{}) {
+				out = append(out, "the body field "+name)
+			}
+		}
+	}
+	return out
+}
+
+// bodyIdentifiers returns the JSON names of the fields of st, a body struct,
+// that are named like an identifier, by their JSON name or their Go name:
+// its own exported fields and those that encoding/json promotes from its
+// embedded structs. Fields of nested structs are not top-level fields.
+func bodyIdentifiers(st *types.Struct, open map[*types.Struct]bool) []string {
+	if open[st] {
+		return nil
+	}
+	open[st] = true
+	defer delete(open, st)
+	var out []string
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		name, opts, _ := strings.Cut(reflect.StructTag(st.Tag(i)).Get("json"), ",")
+		if name == "-" && opts == "" {
+			continue
+		}
+		if f.Embedded() && name == "" {
+			if es, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
+				out = append(out, bodyIdentifiers(es, open)...)
+				continue
+			}
+		}
+		if !f.Exported() || !holdsIdentifier(f.Type()) {
+			continue
+		}
+		if name == "" {
+			name = f.Name()
+		}
+		if identifierName(name) || identifierName(f.Name()) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// notIdentifiers are the words that, before "id", name a position in a list
+// or a value of tracing, not a resource: after_id, last_id, request_id.
+var notIdentifiers = map[string]bool{
+	"after": true, "before": true, "since": true, "until": true, "last": true, "first": true,
+	"max": true, "min": true, "start": true, "end": true, "cursor": true, "page": true,
+	"request": true, "trace": true, "span": true, "correlation": true,
+}
+
+// identifierName reports whether the name of a parameter or of a field is
+// that of the identifier of a resource: its last word is id, ids, uuid or
+// uuids (customer_id, accountID, IDs, order-uuid), and the word before it
+// is not one of notIdentifiers.
+func identifierName(name string) bool {
+	// nameWords reads the s of IDs as the start of a word.
+	for _, plural := range []string{"IDs", "UUIDs"} {
+		if rest, ok := strings.CutSuffix(name, plural); ok {
+			name = rest + strings.ToLower(plural)
+		}
+	}
+	words := nameWords(name)
+	n := len(words)
+	if n == 0 {
+		return false
+	}
+	switch words[n-1] {
+	case "id", "ids", "uuid", "uuids":
+		return n == 1 || !notIdentifiers[words[n-2]]
+	}
+	return false
+}
+
+// holdsIdentifier reports whether a value of type t, or the elements of a
+// list of it, can be an identifier: not a boolean (include_ids) or a decimal
+// number.
+func holdsIdentifier(t types.Type) bool {
+	t = deref(t)
+	switch x := types.Unalias(t).Underlying().(type) {
+	case *types.Slice:
+		t = deref(x.Elem())
+	case *types.Array:
+		if b, ok := types.Unalias(x.Elem()).Underlying().(*types.Basic); !ok || b.Kind() != types.Byte && b.Kind() != types.Uint8 {
+			t = deref(x.Elem())
+		}
+	}
+	b, ok := types.Unalias(t).Underlying().(*types.Basic)
+	return !ok || b.Info()&(types.IsBoolean|types.IsFloat|types.IsComplex) == 0
+}
+
+// thrownAway returns the identifiers of body that name the function of a
+// call whose results are all dropped: the call is a statement of its own,
+// the call of a go or a defer statement, or the only value of an assignment
+// to blank identifiers, and the function it names has results. Such a call
+// decides nothing: _ = s.owns(ctx, id) checks no one. A call that keeps a
+// result, as in u, _ := s.current(ctx), is not in the set, because the value
+// that is kept can carry the caller; neither is the call of a function
+// without results, which can only panic or record.
+func thrownAway(info *types.Info, body ast.Node) map[*ast.Ident]bool {
+	var out map[*ast.Ident]bool
+	add := func(e ast.Expr) {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		fn := namedFunc(info, call.Fun)
+		if fn == nil || fn.Type().(*types.Signature).Results().Len() == 0 {
+			return
+		}
+		if id := calleeIdent(call.Fun); id != nil {
+			if out == nil {
+				out = map[*ast.Ident]bool{}
+			}
+			out[id] = true
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ExprStmt:
+			add(x.X)
+		case *ast.GoStmt:
+			add(x.Call)
+		case *ast.DeferStmt:
+			add(x.Call)
+		case *ast.AssignStmt:
+			if len(x.Rhs) != 1 {
+				break
+			}
+			for _, l := range x.Lhs {
+				if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
+					return true
+				}
+			}
+			add(x.Rhs[0])
+		}
+		return true
+	})
+	return out
+}
+
+// calleeIdent returns the identifier that names the function in the callee
+// expression of a call, as namedFunc reads it: f, pkg.F, x.M, f[T].
+func calleeIdent(e ast.Expr) *ast.Ident {
+	e = ast.Unparen(e)
+	switch x := e.(type) {
+	case *ast.IndexExpr:
+		e = ast.Unparen(x.X)
+	case *ast.IndexListExpr:
+		e = ast.Unparen(x.X)
+	}
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x
+	case *ast.SelectorExpr:
+		return x.Sel
+	}
+	return nil
 }
 
 // pathParams returns the wildcards of a route path, as "{id}".
@@ -81,7 +275,8 @@ func pathParams(path string) []string {
 }
 
 // readsCaller reports whether fn, or a function it calls, uses the caller of
-// the request: dovela.PrincipalFrom or a value of type dovela.Principal.
+// the request: dovela.PrincipalFrom or a value of type dovela.Principal. A
+// call whose results are all thrown away is not followed (see thrownAway).
 // Calls are followed into the layers (interface calls to every
 // implementation) and, for the module's packages outside the layers, whose
 // code is not loaded, a package that imports Dovela is assumed to read it.
@@ -98,6 +293,7 @@ func (a *analysis) readsCaller(fn *types.Func, memo map[*types.Func]bool) bool {
 	}
 	info := fd.pkg.TypesInfo
 	found := false
+	thrown := thrownAway(info, fd.decl.Body)
 	ast.Inspect(fd.decl.Body, func(n ast.Node) bool {
 		if found {
 			return false
@@ -107,6 +303,10 @@ func (a *analysis) readsCaller(fn *types.Func, memo map[*types.Func]bool) bool {
 			obj := info.Uses[x]
 			if found = isPrincipalUse(obj); found {
 				return false
+			}
+			if thrown[x] {
+				// A check whose results are all dropped decides nothing.
+				return true
 			}
 			// Called here, or passed on to be called: uow.WithinTx(ctx, s.check).
 			if f, ok := obj.(*types.Func); ok {

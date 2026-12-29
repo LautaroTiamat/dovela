@@ -80,15 +80,17 @@ func isQueryInterface(t types.Type) bool {
 // checkSQLUnitOfWork verifies that outbound adapters run statements only
 // through sqldovela.Conn(ctx, db): a method of *sql.DB that runs statements,
 // or a *sql.DB handed over as a query handle (queries.New(r.db) of sqlc),
-// ignores the request's transaction.
+// ignores the request's transaction (DOV500). The same access in a function
+// of another layer is a warning (DOV501), which leaves simulations on.
 func (a *analysis) checkSQLUnitOfWork() {
 	if a.cfg.Simulation.Disabled || !a.usesSQL {
 		return
 	}
 	for fn, fd := range a.funcs {
-		if a.layer(fn) != model.LayerOutbound || fd.decl.Body == nil {
+		if fd.decl.Body == nil {
 			continue
 		}
+		outbound := a.layer(fn) == model.LayerOutbound
 		info := fd.pkg.TypesInfo
 		// Parameters of non-method helpers (func migrate(db *sql.DB)) are the
 		// caller's responsibility, as with GORM: every call that passes a
@@ -117,13 +119,22 @@ func (a *analysis) checkSQLUnitOfWork() {
 			return true
 		}
 		reported := map[token.Pos]bool{}
-		report := func(at ast.Node) {
+		// unsafeAt gives DOV500 with hint in an outbound adapter, and DOV501
+		// with the hint outside in any other layer.
+		unsafeAt := func(at ast.Node, hint, outside string) {
 			if reported[at.Pos()] {
 				return
 			}
 			reported[at.Pos()] = true
-			a.d.errorf(at.Pos(), "DOV500", "start every query with sqldovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
+			if !outbound {
+				a.outsideLayer(at.Pos(), fn, outside)
+				return
+			}
+			a.d.errorf(at.Pos(), "DOV500", hint, "%s queries the database without the request context's transaction", fn.FullName())
 			a.unsafeDB = append(a.unsafeDB, a.source(at.Pos())+" "+fn.Name())
+		}
+		report := func(at ast.Node) {
+			unsafeAt(at, "start every query with sqldovela.Conn(ctx, r.db) so it joins the request's unit of work", outsideLayerHint)
 		}
 		// handOver reports e, a *sql.DB, when it becomes a value of type to.
 		handOver := func(e ast.Expr, to types.Type) {
@@ -148,10 +159,9 @@ func (a *analysis) checkSQLUnitOfWork() {
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				callee := calleeOf(info, x)
-				if pickTx(callee, sqlDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) && !reported[x.Pos()] {
-					reported[x.Pos()] = true
-					a.d.errorf(x.Pos(), "DOV500", "pass the request's ctx (or a context derived from it) to sqldovela."+callee.Name()+": the context picks the transaction, so context.Background() leaves it", "%s queries the database without the request context's transaction", fn.FullName())
-					a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+				if pickTx(callee, sqlDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) {
+					hint := "pass the request's ctx (or a context derived from it) to sqldovela." + callee.Name() + ": the context picks the transaction, so context.Background() leaves it"
+					unsafeAt(x, hint, hint)
 				}
 				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sqlRunners[sel.Sel.Name] {
 					if _, isMethod := info.Selections[sel]; isMethod && unsafe(sel.X) || embeddedHandle(info, sel, isSQLDB) {

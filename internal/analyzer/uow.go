@@ -1,13 +1,17 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
+	"sort"
 	"strings"
 )
 
-// Shared by the unit-of-work checks of GORM and database/sql (rule DOV500).
+// Shared by the unit-of-work checks of GORM and database/sql (rules DOV500
+// and DOV501).
 // A database access joins the request's transaction only if the handle comes
 // from Conn(ctx, db) with the request's context: Conn picks the transaction
 // from the context, so with context.Background() it picks none.
@@ -141,4 +145,89 @@ func returnsContext(t types.Type) bool {
 		return false
 	}
 	return t != nil && isContext(t)
+}
+
+// outsideUse is one place that DOV501 or DOV502 reports: database access
+// that the unit of work does not cover, in a function of the layers. Unlike
+// the places of DOV500, these do not turn simulations off: neither rule
+// proves that the code writes, or that an endpoint reaches it. The manifest
+// names them, so that the docs console can say where a simulation is not
+// covered.
+type outsideUse struct {
+	pos  token.Pos
+	fn   *types.Func
+	rule string
+}
+
+// outsideLayerHint is the hint of DOV501 for a query on a raw handle.
+const outsideLayerHint = "move the query to an outbound adapter behind a port and start it with gormdovela.Conn(ctx, db) (or sqldovela.Conn), so it joins the request's unit of work; a simulation does not roll back what this code writes"
+
+// outsideLayer reports DOV501 at pos: fn, a function outside the outbound
+// layer, queries the database without the request's transaction.
+func (a *analysis) outsideLayer(pos token.Pos, fn *types.Func, hint string) {
+	a.d.warnf(pos, "DOV501", hint, "%s queries the database outside the outbound layer, without the request context's transaction", fn.FullName())
+	a.noteOutside(pos, fn, "DOV501")
+}
+
+// maxOutsidePerEndpoint bounds the places that one endpoint lists.
+const maxOutsidePerEndpoint = 10
+
+// noteOutside records a place that rule reports in fn.
+func (a *analysis) noteOutside(pos token.Pos, fn *types.Func, rule string) {
+	a.outsideDB = append(a.outsideDB, outsideUse{pos: pos, fn: fn, rule: rule})
+}
+
+// outsideText is the entry of the manifest for u: "file:line Func (rule)".
+func (a *analysis) outsideText(u outsideUse) string {
+	return a.source(u.pos) + " " + u.fn.Name() + " (" + u.rule + ")"
+}
+
+// outsideWarnings returns every recorded place, sorted and without repeats.
+func (a *analysis) outsideWarnings() []string {
+	var out []string
+	for _, u := range a.outsideDB {
+		out = append(out, a.outsideText(u))
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// outsideFor returns the recorded places that the endpoint of r reaches: those
+// of its handler and of every function found from it through the callees
+// that reachesDB walks. At most maxOutsidePerEndpoint are listed, and then
+// how many more there are.
+func (a *analysis) outsideFor(r *Route) []string {
+	if len(a.outsideDB) == 0 {
+		return nil
+	}
+	seen := map[*types.Func]bool{}
+	stack := []*types.Func{r.Method.Origin()}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[f] {
+			continue
+		}
+		seen[f] = true
+		if _, ok := a.calleesMemo[f]; !ok {
+			a.direct(f)
+		}
+		for _, c := range a.calleesMemo[f] {
+			if c = c.Origin(); !seen[c] {
+				stack = append(stack, c)
+			}
+		}
+	}
+	var out []string
+	for _, u := range a.outsideDB {
+		if seen[u.fn] {
+			out = append(out, a.outsideText(u))
+		}
+	}
+	sort.Strings(out)
+	out = slices.Compact(out)
+	if n := len(out) - maxOutsidePerEndpoint; n > 0 {
+		out = append(out[:maxOutsidePerEndpoint:maxOutsidePerEndpoint], fmt.Sprintf("and %d more", n))
+	}
+	return out
 }
