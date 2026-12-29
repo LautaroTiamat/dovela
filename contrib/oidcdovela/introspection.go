@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,12 @@ import (
 // fixed and its capacity is split: the tokens the provider accepted in the
 // last minutes (known tokens) have slots and a failure count of their own,
 // which callers without a valid token can never take.
+//
+// What the split cannot give is more capacity at the provider: every token
+// seen for the first time costs it a request, and a provider that limits the
+// requests of the service answers 429 to known tokens as well once the limit
+// is reached. So a 429 stops the tokens seen for the first time, for the time
+// the provider asks for, and they come back one request at a time.
 const (
 	// defaultIntrospectionCache is OIDC_INTROSPECTION_CACHE when it is zero.
 	defaultIntrospectionCache = 10 * time.Second
@@ -62,12 +69,40 @@ const (
 	introUnknownWait    = time.Second
 	introUnknownWaiters = 256
 	// introFailures consecutive failed requests of one kind (known or
-	// unknown tokens) stop the requests of that kind, except one probe every
-	// introProbeEvery.
-	introFailures   = 5
-	introProbeEvery = time.Second
+	// unknown tokens) stop the requests of that kind. Then one request at a
+	// time is made (a probe), the next one introProbeEvery after a probe
+	// that failed, until introReopenAnswers probes in a row got an answer.
+	introFailures      = 5
+	introProbeEvery    = time.Second
+	introReopenAnswers = 3
+	// A 429 stops the requests for unknown tokens for the Retry-After of the
+	// answer, kept between introMinPause and introMaxPause, or for
+	// introLimitedPause when the answer has none. A 429 that comes less than
+	// introLimitedMemory after such a pause ended doubles the next one, up
+	// to introMaxPause.
+	introMinPause      = time.Second
+	introMaxPause      = time.Minute
+	introLimitedPause  = 5 * time.Second
+	introLimitedMemory = time.Minute
 	// introLogEvery is the least time between two warnings about failures.
 	introLogEvery = time.Minute
+)
+
+// What a request that got no answer says about the endpoint.
+const (
+	// faultToken: nothing. The endpoint answered, but not about this token:
+	// a 4xx other than the ones below, a redirect, a body over
+	// introMaxResponse or one that is not an answer. Whoever sends the token
+	// can cause each of them (a string that the provider, or what stands in
+	// front of it, refuses to read), so they never count against the
+	// endpoint: only that token gets 503.
+	faultToken = iota + 1
+	// faultEndpoint: it is in trouble. A request that could not be sent or
+	// read, a timeout, a 5xx, or a 401 or 403 (the credentials of the
+	// service were refused).
+	faultEndpoint
+	// faultLimited: it limits the requests of the service (a 429).
+	faultLimited
 )
 
 // The two kinds of tokens that are asked about.
@@ -107,8 +142,14 @@ type introspector struct {
 	busy map[string]struct{}
 	// waiting holds the unknown tokens that wait for a turn, oldest first.
 	waiting list.List // of *introWaiter
-	breaker [2]introBreaker
-	logged  time.Time // the last warning about a failure
+	gate    [2]introGate
+	// limitedUntil is the end of the last pause that a 429 asked for and
+	// limitedFor its length, for the next one.
+	limitedUntil time.Time
+	limitedFor   time.Duration
+	// logged holds the last warning about a failure of the endpoint, and
+	// about a token that got no answer.
+	logged [2]time.Time
 }
 
 type introAccepted struct {
@@ -132,42 +173,122 @@ type introFlight struct {
 // introWaiter is an unknown token that waits for a turn.
 type introWaiter struct {
 	key   string        // its client address
-	ready chan struct{} // closed, under mu, when the turn is given
+	ready chan struct{} // closed, under mu, when the turn is given or refused
+	gone  bool          // set before ready is closed: the turn was refused
 	elem  *list.Element
 }
 
-// introBreaker counts the consecutive failed requests of one kind.
-type introBreaker struct {
-	failures int
-	probed   time.Time // when it opened, or the last probe
+// introGate is the fail-fast of one kind of tokens. Closed, it counts the
+// consecutive failed requests. Open, it lets no request through before
+// until, and then one at a time (a probe), until introReopenAnswers probes in
+// a row got an answer. One answer does not close it: the requests that
+// waited behind it would all go at once to an endpoint that has just come
+// back.
+type introGate struct {
+	failures int       // closed: the consecutive failed requests
+	open     bool      // requests are stopped, except the probes
+	until    time.Time // open: no probe before
+	probing  bool      // open: a probe is in flight
+	good     int       // open: the probes answered in a row
 }
 
-// allow reports whether a request may be made at now. When the breaker is
-// open it allows one probe every introProbeEvery.
-func (b *introBreaker) allow(now time.Time) bool {
-	if b.failures < introFailures {
-		return true
+// allow reports whether a request may be made at now (ok), and whether it is
+// a probe: the request that made it clears probing when it ends.
+func (g *introGate) allow(now time.Time) (probe, ok bool) {
+	if !g.open {
+		return false, true
 	}
-	if now.Sub(b.probed) >= introProbeEvery {
-		b.probed = now
-		return true
+	if g.probing || now.Before(g.until) {
+		return false, false
 	}
-	return false
+	g.probing = true
+	return true, true
 }
 
-func (b *introBreaker) fail(now time.Time) {
-	if b.failures < introFailures {
-		if b.failures++; b.failures == introFailures {
-			b.probed = now
+// answered records a request that got an answer at now. While the gate is
+// open only the answers to probes count, and not during a pause that began
+// after the probe left: the others are of requests sent before.
+func (g *introGate) answered(now time.Time, probe bool) {
+	switch {
+	case !g.open:
+		g.failures = 0
+	case probe && !now.Before(g.until):
+		if g.good++; g.good >= introReopenAnswers {
+			*g = introGate{}
 		}
 	}
 }
 
-// open opens the breaker at once.
-func (b *introBreaker) open(now time.Time) {
-	if b.failures < introFailures {
-		b.failures, b.probed = introFailures, now
+// failed records a failed request that counts against the endpoint.
+func (g *introGate) failed(now time.Time, probe bool) {
+	switch {
+	case !g.open:
+		if g.failures++; g.failures >= introFailures {
+			g.shut(now.Add(introProbeEvery))
+		}
+	case probe:
+		g.shut(now.Add(introProbeEvery))
 	}
+}
+
+// shut opens the gate, or keeps it open, with no probe before until.
+func (g *introGate) shut(until time.Time) {
+	g.open, g.good = true, 0
+	if until.After(g.until) {
+		g.until = until
+	}
+}
+
+// limited records a 429 received at now: the provider limits the requests of
+// the service, and the tokens nobody vouched for are the ones that stop.
+// pause is the Retry-After of the answer, or zero. mu must be held.
+func (in *introspector) limited(now time.Time, pause time.Duration) {
+	if pause <= 0 {
+		pause = introLimitedPause
+	}
+	pause = min(max(pause, introMinPause), introMaxPause)
+	switch {
+	case now.Before(in.limitedUntil):
+		// Already stopped: the answer is to a request sent before, or for a
+		// known token. The pause is not shortened.
+		in.limitedFor = max(in.limitedFor, pause)
+	case now.Sub(in.limitedUntil) < introLimitedMemory && !in.limitedUntil.IsZero():
+		// Limited again soon after the requests came back: whatever sends
+		// the tokens is still there.
+		in.limitedFor = min(max(pause, 2*in.limitedFor), introMaxPause)
+		pause = in.limitedFor
+	default:
+		in.limitedFor = pause
+	}
+	if until := now.Add(pause); until.After(in.limitedUntil) {
+		in.limitedUntil = until
+	}
+	in.gate[kindUnknown].shut(in.limitedUntil)
+}
+
+// retryAfter reads the Retry-After header of a response: seconds, or a date
+// (RFC 9110). It returns zero when there is none or it cannot be read, and
+// at least one nanosecond otherwise. The caller bounds the result.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	var d time.Duration
+	if strings.Trim(v, "0123456789") == "" {
+		if len(v) > 9 {
+			return 1 << 62 // more seconds than a duration holds
+		}
+		n, _ := strconv.Atoi(v)
+		d = time.Duration(n) * time.Second
+	} else {
+		at, err := http.ParseTime(v)
+		if err != nil {
+			return 0
+		}
+		d = at.Sub(now)
+	}
+	return max(d, time.Nanosecond)
 }
 
 func newIntrospector(v *Verifier) *introspector {
@@ -273,18 +394,30 @@ func (v *Verifier) introspect(ctx context.Context, token string) (dovela.Princip
 				delete(in.knownAt, d)
 			}
 		}
-		if !in.breaker[kind].allow(now) {
+		g := &in.gate[kind]
+		probe, ok := g.allow(now)
+		if !ok {
+			err := errors.New("introspection: the endpoint is failing and was not asked")
+			if kind == kindUnknown && now.Before(in.limitedUntil) {
+				err = errors.New("introspection: the endpoint limits the requests (429) and is not asked about tokens seen for the first time for now")
+			}
 			in.mu.Unlock()
-			return dovela.Principal{}, unavailable(errors.New("introspection: the endpoint is failing and was not asked"))
+			return dovela.Principal{}, unavailable(err)
 		}
 		var key string
 		var w *introWaiter
 		if kind == kindUnknown {
 			key = in.addr(ctx)
 			if !in.take(key) {
-				if in.waiting.Len() >= introUnknownWaiters {
+				// A probe does not wait: while it did, no other could go.
+				if probe || in.waiting.Len() >= introUnknownWaiters {
+					err := errors.New("introspection: too many tokens seen for the first time are waiting")
+					if probe {
+						g.probing = false
+						err = errors.New("introspection: no free request slot")
+					}
 					in.mu.Unlock()
-					return dovela.Principal{}, unavailable(errors.New("introspection: too many tokens seen for the first time are waiting"))
+					return dovela.Principal{}, unavailable(err)
 				}
 				w = &introWaiter{key: key, ready: make(chan struct{})}
 				w.elem = in.waiting.PushBack(w)
@@ -294,7 +427,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (dovela.Princip
 		in.flights[d] = f
 		// The request outlives the call that started it: others with the
 		// same token wait for it.
-		go in.run(context.WithoutCancel(ctx), f, d, token, kind, key, w)
+		go in.run(context.WithoutCancel(ctx), f, d, token, kind, probe, key, w)
 	}
 	in.mu.Unlock()
 	select {
@@ -316,6 +449,16 @@ func (in *introspector) take(key string) bool {
 	}
 	in.busy[key] = struct{}{}
 	return true
+}
+
+// dismiss answers the unknown tokens that wait for a turn, without one: the
+// requests for unknown tokens have been stopped. mu must be held.
+func (in *introspector) dismiss() {
+	for e := in.waiting.Front(); e != nil; e = in.waiting.Front() {
+		w := in.waiting.Remove(e).(*introWaiter)
+		w.gone = true
+		close(w.ready)
+	}
 }
 
 // leave returns the slot of the address key and gives the turn to the
@@ -351,15 +494,15 @@ func (in *introspector) enter(ctx context.Context, kind int, w *introWaiter) boo
 	defer t.Stop()
 	select {
 	case <-w.ready:
-		return true
+		return !w.gone
 	case <-t.C:
 	case <-ctx.Done():
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	select {
-	case <-w.ready: // given while this side gave up
-		return true
+	case <-w.ready: // given, or refused, while this side gave up
+		return !w.gone
 	default:
 	}
 	in.waiting.Remove(w.elem)
@@ -368,14 +511,15 @@ func (in *introspector) enter(ctx context.Context, kind int, w *introWaiter) boo
 
 // run asks the endpoint about one token, within OIDC_HTTP_TIMEOUT, the wait
 // for a slot included, and records the outcome.
-func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token string, kind int, key string, w *introWaiter) {
+func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token string, kind int, probe bool, key string, w *introWaiter) {
 	v := in.v
 	ctx, cancel := context.WithTimeout(ctx, v.s.HTTPTimeout)
 	defer cancel()
 
 	var (
 		body   []byte
-		status int
+		fault  int           // what a failed request says about the endpoint
+		pause  time.Duration // the Retry-After of a 429
 		err    error
 		asked  bool
 		claims map[string]any
@@ -383,7 +527,7 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 	)
 	if in.enter(ctx, kind, w) {
 		asked = true
-		body, status, err = in.ask(ctx, token)
+		body, fault, pause, err = in.ask(ctx, token)
 		if err == nil {
 			// A JSON object with a boolean active is an answer; anything
 			// else is a failed request.
@@ -391,7 +535,7 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 				claims = nil
 			}
 			if _, ok := claims["active"].(bool); !ok {
-				err = errors.New("introspection: the response is not a JSON object with a boolean active")
+				fault, err = faultToken, errors.New("introspection: the response is not a JSON object with a boolean active")
 			}
 		}
 		if err == nil {
@@ -406,20 +550,30 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 	now := v.now()
 	var warn bool
 	in.mu.Lock()
+	g := &in.gate[kind]
+	if probe {
+		g.probing = false
+	}
 	switch {
 	case !asked:
 	case err != nil:
-		in.breaker[kind].fail(now)
-		if status == http.StatusTooManyRequests {
-			// The provider has too much load: the tokens nobody vouched
-			// for are refused first.
-			in.breaker[kindUnknown].open(now)
+		// A failure that the token itself may have caused says nothing
+		// about the endpoint: it neither counts nor ends a count.
+		if fault != faultToken {
+			g.failed(now, probe)
 		}
-		if warn = now.Sub(in.logged) >= introLogEvery || in.logged.IsZero(); warn {
-			in.logged = now
+		if fault == faultLimited {
+			in.limited(now, pause)
+		}
+		which := 0
+		if fault == faultToken {
+			which = 1
+		}
+		if warn = now.Sub(in.logged[which]) >= introLogEvery || in.logged[which].IsZero(); warn {
+			in.logged[which] = now
 		}
 	default:
-		in.breaker[kind].failures = 0
+		g.answered(now, probe)
 		if reason != "" {
 			in.refuse(d, reason, now)
 		} else {
@@ -427,6 +581,11 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 		}
 	}
 	delete(in.flights, d)
+	if in.gate[kindUnknown].open {
+		// Before the slot is returned: no turn is given while they are
+		// stopped.
+		in.dismiss()
+	}
 	if asked && kind == kindUnknown {
 		in.leave(key)
 	}
@@ -435,7 +594,11 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 		<-in.known
 	}
 
-	if warn {
+	switch {
+	case !warn:
+	case fault == faultToken:
+		v.log.Warn("oidcdovela: the introspection endpoint gave no answer about a token; the request that carries it gets 503", "tokens", kindNames[kind], "error", err)
+	default:
 		v.log.Warn("oidcdovela: token introspection failed; tokens that are not cached get 503", "tokens", kindNames[kind], "error", err)
 	}
 	switch {
@@ -450,13 +613,15 @@ func (in *introspector) run(ctx context.Context, f *introFlight, d digest, token
 }
 
 // ask sends the token to the endpoint and returns the body of a 200
-// response of at most introMaxResponse bytes.
-func (in *introspector) ask(ctx context.Context, token string) ([]byte, int, error) {
+// response of at most introMaxResponse bytes. Otherwise it returns an error
+// with what the failure says about the endpoint (faultToken, faultEndpoint
+// or faultLimited) and, for a 429, its Retry-After.
+func (in *introspector) ask(ctx context.Context, token string) ([]byte, int, time.Duration, error) {
 	s := in.v.s
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.IntrospectionURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, 0, errors.New("introspection: the request cannot be built")
+		return nil, faultEndpoint, 0, errors.New("introspection: the request cannot be built")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -466,22 +631,29 @@ func (in *introspector) ask(ctx context.Context, token string) ([]byte, int, err
 	}
 	resp, err := in.client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("introspection: %w", err)
+		return nil, faultEndpoint, 0, fmt.Errorf("introspection: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if code := resp.StatusCode; code != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, introMaxResponse))
-		return nil, resp.StatusCode, fmt.Errorf("introspection: the endpoint answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		err := fmt.Errorf("introspection: the endpoint answered %d %s", code, http.StatusText(code))
+		switch {
+		case code == http.StatusTooManyRequests:
+			return nil, faultLimited, retryAfter(resp.Header, in.v.now()), err
+		case code >= 500 || code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return nil, faultEndpoint, 0, err
+		}
+		return nil, faultToken, 0, err
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, introMaxResponse+1))
 	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("introspection: %w", err)
+		return nil, faultEndpoint, 0, fmt.Errorf("introspection: %w", err)
 	}
 	if len(body) > introMaxResponse {
-		return nil, resp.StatusCode, errors.New("introspection: response larger than 64 KiB")
+		return nil, faultToken, 0, errors.New("introspection: response larger than 64 KiB")
 	}
 	// A copy of its exact size: the bytes may be kept, and are counted.
-	return bytes.Clone(body), resp.StatusCode, nil
+	return bytes.Clone(body), 0, 0, nil
 }
 
 // principalOf decodes an answer of the endpoint and returns its caller,

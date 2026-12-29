@@ -3,6 +3,7 @@ package oidcdovela
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,46 +205,78 @@ func TestTokenSourceRefusesBadAnswers(t *testing.T) {
 	p := newProvider(t)
 	now := time.Now()
 	expired := p.token(t, "rsa-1", "JWT", p.claims(now, func(m map[string]any) { m["exp"] = now.Add(-time.Minute).Unix() }))
+	ending := p.token(t, "rsa-1", "JWT", p.claims(now, func(m map[string]any) { m["exp"] = float64(now.UnixNano())/1e9 + 0.5 }))
+	basic := base64.StdEncoding.EncodeToString([]byte(svcClient + ":" + svcSecret))
+	// What the errors below show of the endpoint's answer: the status, and
+	// the error code when it has the form of one and repeats nothing of the
+	// credentials.
+	const prefix = "oidcdovela: token endpoint: "
+	const notBearer = prefix + "the token type is not bearer"
+	const unauthorized = prefix + "401 Unauthorized"
 	cases := map[string]struct {
 		status int
 		answer any
-		want   string
+		want   string // the whole error when it starts with prefix, or a part of it
 	}{
-		"token type mac":           {200, map[string]any{"access_token": "t", "token_type": "mac", "expires_in": 300}, `token type "mac", want bearer`},
-		"token type DPoP":          {200, map[string]any{"access_token": "t", "token_type": "DPoP"}, "want bearer"},
-		"token type as a number":   {200, map[string]any{"access_token": "t", "token_type": 1}, "want bearer"},
-		"no token":                 {200, map[string]any{"token_type": "Bearer", "expires_in": 300}, "the response has no access_token"},
-		"empty token":              {200, map[string]any{"access_token": ""}, "the response has no access_token"},
-		"token as a number":        {200, map[string]any{"access_token": 7}, "the response has no access_token"},
-		"token with a space":       {200, map[string]any{"access_token": "abc def"}, "not a bearer token"},
-		"token with CR LF":         {200, map[string]any{"access_token": "abc\r\nX-Injected: 1"}, "not a bearer token"},
-		"token with a quote":       {200, map[string]any{"access_token": `abc"def`}, "not a bearer token"},
-		"token that is not ASCII":  {200, map[string]any{"access_token": "abcé"}, "not a bearer token"},
-		"token over 8 KiB":         {200, map[string]any{"access_token": strings.Repeat("a", 8<<10+1)}, "larger than 8 KiB"},
-		"expires_in zero":          {200, map[string]any{"access_token": "t", "expires_in": 0}, "expires_in is not a positive number"},
-		"expires_in negative":      {200, map[string]any{"access_token": "t", "expires_in": -5}, "expires_in is not a positive number"},
-		"expires_in as text":       {200, map[string]any{"access_token": "t", "expires_in": "soon"}, "expires_in is not a positive number"},
-		"expires_in as 1e3 text":   {200, map[string]any{"access_token": "t", "expires_in": "1e3"}, "expires_in is not a positive number"},
-		"expires_in as a boolean":  {200, map[string]any{"access_token": "t", "expires_in": true}, "expires_in is not a positive number"},
-		"a JWT already expired":    {200, map[string]any{"access_token": expired}, "already expired"},
-		"not an object":            {200, []any{"access_token"}, "the response is not a JSON object"},
-		"a string":                 {200, "access_token", "the response is not a JSON object"},
-		"null":                     {200, nil, "the response is not a JSON object"},
-		"too large":                {200, map[string]any{"access_token": "t", "x": strings.Repeat("a", maxResponse)}, "response larger than 1 MiB"},
-		"400 invalid_client":       {400, map[string]any{"error": "invalid_client", "error_description": "bad " + svcSecret}, "oidcdovela: token endpoint: 400 Bad Request invalid_client"},
-		"401 without a body":       {401, nil, "oidcdovela: token endpoint: 401 Unauthorized"},
-		"500 with a strange error": {500, map[string]any{"error": "x\ny\"z"}, "oidcdovela: token endpoint: 500 Internal Server Error"},
-		"500 with a long error":    {500, map[string]any{"error": strings.Repeat("e", 5000)}, strings.Repeat("e", 100) + "…"},
-		"302":                      {302, map[string]any{"access_token": "t"}, "oidcdovela: token endpoint: 302 Found"},
-		"204":                      {204, nil, "oidcdovela: token endpoint: 204 No Content"},
+		"token type mac":                  {200, map[string]any{"access_token": "t", "token_type": "mac", "expires_in": 300}, notBearer},
+		"token type DPoP":                 {200, map[string]any{"access_token": "t", "token_type": "DPoP"}, notBearer},
+		"token type as a number":          {200, map[string]any{"access_token": "t", "token_type": 1}, notBearer},
+		"token type with the secret":      {200, map[string]any{"access_token": "t", "token_type": svcSecret}, notBearer},
+		"token type with the Basic value": {200, map[string]any{"access_token": "t", "token_type": "Basic " + basic}, notBearer},
+		"no token":                        {200, map[string]any{"token_type": "Bearer", "expires_in": 300}, "the response has no access_token"},
+		"empty token":                     {200, map[string]any{"access_token": ""}, "the response has no access_token"},
+		"token as a number":               {200, map[string]any{"access_token": 7}, "the response has no access_token"},
+		"token with a space":              {200, map[string]any{"access_token": "abc def"}, "not a bearer token"},
+		"token with CR LF":                {200, map[string]any{"access_token": "abc\r\nX-Injected: 1"}, "not a bearer token"},
+		"token with a quote":              {200, map[string]any{"access_token": `abc"def`}, "not a bearer token"},
+		"token that is not ASCII":         {200, map[string]any{"access_token": "abcé"}, "not a bearer token"},
+		"token over 8 KiB":                {200, map[string]any{"access_token": strings.Repeat("a", 8<<10+1)}, "larger than 8 KiB"},
+		"expires_in zero":                 {200, map[string]any{"access_token": "t", "expires_in": 0}, "expires_in is not a positive number"},
+		"expires_in negative":             {200, map[string]any{"access_token": "t", "expires_in": -5}, "expires_in is not a positive number"},
+		"expires_in as text":              {200, map[string]any{"access_token": "t", "expires_in": "soon"}, "expires_in is not a positive number"},
+		"expires_in as 1e3 text":          {200, map[string]any{"access_token": "t", "expires_in": "1e3"}, "expires_in is not a positive number"},
+		"expires_in as a boolean":         {200, map[string]any{"access_token": "t", "expires_in": true}, "expires_in is not a positive number"},
+		"expires_in under a nanosecond":   {200, map[string]any{"access_token": "t", "expires_in": 1e-12}, prefix + "the access token lasts less than a second"},
+		"expires_in of half a second":     {200, map[string]any{"access_token": "t", "expires_in": 0.5}, prefix + "the access token lasts less than a second"},
+		"a JWT already expired":           {200, map[string]any{"access_token": expired}, "already expired"},
+		"a JWT about to expire":           {200, map[string]any{"access_token": ending}, prefix + "the access token lasts less than a second"},
+		"not an object":                   {200, []any{"access_token"}, "the response is not a JSON object"},
+		"a string":                        {200, "access_token", "the response is not a JSON object"},
+		"null":                            {200, nil, "the response is not a JSON object"},
+		"too large":                       {200, map[string]any{"access_token": "t", "x": strings.Repeat("a", maxResponse)}, "response larger than 1 MiB"},
+		"400 invalid_client":              {400, map[string]any{"error": "invalid_client", "error_description": "bad " + svcSecret, "error_uri": "https://x.example/" + svcSecret}, prefix + "400 Bad Request invalid_client"},
+		"400 with a code of a provider":   {400, map[string]any{"error": "AADSTS7000215.invalid-client_secret"}, prefix + "400 Bad Request AADSTS7000215.invalid-client_secret"},
+		"401 without a body":              {401, nil, unauthorized},
+		"500 with a strange error":        {500, map[string]any{"error": "x\ny\"z"}, prefix + "500 Internal Server Error"},
+		"500 with a long error":           {500, map[string]any{"error": strings.Repeat("e", 5000)}, prefix + "500 Internal Server Error"},
+		"500 with a code of 64 bytes":     {500, map[string]any{"error": strings.Repeat("e", 64)}, prefix + "500 Internal Server Error " + strings.Repeat("e", 64)},
+		"500 with a code of 65 bytes":     {500, map[string]any{"error": strings.Repeat("e", 65)}, prefix + "500 Internal Server Error"},
+		"error as a sentence":             {401, map[string]any{"error": "invalid client"}, unauthorized},
+		"error as a number":               {401, map[string]any{"error": 7}, unauthorized},
+		// An endpoint, or a proxy in front of it, that repeats what it
+		// received must not put the secret in the error or in the log.
+		"error with the secret":                 {401, map[string]any{"error": svcSecret}, unauthorized},
+		"error with the secret in a sentence":   {401, map[string]any{"error": "invalid secret " + svcSecret}, unauthorized},
+		"error with the secret in capitals":     {401, map[string]any{"error": strings.ToUpper(svcSecret)}, unauthorized},
+		"error with the secret in a code":       {401, map[string]any{"error": "bad_secret." + svcSecret + ".x"}, unauthorized},
+		"error with the start of the secret":    {401, map[string]any{"error": "bad_secret_" + svcSecret[:8]}, unauthorized},
+		"error with the end of the secret":      {401, map[string]any{"error": svcSecret[len(svcSecret)-8:] + "_refused"}, unauthorized},
+		"error that is a piece of the secret":   {401, map[string]any{"error": svcSecret[2:7]}, unauthorized},
+		"error with the Basic value":            {401, map[string]any{"error": basic}, unauthorized},
+		"error with a piece of the Basic value": {401, map[string]any{"error": "auth_" + strings.Trim(basic, "=")[4:24]}, unauthorized},
+		"302":                                   {302, map[string]any{"access_token": "t"}, prefix + "302 Found"},
+		"204":                                   {204, nil, prefix + "204 No Content"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			issuing(p, func(int) (int, any) { return tc.status, tc.answer })
 			ts, _, logs := tokenSource(t, p, nil)
 			tok, err := ts.Token(context.Background())
-			if err == nil || tok != "" || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), "oidcdovela: token endpoint: ") {
+			if err == nil || tok != "" || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), prefix) {
 				t.Fatalf("%q %v, want %q", tok, err, tc.want)
+			}
+			if strings.HasPrefix(tc.want, prefix) && err.Error() != tc.want {
+				t.Fatalf("the error is %q, want exactly %q", err, tc.want)
 			}
 			if len(err.Error()) > 400 || strings.ContainsAny(err.Error(), "\r\n") {
 				t.Errorf("the error is not bounded or has a line break: %q", err)
@@ -251,8 +284,8 @@ func TestTokenSourceRefusesBadAnswers(t *testing.T) {
 			if h, err := ts.Credentials(context.Background()); err == nil || h != nil {
 				t.Errorf("credentials after a bad answer: %v", h)
 			}
-			for _, secret := range []string{svcSecret, expired, "abc def"} {
-				if strings.Contains(err.Error(), secret) || strings.Contains(logs.String(), secret) {
+			for _, secret := range []string{svcSecret, svcSecret[:8], svcSecret[len(svcSecret)-8:], strings.ToLower(basic), strings.ToLower(basic[4:24]), expired, ending, "abc def"} {
+				if strings.Contains(strings.ToLower(err.Error()), secret) || strings.Contains(strings.ToLower(logs.String()), secret) {
 					t.Errorf("the error or the log shows %q: %v %s", truncate(secret), err, logs)
 				}
 			}

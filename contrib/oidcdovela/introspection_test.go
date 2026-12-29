@@ -48,9 +48,10 @@ type introEndpoint struct {
 	most     atomic.Int32 // the most requests in flight at once
 	release  chan struct{}
 
-	mu     sync.Mutex
-	seen   []introRequest
-	answer func(e *introEndpoint, r *http.Request, token string) (int, string)
+	mu         sync.Mutex
+	seen       []introRequest
+	answer     func(e *introEndpoint, r *http.Request, token string) (int, string)
+	retryAfter string // the Retry-After header of the 429 answers; "" for none
 }
 
 func newIntroEndpoint(t *testing.T) *introEndpoint {
@@ -81,6 +82,14 @@ func newIntroEndpoint(t *testing.T) *introEndpoint {
 			status, body = fn(e, r, req.token)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if status == http.StatusTooManyRequests {
+			e.mu.Lock()
+			after := e.retryAfter
+			e.mu.Unlock()
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}))
@@ -112,6 +121,13 @@ func (e *introEndpoint) hang(r *http.Request) {
 	case <-e.release:
 	case <-r.Context().Done():
 	}
+}
+
+// limit sets the Retry-After header of the 429 answers.
+func (e *introEndpoint) limit(retryAfter string) {
+	e.mu.Lock()
+	e.retryAfter = retryAfter
+	e.mu.Unlock()
 }
 
 func (e *introEndpoint) requests() []introRequest {
@@ -366,24 +382,30 @@ func TestIntrospectionDoesNotFollowRedirects(t *testing.T) {
 func TestIntrospectionFailures(t *testing.T) {
 	p := newProvider(t)
 	big := `{"active":true,"sub":"user-1","aud":"shop-api","x":"` + strings.Repeat("a", introMaxResponse) + `"}`
+	// The names that start with "endpoint" are failures of the endpoint;
+	// the others may be the answer to one token only.
 	cases := map[string]func(e *introEndpoint, r *http.Request, token string) (int, string){
-		"500":       func(*introEndpoint, *http.Request, string) (int, string) { return 500, `{"active":true}` },
-		"401":       func(*introEndpoint, *http.Request, string) (int, string) { return 401, `{"error":"invalid_client"}` },
-		"403":       func(*introEndpoint, *http.Request, string) (int, string) { return 403, `{}` },
-		"204":       func(*introEndpoint, *http.Request, string) (int, string) { return 204, `` },
-		"too large": func(*introEndpoint, *http.Request, string) (int, string) { return 200, big },
-		"not json":  func(*introEndpoint, *http.Request, string) (int, string) { return 200, `<html>` },
-		"empty":     func(*introEndpoint, *http.Request, string) (int, string) { return 200, `` },
-		"null":      func(*introEndpoint, *http.Request, string) (int, string) { return 200, `null` },
-		"array":     func(*introEndpoint, *http.Request, string) (int, string) { return 200, `[{"active":true}]` },
-		"no active": func(*introEndpoint, *http.Request, string) (int, string) { return 200, `{"sub":"user-1"}` },
+		"endpoint 500": func(*introEndpoint, *http.Request, string) (int, string) { return 500, `{"active":true}` },
+		"endpoint 401": func(*introEndpoint, *http.Request, string) (int, string) {
+			return 401, `{"error":"invalid_client"}`
+		},
+		"endpoint 403": func(*introEndpoint, *http.Request, string) (int, string) { return 403, `{}` },
+		"endpoint 429": func(*introEndpoint, *http.Request, string) (int, string) { return 429, `{}` },
+		"400":          func(*introEndpoint, *http.Request, string) (int, string) { return 400, `{"error":"invalid_request"}` },
+		"204":          func(*introEndpoint, *http.Request, string) (int, string) { return 204, `` },
+		"too large":    func(*introEndpoint, *http.Request, string) (int, string) { return 200, big },
+		"not json":     func(*introEndpoint, *http.Request, string) (int, string) { return 200, `<html>` },
+		"empty":        func(*introEndpoint, *http.Request, string) (int, string) { return 200, `` },
+		"null":         func(*introEndpoint, *http.Request, string) (int, string) { return 200, `null` },
+		"array":        func(*introEndpoint, *http.Request, string) (int, string) { return 200, `[{"active":true}]` },
+		"no active":    func(*introEndpoint, *http.Request, string) (int, string) { return 200, `{"sub":"user-1"}` },
 		"active as text": func(*introEndpoint, *http.Request, string) (int, string) {
 			return 200, `{"active":"true","sub":"user-1","aud":"shop-api"}`
 		},
 		"active as 1": func(*introEndpoint, *http.Request, string) (int, string) {
 			return 200, `{"active":1,"sub":"user-1","aud":"shop-api"}`
 		},
-		"hang": func(e *introEndpoint, r *http.Request, _ string) (int, string) {
+		"endpoint hangs": func(e *introEndpoint, r *http.Request, _ string) (int, string) {
 			e.hang(r)
 			return 200, `{"active":true}`
 		},
@@ -404,13 +426,25 @@ func TestIntrospectionFailures(t *testing.T) {
 			if strings.Contains(err.Error(), "good-1") || strings.Contains(err.Error(), introSecret) || strings.Contains(logs.String(), "good-1") || strings.Contains(logs.String(), introSecret) {
 				t.Errorf("the token or the secret is shown: %v %s", err, logs)
 			}
-			if !strings.Contains(logs.String(), "token introspection failed") || !strings.Contains(logs.String(), `"tokens":"unknown"`) {
-				t.Errorf("the failure was not logged: %s", logs)
+			// Only a failure of the endpoint counts towards the fail-fast.
+			message, counted := "gave no answer about a token", 0
+			if strings.HasPrefix(name, "endpoint") {
+				message, counted = "token introspection failed", 1
+			}
+			if strings.Count(logs.String(), "oidcdovela:") != 1 || !strings.Contains(logs.String(), message) || !strings.Contains(logs.String(), `"tokens":"unknown"`) {
+				t.Errorf("the failure was not logged as %q: %s", message, logs)
+			}
+			v.intro.mu.Lock()
+			failures := v.intro.gate[kindUnknown].failures
+			v.intro.mu.Unlock()
+			if failures != counted {
+				t.Errorf("%d failures of the endpoint counted, want %d", failures, counted)
 			}
 			// Nothing was cached: the next call asks again and, with the
 			// endpoint back, the token is accepted.
 			e.open()
 			e.set(accepting(p, c))
+			c.add(introLimitedPause) // past the pause of the 429
 			if _, err := v.Verify(context.Background(), "good-1"); err != nil {
 				t.Errorf("after recovery: %v", err)
 			}
@@ -1126,7 +1160,7 @@ func TestKnownTokensHaveTwentyFourSlots(t *testing.T) {
 	if _, err := v2.Verify(context.Background(), "good-1"); !isUnavailable(err) {
 		t.Errorf("no slot within the timeout: %v", err)
 	}
-	if e.hits.Load() != hits || v2.intro.breaker[kindKnown].failures != 0 {
+	if e.hits.Load() != hits || v2.intro.gate[kindKnown].failures != 0 {
 		t.Errorf("a request was made, or a failure counted, without a slot")
 	}
 }
@@ -1155,9 +1189,10 @@ func TestIntrospectionFailFast(t *testing.T) {
 					t.Fatalf("failure %d: %v", i, err)
 				}
 			}
-			want := int32(1 + 5)
+			want, pause := int32(1+5), introProbeEvery
 			if status == 429 {
-				want = 1 + 1 // the first 429 already stopped the requests
+				// The first 429 already stopped the requests, for longer.
+				want, pause = 1+1, introLimitedPause
 			}
 			if e.hits.Load() != want {
 				t.Fatalf("%d requests, want %d", e.hits.Load(), want)
@@ -1170,16 +1205,21 @@ func TestIntrospectionFailFast(t *testing.T) {
 			if _, err := v.Verify(context.Background(), "good-known"); err != nil || e.hits.Load() != want+1 {
 				t.Errorf("a known token while unknown ones fail: %v", err)
 			}
-			// One probe a second.
-			c.add(introProbeEvery)
+			// Nothing before the pause ends, then one probe.
+			c.add(pause - time.Millisecond)
+			_, _ = v.Verify(context.Background(), "new-w")
+			if e.hits.Load() != want+1 {
+				t.Errorf("%d requests before the pause ended, want none", e.hits.Load()-want-1)
+			}
+			c.add(time.Millisecond)
 			_, _ = v.Verify(context.Background(), "new-y")
 			_, _ = v.Verify(context.Background(), "new-z")
 			if e.hits.Load() != want+2 {
-				t.Errorf("%d requests after a second, want one probe", e.hits.Load()-want-1)
+				t.Errorf("%d requests after the pause, want one probe", e.hits.Load()-want-1)
 			}
-			// A well-formed answer, even a refusal, closes it.
+			// Answers, even refusals, close it.
 			e.set(accepting(p, c))
-			c.add(introProbeEvery)
+			c.add(2 * pause)
 			if _, err := v.Verify(context.Background(), "bad-probe"); err == nil || isUnavailable(err) {
 				t.Errorf("the probe: %v", err)
 			}

@@ -58,8 +58,16 @@ const (
 	tokenGrace = 5 * time.Second
 	// tokenDefaultLife is the lifetime of a token whose answer names none.
 	tokenDefaultLife = time.Minute
-	// tokenMaxLife bounds the lifetime read from an answer.
+	// tokenMaxLife bounds the lifetime read from an answer, and tokenMinLife
+	// is the shortest one accepted: a token that ends sooner would be asked
+	// for again with every call.
 	tokenMaxLife = 365 * 24 * time.Hour
+	tokenMinLife = time.Second
+	// maxErrorCode bounds the error code of the endpoint that an error
+	// message shows, and echoWindow is the shortest piece of the client's
+	// credentials that keeps a code out of it.
+	maxErrorCode = 64
+	echoWindow   = 8
 	// tokenRetry is how long the endpoint is left alone after a failure.
 	tokenRetry = time.Second
 	// tokenLogEvery is the least time between two warnings about failures.
@@ -142,6 +150,10 @@ type TokenSource struct {
 	c      ClientSettings
 	issuer string // whose discovery document names the endpoint; "" with OIDC_TOKEN_URL
 	scope  string // the scope parameter
+	// sent holds what the request carries of the secret, in lower case: the
+	// secret, its form-encoded value and the value of the Basic scheme. No
+	// text of the endpoint that repeats one of them is shown.
+	sent []string
 
 	mu         sync.Mutex
 	inflight   *tokenFlight // the request in progress; nil if none
@@ -205,7 +217,13 @@ func NewTokenSource(s Settings, c ClientSettings, opts ...Option) (*TokenSource,
 	// The secret goes to the token endpoint and nowhere else.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	names, _ := c.scopeNames()
-	return &TokenSource{v: v, client: &client, c: c, issuer: issuer, scope: strings.Join(names, " ")}, nil
+	// RFC 6749 §2.3.1: both are form-encoded before Basic encoding.
+	id, secret := url.QueryEscape(c.ClientID), url.QueryEscape(c.ClientSecret)
+	sent := []string{c.ClientSecret, secret, base64.StdEncoding.EncodeToString([]byte(id + ":" + secret))}
+	for i, s := range sent {
+		sent[i] = strings.ToLower(s)
+	}
+	return &TokenSource{v: v, client: &client, c: c, issuer: issuer, scope: strings.Join(names, " "), sent: sent}, nil
 }
 
 // Credentials returns the header "Authorization: Bearer <token>". It has
@@ -301,13 +319,16 @@ func (t *TokenSource) refresh(ctx context.Context, fl *tokenFlight) {
 	close(fl.done)
 }
 
+// tokenFailure is an error of the token source. Its text never holds the
+// secret or a token.
+func tokenFailure(format string, args ...any) (string, time.Duration, error) {
+	return "", 0, fmt.Errorf("oidcdovela: token endpoint: "+format, args...)
+}
+
 // fetch asks the token endpoint for a token with the client credentials
-// grant and returns it with its lifetime. Its errors never hold the secret
-// or a token.
+// grant and returns it with its lifetime.
 func (t *TokenSource) fetch(ctx context.Context, start time.Time) (string, time.Duration, error) {
-	fail := func(format string, args ...any) (string, time.Duration, error) {
-		return "", 0, fmt.Errorf("oidcdovela: token endpoint: "+format, args...)
-	}
+	fail := tokenFailure
 	endpoint, err := t.endpoint(ctx)
 	if err != nil {
 		return fail("%w", err)
@@ -339,20 +360,33 @@ func (t *TokenSource) fetch(ctx context.Context, start time.Time) (string, time.
 	if len(body) > maxResponse {
 		return fail("response larger than 1 MiB")
 	}
+	return t.read(resp.StatusCode, body, start)
+}
+
+// read returns the token of an answer of the token endpoint, and its
+// lifetime, for a request sent at start.
+//
+// Nothing that the endpoint wrote goes into an error as it came: an endpoint,
+// or a proxy in front of it, that repeats what it received would put the
+// secret in the logs of the service. Of a refusal only the status and the
+// error code are shown (errorCode); error_description, error_uri and the
+// value of token_type never are.
+func (t *TokenSource) read(status int, body []byte, start time.Time) (string, time.Duration, error) {
+	fail := tokenFailure
 	var out map[string]any
 	if json.Unmarshal(body, &out) != nil {
 		out = nil
 	}
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		code, _ := out["error"].(string)
-		return fail("%s", strings.TrimSpace(fmt.Sprintf("%d %s %s", resp.StatusCode, http.StatusText(resp.StatusCode), errorCode(code))))
+		return fail("%s", strings.TrimSpace(fmt.Sprintf("%d %s %s", status, http.StatusText(status), t.errorCode(code))))
 	}
 	if out == nil {
 		return fail("the response is not a JSON object")
 	}
 	if tt, ok := out["token_type"]; ok {
 		if s, _ := tt.(string); !strings.EqualFold(s, "bearer") {
-			return fail("token type %q, want bearer", errorCode(s))
+			return fail("the token type is not bearer")
 		}
 	}
 	tok, _ := out["access_token"].(string)
@@ -377,6 +411,9 @@ func (t *TokenSource) fetch(ctx context.Context, start time.Time) (string, time.
 		if life = lifetime(exp - float64(start.UnixNano())/float64(time.Second)); life <= 0 {
 			return fail("the access token is already expired")
 		}
+	}
+	if life < tokenMinLife {
+		return fail("the access token lasts less than a second")
 	}
 	return tok, life, nil
 }
@@ -477,14 +514,37 @@ func jwtExpiry(token string) (float64, bool) {
 	return *claims.Exp, true
 }
 
-// errorCode returns a code of the provider (the error member of RFC 6749
-// §5.2) for an error message: its printable ASCII without quotes or
-// backslashes, bounded. Anything else is left out.
-func errorCode(code string) string {
-	if !printable(code, true) || strings.ContainsAny(code, `"\`) {
+// errorCode returns the error member of a refusal (RFC 6749 §5.2) for an
+// error message, or "" when it does not have the form of an error code:
+// letters, digits, '_', '.' and '-', at most maxErrorCode bytes. The codes of
+// the RFC and the ones providers add have that form; a sentence does not.
+//
+// A value of that form that repeats the credentials of the client is left
+// out as well, whatever the case of its letters: one that contains
+// echoWindow bytes in a row of the secret, of its form-encoded value or of
+// the value of the Basic scheme (or all of one that is shorter), and one
+// that is itself a piece of them.
+func (t *TokenSource) errorCode(code string) string {
+	if code == "" || len(code) > maxErrorCode {
 		return ""
 	}
-	return truncate(code)
+	for i := 0; i < len(code); i++ {
+		if c := code[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return ""
+		}
+	}
+	lower := strings.ToLower(code)
+	for _, s := range t.sent {
+		if strings.Contains(s, lower) {
+			return ""
+		}
+		for i := 0; i+min(echoWindow, len(s)) <= len(s); i++ {
+			if strings.Contains(lower, s[i:i+min(echoWindow, len(s))]) {
+				return ""
+			}
+		}
+	}
+	return code
 }
 
 // token68 reports whether t has the token68 syntax of RFC 9110, the one of

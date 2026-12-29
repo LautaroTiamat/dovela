@@ -554,6 +554,8 @@ func TestExtraIssuersCheck(t *testing.T) {
 	const formES = "OIDC_EXTRA_ISSUERS: cada emisor es una URL de 255 bytes como máximo, sin '#', que aparece una sola vez y es distinta de OIDC_ISSUER"
 	const url = "OIDC_EXTRA_ISSUERS must be an absolute http(s) URL without credentials, query or fragment"
 	const urlES = "OIDC_EXTRA_ISSUERS debe ser una URL http(s) absoluta, sin credenciales, query ni fragmento"
+	const twin = "OIDC_EXTRA_ISSUERS: two issuers, OIDC_ISSUER included, are the same provider written in two ways (capital letters in the scheme or the host, the default port, or a '/' at the end); keep the one that its tokens carry in iss"
+	const twinES = "OIDC_EXTRA_ISSUERS: dos emisores, incluido OIDC_ISSUER, son el mismo proveedor escrito de dos formas (mayúsculas en el esquema o en el host, el puerto por defecto o una '/' al final); deja la que sus tokens llevan en iss"
 	cases := map[string]struct {
 		list   []string
 		env    string
@@ -571,6 +573,16 @@ func TestExtraIssuersCheck(t *testing.T) {
 		"query":              {[]string{"https://b.example/?tenant=1"}, "", url, urlES},
 		"relative":           {[]string{"b.example"}, "", url, urlES},
 		"not a URL":          {[]string{"not a url"}, "", url, urlES},
+		// The same provider written in another way: of the two, only one
+		// could ever load keys.
+		"OIDC_ISSUER with a final slash": {[]string{"https://idp.example.com/realms/a/"}, "", twin, twinES},
+		"OIDC_ISSUER with two slashes":   {[]string{"https://idp.example.com/realms/a//"}, "production", twin, twinES},
+		"OIDC_ISSUER with another case":  {[]string{"https://IDP.Example.com/realms/a"}, "", twin, twinES},
+		"OIDC_ISSUER with the port":      {[]string{"https://idp.example.com:443/realms/a"}, "", twin, twinES},
+		"two entries, one with a slash":  {[]string{"https://b.example", "https://c.example", "https://b.example/"}, "", twin, twinES},
+		"two entries in another case":    {[]string{"https://b.example/x", "https://B.EXAMPLE/x"}, "", twin, twinES},
+		"two entries, one with the port": {[]string{"http://b.example:80/x", "http://b.example/x"}, "", twin, twinES},
+		"three ways to write one issuer": {[]string{"https://b.example/", "https://b.example", "https://B.example"}, "", twin, twinES},
 	}
 	for name, tc := range cases {
 		s := base
@@ -595,6 +607,49 @@ func TestExtraIssuersCheck(t *testing.T) {
 	s.ExtraIssuers = []string{"x", "y", "z", "x"}
 	if err := s.Check(dovela.Settings{}); strings.Count(err.Error(), "absolute http(s) URL") != 1 || strings.Count(err.Error(), "listed once") != 1 {
 		t.Errorf("repeated messages: %v", err)
+	}
+	s.ExtraIssuers = []string{"https://b.example/", "https://b.example", "https://B.example", "https://idp.example.com/realms/a/"}
+	if err := s.Check(dovela.Settings{}); strings.Count(err.Error(), "written in two ways") != 1 || strings.Contains(err.Error(), "listed once") {
+		t.Errorf("repeated messages: %v", err)
+	}
+	// An issuer listed twice in the same way is reported as that, not as two
+	// ways to write it.
+	s.ExtraIssuers = []string{"https://b.example", "https://b.example"}
+	if err := s.Check(dovela.Settings{}); !strings.Contains(err.Error(), "listed once") || strings.Contains(err.Error(), "written in two ways") {
+		t.Errorf("listed twice: %v", err)
+	}
+	// Different providers that look alike are accepted: the path keeps its
+	// case, and another port or scheme is another address.
+	s.ExtraIssuers = []string{
+		"https://idp.example.com/realms/A", "https://idp.example.com/realms/a/b", "https://idp.example.com:8443/realms/a",
+		"http://idp.example.com/realms/a", "https://idp.example.com", "https://idp.example.com:80/realms/a", "https://idp.example.org/realms/a",
+	}
+	if err := s.Check(dovela.Settings{}); err != nil {
+		t.Errorf("issuers that are not the same provider: %v", err)
+	}
+	// The rule is about the list. OIDC_ISSUER alone is never looked at, in
+	// whatever way it is written, as in v1.2.0.
+	for _, iss := range []string{"https://IDP.example.com:443/realms/a/", "https://idp.example.com//"} {
+		alone := Settings{Issuer: iss, Audience: []string{"a"}}.withDefaults()
+		if err := alone.Check(dovela.Settings{Env: "production"}); err != nil {
+			t.Errorf("OIDC_ISSUER %q without a list: %v", iss, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"https://a.example":           "https://a.example",
+		"https://a.example/":          "https://a.example",
+		"HTTPS://A.Example:443//":     "https://a.example",
+		"http://a.example:80/x/":      "http://a.example/x",
+		"https://a.example:80/x":      "https://a.example:80/x",
+		"https://a.example/X":         "https://a.example/X",
+		"https://[2001:DB8::1]:443/x": "https://[2001:db8::1]/x",
+		"https://a.example/a%2Fb/":    "https://a.example/a%2Fb",
+		"not a url":                   "not a url",
+		"":                            "",
+	} {
+		if got := sameProvider(in); got != want {
+			t.Errorf("sameProvider(%q) = %q, want %q", in, got, want)
+		}
 	}
 	// http is fine outside production, as for OIDC_ISSUER.
 	s.ExtraIssuers = []string{"http://localhost:8081/realms/dev"}
@@ -641,5 +696,185 @@ func TestIntrospectionWithExtraIssuers(t *testing.T) {
 	}
 	if fetches(b) != 2 {
 		t.Errorf("the extra issuer was asked %d times, want 2", fetches(b))
+	}
+}
+
+// An extra issuer whose keys never loaded holds requests only during its
+// first attempt. The replica stays ready while that issuer is down, so after
+// an attempt has failed the tokens that name it get 503 at once, except the
+// one that starts the next attempt, every minRefresh. Without that, anyone
+// could hold requests for OIDC_HTTP_TIMEOUT each with a forged token.
+func TestExtraIssuerThatHangsHoldsRequestsOnlyOnce(t *testing.T) {
+	a, c := newProvider(t), newProvider(t)
+	c.hang.Store(true)
+	v, clk, logs := several(t, a, func(s *Settings) { s.HTTPTimeout = 1500 * time.Millisecond }, c)
+	verify := func(ctx context.Context, p *provider) (time.Duration, error) {
+		tok := p.token(t, "rsa-1", "JWT", p.claims(clk.now(), nil))
+		start := time.Now()
+		_, err := v.Verify(ctx, tok)
+		return time.Since(start), err
+	}
+	// The first attempt: its callers wait for it.
+	if d, err := verify(context.Background(), c); !isUnavailable(err) || d < time.Second {
+		t.Fatalf("the first token of an issuer that hangs: %v after %v", err, d)
+	}
+	if err := v.Ready(context.Background()); err != nil {
+		t.Fatalf("not ready: %v", err)
+	}
+	// Before the next attempt is due nobody waits, as for any issuer.
+	if d, err := verify(context.Background(), c); !isUnavailable(err) || d > 700*time.Millisecond {
+		t.Fatalf("a token before the next attempt is due: %v after %v", err, d)
+	}
+	// When it is due, one caller starts it and waits for it; the others do
+	// not, whether they come with it or while it is in flight.
+	for round := range 2 {
+		clk.add(minRefresh + time.Second)
+		took := make([]time.Duration, 50)
+		errs := make([]error, 50)
+		var wg sync.WaitGroup
+		for i := range took {
+			wg.Go(func() { took[i], errs[i] = verify(context.Background(), c) })
+		}
+		eventually(t, "the attempt", func() bool {
+			ik := v.extra[c.srv.URL]
+			ik.mu.RLock()
+			defer ik.mu.RUnlock()
+			return ik.inflight != nil
+		})
+		if d, err := verify(context.Background(), c); !isUnavailable(err) || d > 700*time.Millisecond {
+			t.Errorf("round %d: a token while the attempt is in flight: %v after %v", round, err, d)
+		}
+		if d, err := verify(context.Background(), a); err != nil || d > 700*time.Millisecond {
+			t.Errorf("round %d: a token of OIDC_ISSUER meanwhile: %v after %v", round, err, d)
+		}
+		wg.Wait()
+		waited := 0
+		for i := range took {
+			if !isUnavailable(errs[i]) {
+				t.Fatalf("round %d, token %d of the issuer that hangs: %v", round, i, errs[i])
+			}
+			if took[i] > 700*time.Millisecond {
+				waited++
+			}
+		}
+		if waited > 1 {
+			t.Errorf("round %d: %d of 50 tokens waited for the issuer that hangs, want the one that started the attempt", round, waited)
+		}
+		// One attempt for the first token and one for each round, whatever
+		// the number of tokens.
+		waitExtra(v)
+		if n := strings.Count(logs.String(), "cannot fetch the provider's keys"); n != 2+round {
+			t.Errorf("round %d: %d attempts, want %d", round, n, 2+round)
+		}
+	}
+	// When the issuer is back, the next attempt loads its keys.
+	c.hang.Store(false)
+	clk.add(minRefresh + time.Second)
+	tok := c.token(t, "rsa-1", "JWT", c.claims(clk.now(), nil))
+	if pr, err := v.Verify(context.Background(), tok); err != nil || pr.Subject != c.srv.URL+"#user-1" {
+		t.Errorf("after the issuer came back: %v", err)
+	}
+
+	// OIDC_ISSUER is as in v1.2.0: without its keys the replica is not
+	// ready, and a caller waits for the fetch in flight until its own
+	// deadline, also after an attempt that failed.
+	m := newProvider(t)
+	m.hang.Store(true)
+	v2, clk2, _ := verifier(t, m, func(s *Settings) { s.HTTPTimeout = time.Second })
+	mTok := m.token(t, "rsa-1", "JWT", m.claims(clk2.now(), nil))
+	if _, err := v2.Verify(context.Background(), mTok); !isUnavailable(err) {
+		t.Fatal(err)
+	}
+	clk2.add(minRefresh + time.Second)
+	starter := make(chan error, 1)
+	go func() { _, err := v2.Verify(context.Background(), mTok); starter <- err }()
+	eventually(t, "the next attempt of OIDC_ISSUER", func() bool {
+		v2.mu.RLock()
+		defer v2.mu.RUnlock()
+		return v2.inflight != nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := v2.Verify(ctx, mTok); !isUnavailable(err) || time.Since(start) < 250*time.Millisecond {
+		t.Errorf("a token of OIDC_ISSUER while its fetch is in flight: %v after %v", err, time.Since(start))
+	}
+	if err := <-starter; !isUnavailable(err) {
+		t.Errorf("the token of OIDC_ISSUER that started the fetch: %v", err)
+	}
+	if v2.Ready(ctx) == nil {
+		t.Error("ready without the keys of OIDC_ISSUER")
+	}
+	m.hang.Store(false)
+	waitFetch(v2)
+}
+
+// waitExtra waits for the key fetches of the extra issuers that are in
+// flight.
+func waitExtra(v *Verifier) {
+	for _, ik := range v.extra {
+		ik.mu.RLock()
+		done := ik.inflight
+		ik.mu.RUnlock()
+		if done != nil {
+			<-done
+		}
+	}
+}
+
+// Principal.Subject, as the documentation states it: the subject claim alone
+// for a token of OIDC_ISSUER, and "<issuer>#<subject>" for a token of an
+// extra issuer. It follows that the provider whose subjects an application
+// has stored must stay OIDC_ISSUER: moving it to the list gives every one of
+// its users another subject, and gives the plain subjects to the users of
+// the provider that took its place.
+func TestSubjectFormatFollowsOIDCIssuer(t *testing.T) {
+	a, b := newProvider(t), newProvider(t)
+	subject := func(v *Verifier, clk *clock, p *provider, sub string) string {
+		t.Helper()
+		pr, err := v.Verify(context.Background(), p.token(t, "rsa-1", "JWT", p.claims(clk.now(), func(m map[string]any) { m["sub"] = sub })))
+		if err != nil {
+			t.Fatalf("sub %q: %v", sub, err)
+		}
+		return pr.Subject
+	}
+	// v1.2.0: one issuer.
+	v, clk, _ := verifier(t, a, nil)
+	if got := subject(v, clk, a, "user-1"); got != "user-1" {
+		t.Errorf("one issuer: %q", got)
+	}
+	// The new provider is added to the list: the stored subjects of a stay
+	// as they are, and the users of b are told apart.
+	v, clk, _ = several(t, a, nil, b)
+	if got := subject(v, clk, a, "user-1"); got != "user-1" {
+		t.Errorf("OIDC_ISSUER next to an extra issuer: %q", got)
+	}
+	if got, want := subject(v, clk, b, "user-1"), b.srv.URL+"#user-1"; got != want {
+		t.Errorf("an extra issuer: %q, want %q", got, want)
+	}
+	// The exact form: the issuer as it is written in the list, one "#", the
+	// subject claim unchanged.
+	if got, want := subject(v, clk, b, "auth0|abc#1 x"), b.srv.URL+"#auth0|abc#1 x"; got != want {
+		t.Errorf("an extra issuer: %q, want %q", got, want)
+	}
+	// The two providers change places: the subject of every user of both
+	// changes. This is why the documentation says not to do it.
+	v, clk, _ = several(t, b, nil, a)
+	if got, want := subject(v, clk, a, "user-1"), a.srv.URL+"#user-1"; got != want {
+		t.Errorf("the old provider moved to the list: %q, want %q", got, want)
+	}
+	if got := subject(v, clk, b, "user-1"); got != "user-1" {
+		t.Errorf("the new provider as OIDC_ISSUER: %q", got)
+	}
+	// A subject of OIDC_ISSUER with the form of a listed issuer's is refused
+	// while that issuer is listed, and accepted again once it is removed.
+	odd := b.srv.URL + "#user-1"
+	v, clk, _ = several(t, a, nil, b)
+	if _, err := v.Verify(context.Background(), a.token(t, "rsa-1", "JWT", a.claims(clk.now(), func(m map[string]any) { m["sub"] = odd }))); err == nil || !strings.Contains(err.Error(), "form of another issuer") {
+		t.Errorf("a subject with the form of a listed issuer's: %v", err)
+	}
+	v, clk, _ = verifier(t, a, nil)
+	if got := subject(v, clk, a, odd); got != odd {
+		t.Errorf("after the issuer was removed from the list: %q", got)
 	}
 }

@@ -449,6 +449,15 @@ func candidates(keys []jose.JSONWebKey, h jose.Header) []jose.JSONWebKey {
 // a provider that hangs never delays requests that cached keys can verify.
 // Callers that need the fetch (no keys yet, or an unknown key ID) wait for it
 // until ctx ends.
+//
+// An extra issuer without keys is the exception: its callers wait for the
+// first attempt only. The replica is ready while that issuer is down (see
+// Verifier.Ready), so once an attempt has failed, only the caller that
+// starts the next attempt waits for it (one every minRefresh) and the other
+// tokens that name the issuer are answered at once. Otherwise anyone could
+// hold requests for OIDC_HTTP_TIMEOUT each by naming an issuer that does not
+// answer. OIDC_ISSUER has no such state: without its keys the replica is not
+// ready.
 func (k *issuerKeys) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKey, error) {
 	now := k.v.now()
 	k.mu.Lock()
@@ -462,10 +471,14 @@ func (k *issuerKeys) keySet(ctx context.Context, refresh bool) ([]jose.JSONWebKe
 		}
 		return keys, nil
 	}
-	if done == nil {
+	started := done == nil
+	if started {
 		done = k.startFetch(ctx)
 	}
 	k.mu.Unlock()
+	if keys == nil && lastErr != nil && !started && k != &k.v.issuerKeys {
+		return nil, unavailable(lastErr)
+	}
 	if keys != nil && !refresh {
 		return keys, nil
 	}

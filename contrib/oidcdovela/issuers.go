@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -132,7 +133,10 @@ func (s Settings) checkExtraIssuers(production bool, msg func(en, sp string, arg
 		errs = append(errs, msg("OIDC_EXTRA_ISSUERS lists at most 16 issuers", "OIDC_EXTRA_ISSUERS admite 16 emisores como máximo"))
 	}
 	seen := map[string]bool{}
-	var form bool
+	var form, twin bool
+	// The provider of each issuer seen so far, OIDC_ISSUER first, and how
+	// it was written.
+	written := map[string]string{sameProvider(s.Issuer): s.Issuer}
 	for i, iss := range s.ExtraIssuers {
 		if err := checkURL("OIDC_EXTRA_ISSUERS", iss, production, msg); err != nil && !seen[err.Error()] {
 			seen[err.Error()] = true
@@ -140,10 +144,39 @@ func (s Settings) checkExtraIssuers(production bool, msg func(en, sp string, arg
 		}
 		if iss == "" || len(iss) > maxIssuerBytes || strings.Contains(iss, subjectSeparator) || iss == s.Issuer || slices.Contains(s.ExtraIssuers[:i], iss) {
 			form = true
+			continue
 		}
+		if other, ok := written[sameProvider(iss)]; ok && other != iss {
+			twin = true
+		}
+		written[sameProvider(iss)] = iss
 	}
 	if form {
 		errs = append(errs, msg("OIDC_EXTRA_ISSUERS: each issuer is a URL of at most 255 bytes without '#', listed once and different from OIDC_ISSUER", "OIDC_EXTRA_ISSUERS: cada emisor es una URL de 255 bytes como máximo, sin '#', que aparece una sola vez y es distinta de OIDC_ISSUER"))
 	}
+	if twin {
+		errs = append(errs, msg("OIDC_EXTRA_ISSUERS: two issuers, OIDC_ISSUER included, are the same provider written in two ways (capital letters in the scheme or the host, the default port, or a '/' at the end); keep the one that its tokens carry in iss", "OIDC_EXTRA_ISSUERS: dos emisores, incluido OIDC_ISSUER, son el mismo proveedor escrito de dos formas (mayúsculas en el esquema o en el host, el puerto por defecto o una '/' al final); deja la que sus tokens llevan en iss"))
+	}
 	return errs
+}
+
+// sameProvider returns iss without the differences of spelling that still
+// name the same provider: the case of the scheme and of the host, the
+// default port and the slashes at the end. Tokens are matched to an issuer
+// byte for byte, and so is the issuer of a discovery document, so of two
+// such spellings only one can ever load keys: the other would be an issuer
+// that is down for good. Check refuses the pair.
+func sameProvider(iss string) string {
+	u, err := url.Parse(iss)
+	if err != nil || u.Host == "" {
+		return iss
+	}
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	switch scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/")
 }

@@ -33,9 +33,11 @@
 // keys is followed. Redirects that would leave https are refused.
 //
 // More providers can be accepted with OIDC_EXTRA_ISSUERS (other realms or
-// tenants, the old provider during a migration): the issuer of a token is
+// tenants, a new provider during a migration): the issuer of a token is
 // chosen from its iss before any key is used, each issuer has its own keys,
 // and the subject of a token of an extra issuer is "<issuer>#<subject>".
+// Only the tokens of OIDC_ISSUER keep their subject as it is, so the
+// provider whose subjects the application has stored must stay OIDC_ISSUER.
 // WithTokenCheck adds a check of your own that every accepted token must
 // pass, such as a list of revoked tokens.
 //
@@ -77,12 +79,18 @@ type Settings struct {
 	// Issuer/.well-known/openid-configuration.
 	Issuer string `env:"OIDC_ISSUER"`
 	// ExtraIssuers are more providers whose tokens are accepted, comma
-	// separated: other realms or tenants, or the old provider during a
+	// separated: other realms or tenants, or a new provider during a
 	// migration. Each follows the rules of Issuer and is discovered at its own
 	// address. They share every other setting: each of them can issue a token
 	// with any audience and any scope this API accepts, so list only providers
-	// you trust as much as Issuer. The subject of their tokens is
-	// "<issuer>#<subject>"; tokens of Issuer keep theirs.
+	// you trust as much as Issuer.
+	//
+	// The subject of their tokens is "<issuer>#<subject>"; only the tokens of
+	// Issuer keep theirs. The provider whose subjects the application has
+	// stored must therefore stay Issuer: moving it to this list, with another
+	// provider as Issuer, changes the subject of the users of both. Two
+	// spellings of one provider (a final "/", the case of the host, the
+	// default port) are refused.
 	ExtraIssuers []string `env:"OIDC_EXTRA_ISSUERS"`
 	// Audience lists the accepted values of aud, comma separated; a token
 	// must name at least one. Required: it keeps tokens issued for other

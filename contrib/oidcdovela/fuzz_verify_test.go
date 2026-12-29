@@ -314,50 +314,75 @@ func FuzzIntrospectionResponse(f *testing.F) {
 }
 
 // Whatever the token endpoint answers, the token source returns either an
-// error of one line that shows no secret, or a token that can be written
-// into an Authorization header: the token68 characters, at most 8 KiB.
+// error of one line that shows nothing of the secret, or a token that can be
+// written into an Authorization header (the token68 characters, at most
+// 8 KiB) with a lifetime of at least a second.
+//
+// The answer is given to the function that reads it, not sent through an
+// HTTP client: a token source and a round trip for each input made this
+// target a hundred times slower than the others, too slow to find anything.
 func FuzzTokenEndpointResponse(f *testing.F) {
 	statuses := []int{200, 200, 200, 400, 401, 403, 429, 500, 503, 302, 204}
+	const id = "billing-service"
+	basic := base64.StdEncoding.EncodeToString([]byte(id + ":" + fuzzSecret))
 	for _, s := range []string{
 		`{"access_token":"abc","token_type":"Bearer","expires_in":300}`, `{"access_token":"abc","expires_in":"300"}`, `{"access_token":"abc"}`,
 		`{"access_token":"abc def"}`, `{"access_token":"abc\r\nX-Injected: 1"}`, `{"access_token":"abc","token_type":"mac"}`,
 		`{"access_token":"abc","expires_in":-1}`, `{"access_token":"abc","expires_in":1e400}`, `{"access_token":"abc","expires_in":null}`,
+		`{"access_token":"abc","expires_in":1e-12}`, `{"access_token":"abc","expires_in":0.999}`,
 		`{"access_token":["abc"]}`, `{"access_token":""}`, `{"error":"invalid_client","error_description":"x"}`, `{"error":"a\nb"}`, `{"error":7}`,
 		`{"access_token":"e30.e30.AAAA"}`, `{"access_token":"` + fuzzSegment(`{"alg":"ES256"}`) + "." + fuzzSegment(`{"exp":"soon"}`) + `.AAAA"}`,
 		`{"access_token":"` + fuzzSegment(`{"alg":"ES256"}`) + "." + fuzzSegment(`{"exp":1}`) + `.AAAA"}`,
 		`{"access_token":"` + fuzzSegment(`{"alg":"ES256"}`) + "." + fuzzSegment(`{"exp":1e400}`) + `.AAAA"}`,
+		// An endpoint that repeats what it received.
+		`{"error":"` + fuzzSecret + `"}`, `{"error":"invalid secret ` + fuzzSecret + `"}`, `{"error":"bad_` + fuzzSecret[:10] + `"}`,
+		`{"error":"` + strings.ToUpper(fuzzSecret) + `","error_description":"` + fuzzSecret + `","error_uri":"https://x.example/` + fuzzSecret + `"}`,
+		`{"error":"` + basic + `"}`, `{"error":"Basic ` + basic + `"}`, `{"error":"x.` + basic[8:24] + `"}`,
+		`{"access_token":"abc","token_type":"` + fuzzSecret + `"}`, `{"access_token":"abc","token_type":"Basic ` + basic + `"}`,
+		`{"access_token":"abc","expires_in":"` + fuzzSecret + `"}`, `{"` + fuzzSecret + `":"` + fuzzSecret + `"}`, fuzzSecret, `"` + fuzzSecret + `"`,
 		`[]`, `null`, ``, `{`, `"abc"`,
 	} {
 		for i := range 4 {
 			f.Add(uint8(i*3), []byte(s))
 		}
 	}
-	client := ClientSettings{ClientID: "billing-service", ClientSecret: fuzzSecret, TokenURL: "https://a.example/token"}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ts, err := NewTokenSource(Settings{}, ClientSettings{ClientID: id, ClientSecret: fuzzSecret, TokenURL: "https://a.example/token"}, WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		f.Fatal(err)
+	}
+	start := time.Unix(1_800_000_000, 0)
+	// What an error must not show of the secret: eight bytes of it in a row,
+	// or of the value of the Basic scheme, whatever the case of the letters.
+	var pieces []string
+	for _, s := range []string{strings.ToLower(fuzzSecret), strings.ToLower(basic)} {
+		for i := 0; i+echoWindow <= len(s); i++ {
+			pieces = append(pieces, s[i:i+echoWindow])
+		}
+	}
 	f.Fuzz(func(t *testing.T, status uint8, body []byte) {
 		code := statuses[int(status)%len(statuses)]
-		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) { return fuzzJSON(r, code, body), nil })
-		// A source of its own for each answer: it keeps the token it got.
-		ts, err := NewTokenSource(Settings{}, client, WithHTTPClient(&http.Client{Transport: transport}), WithLogger(log))
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, err := ts.Credentials(context.Background())
+		// read keeps nothing: one source serves every input.
+		tok, life, err := ts.read(code, body, start)
 		if err != nil {
 			text := err.Error()
-			if h != nil || strings.Contains(text, fuzzSecret) || len(text) > 500 {
-				t.Fatalf("status %d, %q: error %q", code, body, text)
+			if tok != "" || life != 0 || len(text) > 200 {
+				t.Fatalf("status %d, %q: %q %v, error %q", code, body, tok, life, text)
 			}
 			for i := 0; i < len(text); i++ {
-				if text[i] < 0x20 || text[i] == 0x7f {
-					t.Fatalf("status %d, %q: the error %q has a control character", code, body, text)
+				if text[i] < 0x20 || text[i] >= 0x7f {
+					t.Fatalf("status %d, %q: the error %q has a character that is not printable ASCII", code, body, text)
+				}
+			}
+			lower := strings.ToLower(text)
+			for _, piece := range pieces {
+				if strings.Contains(lower, piece) {
+					t.Fatalf("status %d, %q: the error %q shows %q of the secret", code, body, text, piece)
 				}
 			}
 			return
 		}
-		tok, isBearer := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
-		if code != http.StatusOK || !isBearer || len(h) != 1 || tok == "" || len(tok) > maxAccessToken || !token68(tok) {
-			t.Fatalf("status %d, %q: the header %q", code, body, h)
+		if code != http.StatusOK || tok == "" || len(tok) > maxAccessToken || !token68(tok) || life < tokenMinLife || life > tokenMaxLife {
+			t.Fatalf("status %d, %q: the token %q for %v", code, body, tok, life)
 		}
 		for i := 0; i < len(tok); i++ {
 			if c := tok[i]; c <= ' ' || c > '~' || c == '"' || c == ',' || c == '\\' {
