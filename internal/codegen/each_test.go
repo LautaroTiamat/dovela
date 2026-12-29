@@ -50,6 +50,8 @@ type EachBody struct {
 	Owners []*Word ~json:"owners" validate:"each,required,alpha"~
 	// Pair is two hosts.
 	Pair [2]string ~json:"pair" validate:"each,hostname"~
+	// Trio is three words.
+	Trio [3]string ~json:"trio" validate:"len=3,each,alpha"~
 	// Named is a named list.
 	Named Tags ~json:"named" validate:"max=2,each,alnum"~
 	// Opt is a list that may be absent.
@@ -169,7 +171,7 @@ func TestElementRules(t *testing.T) {
 	body := func(members string) string {
 		// An array always has all its elements: one that is not sent is the
 		// zero value, which the rules of the elements and unique refuse here.
-		for name, value := range map[string]string{"pair": `["a.example","b.example"]`, "codes": "[1,2,3]"} {
+		for name, value := range map[string]string{"pair": `["a.example","b.example"]`, "codes": "[1,2,3]", "trio": `["a","b","c"]`} {
 			if !strings.Contains(members, `"`+name+`"`) {
 				members = strings.TrimSuffix(`"`+name+`":`+value+","+members, ",")
 			}
@@ -190,8 +192,9 @@ func TestElementRules(t *testing.T) {
 		c("/each", `"tags":[]`, "", "204"),
 		c("/each", `"tags":["ab","ab"]`, "", "400 tags:unique"),
 		c("/each", `"tags":["ab","AB","abcdef","c"]`, "", "400 tags[1]:pattern tags[2]:max tags[3]:min"),
-		// Over its bound, a list is not compared; its elements are still checked.
-		c("/each", `"tags":["ab","ab","ab","ab","a"]`, "", "400 tags:max tags[4]:min"),
+		// Over its bound, a list is refused for that: it is not compared, and
+		// its elements are not checked.
+		c("/each", `"tags":["ab","ab","ab","ab","a"]`, "", "400 tags:max"),
 		c("/each", `"prices":{"eur":0,"usd":2}`, "", "400 prices[eur]:gt"),
 		// A key is chosen by the client: the path of its value has 64 bytes of
 		// it at most, at any depth.
@@ -206,9 +209,10 @@ func TestElementRules(t *testing.T) {
 		c("/each", `"owners":[null,"","a1","ab"]`, "", "400 owners[0]:required owners[1]:alpha owners[2]:alpha"),
 		c("/each", `"pair":["a.example","127.0.0.1"]`, "", "400 pair[1]:hostname"),
 		c("/each", `"pair":["a.example"]`, "", "400 pair[1]:hostname"),
-		c("/each", `"named":["a1","b_2","c3"]`, "", "400 named:max named[1]:alnum"),
+		c("/each", `"trio":["a","1","b"]`, "", "400 trio[1]:alpha"),
+		c("/each", `"named":["a1","b_2","c3"]`, "", "400 named:max"),
 		c("/each", `"opt":null`, "", "204"),
-		c("/each", `"opt":["192.0.2.1","::1","1.2.3.4"]`, "", "400 opt:max opt[1]:ipv4"),
+		c("/each", `"opt":["192.0.2.1","::1","1.2.3.4"]`, "", "400 opt:max"),
 		// The element level of a struct, then the rules of its own fields.
 		c("/each", `"lines":[{"qty":0},{"qty":2}]`, "", "400 lines[0]:required lines[0].qty:gt"),
 		c("/each", `"by_day":{"x":["2024-02-29","2024-02-29"]}`, "", "400 by_day[x]:unique"),
@@ -228,6 +232,10 @@ func TestElementRules(t *testing.T) {
 		// list that was bound are not the ones that the client sent.
 		c("/each?id=x&id=0&id=0", ``, "", "400 id[0]:type"),
 		c("/each?id=1&id=1&id=1&id=1&id=1", ``, "", "400 id:max"),
+		// Over its bound, a list parameter and a map are refused for that alone.
+		c("/each?id=0&id=1&id=2&id=3&id=0", ``, "", "400 id:max"),
+		c("/each", `"prices":{"a":0,"b":0,"c":0,"d":0}`, "", "400 prices:max"),
+		c("/each", `"prices":{"a":1,"b":0,"c":3}`, "", "400 prices[b]:gt"),
 		c("/each?addr=192.0.2.1&addr=x", ``, "", "400 addr[1]:type"),
 		c("/each?addr=192.0.2.1", ``, "", "204"),
 		// The body field itself.
@@ -255,17 +263,21 @@ func TestElementRules(t *testing.T) {
 	for _, want := range []string{
 		"\tif len(x.Tags) > 0 {\n\t\trt.MaxItems(v, rt.Field(p, \"tags\"), len(x.Tags), 4)\n\t}\n" +
 			"\tif len(x.Tags) <= 4 {\n\t\trt.Unique(v, rt.Field(p, \"tags\"), x.Tags)\n\t}\n" +
-			"\tcN := v.Elem()\n\tfor iN := range x.Tags {\n\t\tif v.Full() {\n\t\t\tbreak\n\t\t}\n" +
-			"\t\trt.MinLen(cN, \"\", x.Tags[iN], 2)\n\t\trt.MaxLen(cN, \"\", x.Tags[iN], 5)\n\t\trt.Pattern(cN, \"\", x.Tags[iN], dovelaPattern1)\n" +
-			"\t\tif cN.Len() > 0 {\n\t\t\tv.Take(cN, rt.Index(rt.Field(p, \"tags\"), iN))\n\t\t}\n\t}\n",
+			"\tif len(x.Tags) <= 4 {\n\t\tcN := v.Elem()\n\t\tfor iN := range x.Tags {\n\t\t\tif v.Full() {\n\t\t\t\tbreak\n\t\t\t}\n" +
+			"\t\t\trt.MinLen(cN, \"\", x.Tags[iN], 2)\n\t\t\trt.MaxLen(cN, \"\", x.Tags[iN], 5)\n\t\t\trt.Pattern(cN, \"\", x.Tags[iN], dovelaPattern1)\n" +
+			"\t\t\tif cN.Len() > 0 {\n\t\t\t\tv.Take(cN, rt.Index(rt.Field(p, \"tags\"), iN))\n\t\t\t}\n\t\t}\n\t}\n",
 		// A map, and a list in it: both collectors before the outer loop.
 		"\tcN := v.Elem()\n\tcN := v.Elem()\n\tfor kN, eN := range x.ByDay {\n\t\tif v.Full() {\n\t\t\tbreak\n\t\t}\n\t\trt.MaxItems(cN, \"\", len(eN), 2)\n" +
 			"\t\tif len(eN) <= 2 {\n\t\t\trt.Unique(cN, \"\", eN)\n\t\t}\n",
+		// The elements of a list within its bound only.
+		"\t\tif len(eN) <= 2 {\n\t\t\tfor iN := range eN {\n",
+		// An array has all its elements: its loop needs no bound.
+		"\tcN := v.Elem()\n\tfor iN := range x.Trio {\n",
 		// An array is compared whole: its length is its bound.
 		"\trt.Unique(v, rt.Field(p, \"codes\"), x.Codes[:])\n",
 		// A list parameter whose elements may not convert.
 		"\t\t\tokN := true\n", "\t\t\t\t\t} else {\n\t\t\t\t\t\tokN = false\n",
-		"\t\t\tif okN {\n\t\t\t\tif len(in.IDs) <= 4 {\n\t\t\t\t\trt.Unique(v, \"id\", in.IDs)\n\t\t\t\t}\n",
+		"\t\t\tif okN {\n\t\t\t\tif len(in.IDs) <= 4 {\n\t\t\t\t\trt.Unique(v, \"id\", in.IDs)\n\t\t\t\t}\n\t\t\t\tif len(in.IDs) <= 4 {\n\t\t\t\t\tcN := v.Elem()\n",
 	} {
 		if !strings.Contains(routes, want) {
 			t.Errorf("the routes lack:\n%s\nin:\n%s", want, routes)

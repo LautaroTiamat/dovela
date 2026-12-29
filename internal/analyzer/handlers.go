@@ -938,6 +938,11 @@ func (a *analysis) input(n *types.Named, ep *model.Endpoint) *Input {
 						a.d.errorf(f.Pos(), "DOV106", "the default must parse as the field type", "%s.%s: invalid default %q: %v", n.Obj().Name(), f.Name(), field.Default, err)
 						continue
 					}
+					// Only for a tag of v1.3.0: an older tag with such a
+					// default passes without a word, as it did.
+					if rule := field.defaultBreaks(field.Default); rule != "" && V130Tag(levels) {
+						a.d.warnf(f.Pos(), "DOV106", "change the default or the rule", "%s.%s: the default %q does not pass the rule %s of the field, so a request without the parameter is refused", n.Obj().Name(), f.Name(), field.Default, rule)
+					}
 				}
 				if field.Date && field.Example != "" {
 					if err := field.checkTagValue(field.Example); err != nil {

@@ -113,6 +113,7 @@ Un nombre desconocido en una sentencia, un campo o un tipo produce una advertenc
 - Es una lista con `comma` o una lista de cabecera de bytes, o de un tipo basado en un número o en un booleano que se codifica a sí mismo (`MarshalText`, `MarshalJSON`), como `slog.Level`. Los documentos describen estos tipos como cadenas, no como la lista que leería el endpoint.
 - Enlaza un parámetro que otro campo ya enlaza.
 - Fija un valor por defecto en un puntero, en un campo de path o en un tipo con `UnmarshalText`. O fija un valor por defecto que no se puede interpretar como el tipo del campo. En una lista con `comma` y en una lista de cabecera, el valor por defecto también debe tener una cantidad de elementos que el `min`, el `max` y el `len` de la lista acepten. El ejemplo de un campo con `date` también debe ser una fecha.
+- Su valor por defecto no cumple sus propias reglas, en una etiqueta `validate` que usa una regla de la v1.3.0, como `default:"0" validate:"gt=0"`. Es una advertencia: toda solicitud sin el parámetro se rechaza. Una etiqueta anterior no se comprueba en esto.
 - Es un cuerpo que no se puede decodificar desde JSON, o es un segundo campo de cuerpo.
 
 Esta regla también informa el tipo de los mensajes de un WebSocket cuando ese tipo no se puede decodificar desde JSON.

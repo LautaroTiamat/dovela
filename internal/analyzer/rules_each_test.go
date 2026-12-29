@@ -480,3 +480,56 @@ func TestReadTypes(t *testing.T) {
 		t.Errorf("an upload reads %v and validates %v: %v", read, validated, res.Diagnostics)
 	}
 }
+
+// A default that does not pass the rules of its own parameter makes every
+// request without the parameter a 400. For a tag of v1.3.0 the analysis warns
+// about it (DOV106). A tag of v1.2.0 with such a default passes without a
+// word, as it always did.
+func TestDefaultThatBreaksItsRules(t *testing.T) {
+	t.Parallel()
+	field := func(decl string) testmod.Files { return withParams(t, "\t// X is documented.\n\tX "+decl) }
+	for name, c := range map[string]struct {
+		decl, rule string
+	}{
+		"element":        {"[]string ~query:\"x\" default:\"nope\" validate:\"max=2,each,uuid\"~", "each,uuid"},
+		"second element": {"[]string ~query:\"x,comma\" default:\"ab,c\" validate:\"max=3,each,min=2\"~", "each,min=2"},
+		"unique":         {"[]int ~query:\"x,comma\" default:\"1,2,1\" validate:\"max=3,unique\"~", "unique"},
+		"unique numbers": {"[]float64 ~query:\"x,comma\" default:\"1,1.0\" validate:\"max=3,unique\"~", "unique"},
+		"header list":    {"[]string ~header:\"X-A\" default:\"a.example, 127.0.0.1\" validate:\"max=3,each,hostname\"~", "each,hostname"},
+		"gt":             {"int ~query:\"x\" default:\"0\" validate:\"gt=0\"~", "gt=0"},
+		"lt":             {"float64 ~query:\"x\" default:\"1.5\" validate:\"lt=1.5\"~", "lt=1.5"},
+		"old rule first": {"int ~query:\"x\" default:\"7\" validate:\"max=5,gt=0\"~", "max=5"},
+		"oneof":          {"int ~query:\"x\" default:\"3\" validate:\"gt=0,oneof=1 2\"~", "oneof=1 2"},
+		"string format":  {"string ~cookie:\"x\" default:\"2024-02-30\" validate:\"date\"~", "date"},
+		"string length":  {"string ~query:\"x\" default:\"abcdef\" validate:\"alpha,max=5\"~", "max=5"},
+		"utf16":          {"string ~query:\"x\" default:\"😀😀\" validate:\"maxutf16=3\"~", "maxutf16=3"},
+		"pattern":        {"string ~query:\"x\" default:\"Abc\" validate:\"alnum,pattern=^[a-z]+$\"~", "pattern=^[a-z]+$"},
+		"list too long":  {"[]string ~query:\"x\" default:\"a\" validate:\"min=2,max=3,each,alpha\"~", "min=2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, field(strings.ReplaceAll(c.decl, "~", "`")))
+			if len(res.Diagnostics) != 1 {
+				t.Fatalf("diagnostics: %v", res.Diagnostics)
+			}
+			d := res.Diagnostics[0]
+			if d.Severity == analyzer.Error || d.Rule != "DOV106" || !strings.Contains(d.Message, "does not pass the rule "+c.rule+" of the field") {
+				t.Errorf("%s, want a warning of DOV106 about the rule %s", d, c.rule)
+			}
+		})
+	}
+	// Defaults that pass, and tags of v1.2.0 whose default does not.
+	res := run(t, withParams(t, strings.ReplaceAll(strings.Join([]string{
+		"\t// A is documented.\n\tA []string ~query:\"a,comma\" default:\"ab,cd\" validate:\"max=2,unique,each,min=2,alpha\"~",
+		"\t// B is documented.\n\tB int ~query:\"b\" default:\"1\" validate:\"gt=0,lt=2\"~",
+		"\t// C is documented.\n\tC float64 ~query:\"c\" default:\"0.5\" validate:\"gt=0.25,oneof=0.5 1\"~",
+		"\t// D is documented.\n\tD string ~query:\"d\" default:\"192.0.2.1\" validate:\"ip\"~",
+		"\t// E is documented.\n\tE string ~query:\"e\" default:\"abcdef\" validate:\"max=5\"~",
+		"\t// F is documented.\n\tF int ~query:\"f\" default:\"9\" validate:\"min=1,max=5\"~",
+		"\t// G is documented.\n\tG string ~query:\"g\" default:\"x\" validate:\"oneof=a b\"~",
+		"\t// H is documented.\n\tH bool ~query:\"h\" default:\"true\"~",
+	}, "\n"), "~", "`")))
+	for _, d := range res.Diagnostics {
+		t.Errorf("unexpected: %s", d)
+	}
+}

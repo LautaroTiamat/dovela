@@ -566,16 +566,27 @@ func (vg *validation) check(b *strings.Builder, t types.Type, x, f string, level
 		b.WriteString(take)
 	}
 
-	// Descend into the structure.
+	// Descend into the structure. A list or a map with more elements than its
+	// max or len allows is refused for that, and its elements are not checked:
+	// the bound that the application declared is the bound of this work too.
+	// An array has all its elements, whatever its rules say.
+	var below strings.Builder
+	vg.descend(&below, t, x, f, levels, sc)
+	elems := below.String()
+	if _, fixed := t.Underlying().(*types.Array); len(levels) > 1 && elems != "" && !fixed {
+		if n, ok := analyzer.UniqueBound(rules); ok {
+			elems = fmt.Sprintf("if len(%s) <= %d {\n%s}\n", x, n, elems)
+		}
+	}
 	if sc.guard == "" {
-		vg.descend(b, t, x, f, levels, sc)
+		b.WriteString(elems)
 		return
 	}
 	// A list parameter: when an element could not be converted, the list
 	// that was bound is not the one that was sent, and its indexes differ.
 	var inner strings.Builder
 	inner.WriteString(unique.String())
-	vg.descend(&inner, t, x, f, levels, sc)
+	inner.WriteString(elems)
 	if inner.Len() > 0 {
 		fmt.Fprintf(b, "if %s {\n%s}\n", sc.guard, inner.String())
 	}

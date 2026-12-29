@@ -85,10 +85,11 @@ type NewArticle struct {
 - **Cada elemento se comprueba, esté vacío o no.** Un elemento presente no es un valor ausente. `each,uuid` y `each,min=3` rechazan `""`, y `each,len=9` rechaza una lista interior vacía. Solo se omite un elemento `null`, en una lista de punteros, salvo que el nivel tenga `required`. Con `required`, un elemento vacío se informa una sola vez, como `required`.
 - Un elemento que es un struct se comprueba con las etiquetas de sus propios campos, como siempre. Al struct en sí solo se le aplica `required`.
 - Un problema se informa en su elemento: `tags[2]`, `prices[eur]`, `grid[0][3]`. Allí, la clave de un mapa se corta a 64 bytes.
+- **Una lista o un mapa que supera su límite no se comprueba más.** Cuando tiene más elementos de los que permite el `max` o el `len` de su nivel, se informa ese problema, y las reglas que siguen a `each` no se comprueban para sus elementos. El límite que declaras también limita el trabajo, así que declara `max` en cada lista. Una etiqueta sin `each` se comporta como en las versiones anteriores: los structs de una lista se comprueban con sus propias etiquetas, sea cual sea el largo de la lista.
 - `each` funciona en los tipos del cuerpo a cualquier profundidad, en el propio campo del cuerpo, en los parámetros que son listas y en los mensajes de un WebSocket. No se aplica a `[]byte`, que en JSON es una sola cadena en base64.
 - No hay reglas para las claves de un mapa.
 
-Las comprobaciones de los elementos se detienen cuando ya hay 100 problemas registrados. Un elemento válido solo cuesta sus reglas: no se arma ningún texto para él.
+El recorrido de los elementos de un nivel de `each` se detiene cuando ya hay 100 problemas registrados. Los problemas se cuentan por su ruta, y allí una clave se corta a 64 bytes, así que los valores de un mapa cuyas claves empiezan con los mismos 64 bytes cuentan como un solo problema. Un elemento válido que no es un struct solo cuesta sus reglas: no se arma ningún texto para él. Para un elemento que es un struct, su ruta se arma antes de comprobar sus campos. Una lista de structs en una etiqueta sin `each` se comprueba hasta el final, como en las versiones anteriores.
 
 **`unique` necesita un límite.** La comparación mantiene los elementos en memoria, así que una lista con `unique` debe declarar `max` o `len` en el mismo nivel. Una lista más larga que su límite se informa con esa regla y no se compara. Un arreglo no necesita límite. Dos cadenas son iguales cuando sus bytes son iguales, así que `"a"` y `"A"` son distintas.
 
@@ -134,6 +135,8 @@ Las reglas `uuid`, `date`, `ip`, `ipv4`, `ipv6` y `hostname` aceptan exactamente
 ```
 
 Los mensajes están en inglés por defecto. Con `APP_LANGUAGE=es`, se escriben en español. Los valores de `rule` y `field` nunca cambian.
+
+Un `field` tiene un largo acotado. La clave de un mapa se corta a 64 bytes y termina con `…`. Una ruta que llega a 1024 bytes no se extiende: termina con `…` y representa todo lo que está debajo de ella. Solo un valor anidado a mucha profundidad, en un tipo que se contiene a sí mismo, recibe una ruta así.
 
 Las rutas de los campos usan los nombres JSON de los campos del cuerpo, por ejemplo `items[2].quantity`, o `tags[blue].name` para el valor de un mapa. Para los valores de ruta, query y encabezado, usan el nombre del parámetro.
 

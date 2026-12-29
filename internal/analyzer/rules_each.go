@@ -321,9 +321,10 @@ func checkTag(t types.Type, levels [][]ValidationRule) error {
 	return CheckRuleLevels(t, levels)
 }
 
-// UniqueBound returns the most elements that a list with the rule unique may
+// UniqueBound returns the most elements that a list or a map with rules may
 // have: the smaller of the max and the len of rules. ok is false without
-// either, as for an array.
+// either. It is the bound that the rule unique requires, and the one over
+// which the rules of the elements are not checked.
 func UniqueBound(rules []ValidationRule) (n int, ok bool) {
 	for _, r := range rules {
 		if r.Name != "max" && r.Name != "len" {

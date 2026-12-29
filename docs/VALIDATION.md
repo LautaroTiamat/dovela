@@ -85,10 +85,11 @@ type NewArticle struct {
 - **Every element is checked, empty or not.** An element that is present is not a missing value. `each,uuid` and `each,min=3` reject `""`, and `each,len=9` rejects an empty inner list. Only a `null` element is skipped, in a list of pointers, unless the level has `required`. With `required`, an empty element is reported once, as `required`.
 - An element that is a struct is checked by the tags of its own fields, as always. Only `required` applies to the struct itself.
 - A problem is reported at its element: `tags[2]`, `prices[eur]`, `grid[0][3]`. The key of a map is cut to 64 bytes there.
+- **A list or a map over its bound is not checked further.** When it has more elements than the `max` or the `len` of its level allows, that problem is reported, and the rules after `each` are not checked for its elements. The bound that you declare also limits the work, so declare `max` on every list. A tag without `each` behaves as in earlier releases: the structs of a list are checked by their own tags whatever the length of the list.
 - `each` works in body types at any depth, on the body field itself, on list parameters and in the messages of a WebSocket. It does not apply to `[]byte`, which is one base64 string in JSON.
 - There are no rules for the keys of a map.
 
-The checks of the elements stop once 100 problems are recorded. A valid element costs only its rules: no text is built for it.
+The loop over the elements of a level of `each` stops once 100 problems are recorded. Problems are counted by their path, and a key is cut to 64 bytes there, so the values of a map whose keys start with the same 64 bytes count as one problem. A valid element that is not a struct costs only its rules: no text is built for it. For an element that is a struct, its path is built before its fields are checked. A list of structs in a tag without `each` is checked to its end, as in earlier releases.
 
 **`unique` needs a bound.** The comparison holds the elements in memory, so a list with `unique` must declare `max` or `len` in the same level. A list that is longer than its bound is reported with that rule and is not compared. An array needs no bound. Two strings are equal when their bytes are equal, so `"a"` and `"A"` are different.
 
@@ -134,6 +135,8 @@ The rules `uuid`, `date`, `ip`, `ipv4`, `ipv6` and `hostname` accept exactly the
 ```
 
 Messages are in English by default. With `APP_LANGUAGE=es`, they are written in Spanish. The values of `rule` and `field` never change.
+
+A `field` has a bounded length. The key of a map is cut to 64 bytes and ends with `…`. A path that reaches 1024 bytes is not extended: it ends with `…` and stands for everything under it. Only a value that is nested very deeply, in a type that contains itself, gets such a path.
 
 Field paths use the JSON names of body fields, for example `items[2].quantity`, or `tags[blue].name` for a map value. For path, query and header values, they use the parameter name.
 

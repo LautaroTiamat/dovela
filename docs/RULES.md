@@ -113,6 +113,7 @@ An unknown name on a statement, a field or a type produces a warning. A `//dovel
 - It is a `comma` list or a header list of bytes, or of a type based on a number or a boolean that encodes itself (`MarshalText`, `MarshalJSON`), such as `slog.Level`. The documents describe these types as strings, not as the list that the endpoint would read.
 - It binds a parameter that another field already binds.
 - It sets a default value on a pointer, on a path field or on a type with `UnmarshalText`. Or it sets a default value that cannot be parsed as the field type. On a `comma` list and on a header list, the default must also hold a number of elements that the `min`, `max` and `len` of the list accept. The example of a `date` field must be a date too.
+- Its default does not pass its own rules, in a `validate` tag that uses a rule of v1.3.0, such as `default:"0" validate:"gt=0"`. This is a warning: every request without the parameter is refused. An older tag is not checked for this.
 - It is a body that cannot be decoded from JSON, or it is a second body field.
 
 This rule also reports the message type of a WebSocket when that type cannot be decoded from JSON.
