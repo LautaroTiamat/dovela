@@ -257,7 +257,10 @@ func (b *schemaBuilder) named(n *types.Named) model.Schema {
 			return model.Schema{Type: "integer", Format: "int64", Description: "Duration in nanoseconds."}
 		case "encoding/json.Number":
 			return model.Schema{Type: "number"}
-		case "encoding/json.RawMessage":
+		case "encoding/json.RawMessage", "encoding/json/jsontext.Value":
+			// One type under two names: since Go 1.27 json.RawMessage is an
+			// alias of jsontext.Value, and the documents must not depend on
+			// the version of Go that generated them.
 			return model.Schema{Description: "Any JSON value."}
 		case "gorm.io/gorm.DeletedAt":
 			return model.Schema{Type: "string", Format: "date-time", Nullable: true}
