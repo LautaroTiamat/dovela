@@ -23,14 +23,14 @@ import (
 // original error is kept for the logs and errors.Is still finds it.
 //
 // A COMMIT, or a statement that may write outside a transaction (any Exec,
-// or a query such as INSERT … RETURNING), is an exception: if the connection
-// breaks after it was sent, the server may have applied it, and a retry could
-// apply it twice. Its error becomes ErrUnavailable only when the statement
-// certainly never reached the server (the connection could not be opened, or
-// the driver reported driver.ErrBadConn); otherwise it is returned as it is
-// and the request is answered 500. Reads, BEGIN, and writes inside a
-// transaction (which the server rolls back when the connection breaks) keep
-// the rule above.
+// or a query such as INSERT … RETURNING or WITH n AS (INSERT …) SELECT …), is
+// an exception: if the connection breaks after it was sent, the server may
+// have applied it, and a retry could apply it twice. Its error becomes
+// ErrUnavailable only when the statement certainly never reached the server
+// (the connection could not be opened, or the driver reported
+// driver.ErrBadConn); otherwise it is returned as it is and the request is
+// answered 500. Reads, BEGIN, and writes inside a transaction (which the
+// server rolls back when the connection breaks) keep the rule above.
 //
 // It has the code of gormdovela.ErrUnavailable, so either matches the other.
 var ErrUnavailable = fault.Unavailable("database_unavailable", "The database is not available right now. Retry in a few seconds.")

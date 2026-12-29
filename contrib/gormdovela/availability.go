@@ -9,7 +9,6 @@ import (
 
 	"github.com/LautaroTiamat/dovela/contrib/gormdovela/internal/outage"
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/trace"
 )
 
 // ErrUnavailable is the error of a statement or transaction that failed
@@ -19,14 +18,15 @@ import (
 // original error is kept for the logs.
 //
 // A COMMIT, or a statement that may write outside a transaction (Create,
-// Update, Delete, Exec, or a Raw query such as INSERT … RETURNING), is an
-// exception: if the connection breaks after it was sent, the server may have
-// applied it, and a retry could apply it twice. Its error becomes
-// ErrUnavailable only when the statement certainly never reached the server
-// (the connection could not be opened, or the driver reported
-// driver.ErrBadConn); otherwise it is returned as it is and the request is
-// answered 500. Reads, BEGIN, and writes inside a transaction (which the
-// server rolls back when the connection breaks) keep the rule above.
+// Update, Delete, Exec, or a Raw query such as INSERT … RETURNING or
+// WITH n AS (INSERT …) SELECT …), is an exception: if the connection breaks
+// after it was sent, the server may have applied it, and a retry could apply
+// it twice. Its error becomes ErrUnavailable only when the statement
+// certainly never reached the server (the connection could not be opened, or
+// the driver reported driver.ErrBadConn); otherwise it is returned as it is
+// and the request is answered 500. Reads, BEGIN, and writes inside a
+// transaction (which the server rolls back when the connection breaks) keep
+// the rule above.
 //
 // Databases opened with Open or Setup return it; Instrument alone does not.
 var ErrUnavailable = fault.Unavailable("database_unavailable", "The database is not available right now. Retry in a few seconds.")
@@ -76,12 +76,13 @@ func watchAvailability(db *gorm.DB) error {
 		tx.Error = unavailable(contextOf(tx), dialect, tx.Error)
 	}
 	// Query runs Raw(…).Find and Take, and Row runs Raw(…).Row, Rows and Scan:
-	// either may be INSERT … RETURNING.
+	// either may be INSERT … RETURNING, or another query that writes
+	// (readOnly).
 	row := func(tx *gorm.DB) {
 		if tx.Error != nil && tx.Statement != nil {
 			// Without SQL yet, nothing was sent.
 			sql := tx.Statement.SQL.String()
-			if op, _ := trace.DescribeSQL(sql); sql != "" && op != "select" && op != "show" && op != "values" {
+			if sql != "" && !readOnly(sql) {
 				write(tx)
 				return
 			}

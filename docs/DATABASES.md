@@ -305,7 +305,7 @@ The connection may break while a `COMMIT` runs, or while a write runs outside a 
 | `COMMIT`, or a write outside a transaction, that certainly never reached the server. This is the case when the connection could not be opened or the driver reported `driver.ErrBadConn`. | `503 database_unavailable` with `Retry-After` |
 | `COMMIT`, or a write outside a transaction, that failed after it was sent, for example because the connection was reset or the server shut down during the statement | The original error, answered with `500` |
 
-A write outside a transaction is any `Exec` call and any query that is not a `SELECT`, such as `INSERT … RETURNING`. With GORM, this includes `Create`, `Update`, `Delete` and `Exec`. If a client must be able to retry such a request safely, make the operation idempotent, for example with an idempotency key.
+A write outside a transaction is any `Exec` call and any query that is not a `SELECT`, such as `INSERT … RETURNING`. A query that starts as a read and may write is a write too: a `WITH` that holds an `INSERT`, `UPDATE`, `DELETE` or `MERGE`, a `SELECT … INTO`, and a text with a second statement that is not a read. A query that might write, as far as its text shows, counts as a write. With GORM, this includes `Create`, `Update`, `Delete` and `Exec`. If a client must be able to retry such a request safely, make the operation idempotent, for example with an idempotency key.
 
 The error is `sqldovela.ErrUnavailable` or `gormdovela.ErrUnavailable`. Both share the code `database_unavailable`, so `errors.Is` matches each one against the other. The original error is kept in the log. A request that was canceled or ran out of time keeps its own answer.
 

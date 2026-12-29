@@ -101,6 +101,100 @@ func TestRawInsertInDoubt(t *testing.T) {
 	}
 }
 
+// queriesThatWrite are statements that trace.DescribeSQL reads as a SELECT
+// although they may write, and readsOnly are reads that look like them. They
+// are the statements of the same test of sqldovela.
+var queriesThatWrite = []string{
+	// Queries that write although they start as a read.
+	"WITH n AS (INSERT INTO t (a) VALUES (1) RETURNING id) SELECT id FROM n",
+	"WITH n AS (UPDATE t SET a = 1 RETURNING id) SELECT id FROM n",
+	"with n as (delete from t returning id) select id from n",
+	"WITH n AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 RETURNING t.id) SELECT id FROM n",
+	"WITH a AS (SELECT 1), n AS (\n\tDELETE FROM t RETURNING id\n) SELECT id FROM n",
+	"SELECT id, a INTO backup FROM t",
+	"SELECT id FROM t; DELETE FROM t",
+	"SELECT id FROM t -- all\n; UPDATE t SET a = 1",
+	"SELECT 1; EXEC purge",
+	"(SELECT id INTO backup FROM t)",
+	// Text that this reading does not follow to its end is in doubt.
+	"SELECT 'it\\'s'; DELETE FROM t; SELECT 'x'",
+	"SELECT $$a'b$$; DELETE FROM t",
+	"SELECT $tag$ x $tag$",
+	"SELECT 'open; DELETE FROM t",
+	"SELECT 1 /* open; DELETE FROM t",
+}
+
+var readsOnly = []string{
+	"SELECT id FROM t WHERE name = 'insert into' OR name = 'delete'",
+	"SELECT id FROM t WHERE name = 'it''s; DELETE FROM t'",
+	"SELECT \"update\", [delete], `into` FROM t",
+	"SELECT id FROM t -- delete the old ones\n WHERE a = 1",
+	"SELECT id /* insert into */ FROM t",
+	"SELECT id FROM t FOR UPDATE",
+	"SELECT id FROM t FOR NO KEY UPDATE SKIP LOCKED",
+	"SELECT updated_at, deleted, inserts FROM t;",
+	"WITH n AS (SELECT id FROM t) SELECT id FROM n",
+	"SELECT 1; SELECT 2",
+	"VALUES (1)",
+	"SHOW TABLES",
+}
+
+// A Raw query that may write is not an outage when it fails outside a
+// transaction after it was sent: a retry could apply it twice.
+func TestRawQueriesThatWriteAreInDoubt(t *testing.T) {
+	broken := errors.New("connection broke")
+	outage.Register("sqlite", func(err error) bool { return errors.Is(err, broken) })
+	t.Cleanup(func() { outage.Register("sqlite", nil) })
+	db, err := Open(context.Background(), sqlite.Open(filepath.Join(t.TempDir(), "q.db")), Settings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Close(db) })
+	// fail makes the statements fail with the error in their context, before
+	// they reach the database.
+	type failKey struct{}
+	fail := func(tx *gorm.DB) {
+		if err, ok := tx.Statement.Context.Value(failKey{}).(error); ok {
+			_ = tx.AddError(err)
+		}
+	}
+	cb := db.Callback()
+	if err := errors.Join(
+		cb.Query().Before("gorm:query").Register("test:fail", fail),
+		cb.Row().Before("gorm:row").Register("test:fail", fail),
+	); err != nil {
+		t.Fatal(err)
+	}
+	failing := context.WithValue(context.Background(), failKey{}, broken)
+	never := context.WithValue(context.Background(), failKey{}, driver.ErrBadConn)
+	type row struct{ ID int }
+	for _, query := range queriesThatWrite {
+		var id int
+		if err := db.WithContext(failing).Raw(query).Scan(&id).Error; errors.Is(err, ErrUnavailable) || !errors.Is(err, broken) {
+			t.Errorf("Scan of %q may have been applied, so it is not an outage: %v", query, err)
+		}
+		var rows []row
+		if err := db.WithContext(failing).Raw(query).Find(&rows).Error; errors.Is(err, ErrUnavailable) || !errors.Is(err, broken) {
+			t.Errorf("Find of %q may have been applied, so it is not an outage: %v", query, err)
+		}
+		if err := db.WithContext(never).Raw(query).Scan(&id).Error; !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q was never sent: %v", query, err)
+		}
+		err := WithinTx(context.Background(), db, func(ctx context.Context) error {
+			return Conn(context.WithValue(ctx, failKey{}, broken), db).Raw(query).Scan(&id).Error
+		})
+		if !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q in a transaction is rolled back, so it is an outage: %v", query, err)
+		}
+	}
+	for _, query := range readsOnly {
+		var id int
+		if err := db.WithContext(failing).Raw(query).Scan(&id).Error; !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q is a read, so its failure is an outage: %v", query, err)
+		}
+	}
+}
+
 // listError is an error that == cannot compare, such as go-mssqldb's.
 type listError []string
 
