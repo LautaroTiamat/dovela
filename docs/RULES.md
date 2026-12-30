@@ -360,7 +360,9 @@ func (r *BookRepo) Search(ctx context.Context, f BookFilter) (*sql.Rows, error) 
 }
 ```
 
-The function itself is still reported when its calls cannot answer for the text: when no other function of the layers calls it, when it is used as a function value, or when a call gives it the results of another call, as in `f(g())`. It is also reported when another part is not constant, such as a field of the receiver. Before v1.3.1, the rule reported the function in every case, except when it added constant text after the parameter with an assignment. That form, `q = q + " LIMIT 10"`, keeps its check: the callers are reported only when they build the text.
+The function itself is still reported when its calls cannot answer for the text: when no other function of the layers calls it, when it is used as a function value, or when a call gives it the results of another call, as in `f(g())`. It is also reported when another part is not constant, such as a field of the receiver. The value of a package-level variable counts as a caller. Before v1.3.1, the rule reported the function in every case, except when it added constant text after the parameter with an assignment. That form, `q = q + " LIMIT 10"`, keeps its check: the callers are reported only when they build the text.
+
+The rule checks the value of a package-level variable like the body of a function. This covers the function literals in a table of resources, as in `var customers = &resource{Validate: func(...) error { ... }}`. Mark a statement inside the literal, or the whole variable in its doc comment, with `//dovela:trustedsql`. Before v1.3.2, the rule did not read these values, so it did not report text that they built.
 
 A function marked with `//dovela:trustedsql` answers for the text that it runs. The rule checks neither the body of the function nor the text that its callers pass to it. Mark a function only when every caller passes trusted text. The same holds for the statement that runs the text inside the function: when that statement is marked, the callers are not checked.
 
