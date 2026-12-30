@@ -103,7 +103,7 @@ Topics have no cost until they are used. You can therefore have one topic for ea
 The hub keeps the last 1,000 events of all its topics in one shared history (`live.WithHistory(n)`, at least 1). This history is stored once for all clients. A client that reads slowly falls behind within that history. It never delays the other clients and does not use more memory.
 
 - `Publish(ctx, topic, name, data)` delivers the same value to every subscriber. Do not modify what that value points to after you publish it. An empty name sends a `message`. Names that start with `dovela.` are reserved.
-- `PublishOnce(ctx, key, topic, name, data)` works like `Publish`. It is meant for code that may retry without knowing whether the previous attempt succeeded. If the key of the event is among the last 10,000 keys that this replica received, the event is skipped. Keys must be unique across all topics, for example the ID of a message. A [`messaging.Feed`](#when-to-publish) uses this method.
+- `PublishOnce(ctx, key, topic, name, data)` works like `Publish`. It is meant for code that may retry without knowing whether the previous attempt succeeded. If the key of the event is among the last 10,000 keys that this replica received, the event is skipped. `live.WithDedupWindow(n)` changes that number, from 1 to 10,000,000. The hub holds up to twice as many keys in memory, for as long as it lives, and the [memory guard](RESILIENCE.md#memory) does not plan for them. Keys must be unique across all topics, for example the ID of a message. A [`messaging.Feed`](#when-to-publish) uses this method.
 - `Subscribers()` returns the number of open subscriptions. You can use it for a metric of your own.
 - `Close()` ends every subscription. After that, `Publish` returns `live.ErrClosed`, and the events that `Subscribe` returns end with that error. Register it with `svc.OnStop(hub.Close)`.
 - `live.WithLogger` sets the logger that the hub uses. The default is `slog.Default()`.
@@ -157,7 +157,7 @@ err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
 
 - The event exists only if the change is committed, and the change always produces the event. After the commit, the relay of the same process delivers the event to the hub. If the process stopped, or Valkey is unavailable, the relay of any replica delivers it later.
 - The event arrives a few hundredths of a second after the commit instead of immediately. Each event uses one row in the database.
-- The relay may publish an event twice when a process stops. Each replica remembers the last 10,000 events and skips the duplicate. Clients therefore receive the event once, unless more than 10,000 events arrived in between. The relay of another replica retries once `OUTBOX_LEASE` has passed, which is 30 seconds by default.
+- The relay may publish an event twice when a process stops. Each replica remembers the last 10,000 events (`live.WithDedupWindow`) and skips the duplicate. Clients therefore receive the event once, unless more events than that arrived in between. The relay of another replica retries once `OUTBOX_LEASE` has passed, which is 30 seconds by default.
 - After a failure, or when several replicas publish, events may arrive in a different order from the commits. If the order matters, include a version or the time of the change in the event. The client must then ignore data that is older than the data it already has.
 - During a deploy, a replica that runs the previous version may not have the feed. Its relay leaves the event for the other replicas. After the usual number of attempts (`OUTBOX_MAX_ATTEMPTS`), it sets the event aside. For this reason, add `PublishFeeds` to the relay one deploy before the version that first publishes events. A relay without any feed hands the event to the broker.
 - In the outbox, the events of a feed have the topic `dovela.live.<name>`. The name is the third argument of `NewFeed`. Each feed of an outbox needs its own name, and `PublishFeeds` panics if two feeds have the same name. The name must not change while events are waiting. If you use only feeds, pass a nil broker to `PublishFeeds`. In that case, a message with any other topic is set aside immediately.
@@ -284,10 +284,11 @@ From a terminal, use `curl -N -H "X-API-Key: …" https://…/events`.
 | `done` | The iterator returned. | The end of the response. |
 | `error` | The iterator yielded an error or panicked. | A `dovela.problem` event with the problem document, followed by the end of the stream. |
 | `max_duration` | The stream reached `HTTP_STREAM_MAX_DURATION`. | The end of the stream. The client reconnects and resumes. |
+| `ended` | The application called [`Server.EndStreams`](#ending-the-streams-of-a-caller). | The end of the stream. The client reconnects, and is authenticated and authorized again. |
 | `credentials` | The API key or token is no longer valid. | A `dovela.problem` event with `401`, followed by the end of the stream. The status is `403` when a named key lost a scope that the endpoint requires. |
 | `shutdown` | The service is stopping. | The end of the stream. The client reconnects to another replica and resumes. |
-| `slow` | The client did not read for 15 seconds, or a WebSocket did not answer a ping within 15 seconds. | The connection is closed. |
-| `refused` | The client of a [WebSocket](#websockets) sent a binary message, or a message longer than `WS_MAX_MESSAGE_BYTES`. | Close code `1008` or `1009`. |
+| `slow` | The client did not read for `HTTP_STREAM_WRITE_TIMEOUT` (15 seconds), or a WebSocket did not answer a ping within that time. | The connection is closed. |
+| `refused` | The client of a [WebSocket](#websockets) sent a message longer than `WS_MAX_MESSAGE_BYTES`, or a binary message to an endpoint without `ReceiveBinary`. | Close code `1008` or `1009`. |
 
 Names that start with `dovela.` are reserved. If one of your events uses such a name, the stream ends with an error. The same happens with an ID or a name that contains a line break. The time that clients wait before they reconnect (`retry:`) is different for each client, between 1 and 5 seconds. This prevents all clients from reconnecting at the same moment after a deploy. `HTTP_STREAM_MAX_DURATION` also varies. Each stream ends up to one tenth earlier, so streams that started together do not end together.
 
@@ -343,10 +344,10 @@ func (h *BookHandler) Till(ctx context.Context, in TillInput) (live.Socket[Sale,
 - The route is always `GET` (DOV101). Everything that happens before the connection opens works as in any other endpoint. If the handler returns an error, the client receives a normal problem response. A request that is not a WebSocket handshake receives `426 upgrade_required` with `Upgrade: websocket`. The handshake must use HTTP/1.1 and must not have a body.
 - A server with a WebSocket route does not start without `wsdovela.Setup` (or `dovela.WithWebSockets`). The startup error names the route.
 - **Each message is handled as a separate request.** It is validated with the `validate` tags of its type. `Receive` has the handler timeout and uses one slot of `HTTP_MAX_IN_FLIGHT`. Each message produces a line in the access log, a trace and an audit record. These records contain the request ID of the connection followed by a number (`5f3c…-12`), and the transport `websocket`. `PrincipalFrom` returns the caller.
-- Messages are handled one at a time and in order, and each one receives an answer. An error is returned as the same problem document that a request would have received, [extensions](CONVENTIONS.md#error-extensions) included. The conversation then continues.
-- Write `Receive` in the handler, or as a method, so that the documentation and the rules can follow what it does.
+- Messages are handled one at a time and in order, unless the endpoint sets [`Concurrency`](#several-messages-at-once). Each one receives an answer. An error is returned as the same problem document that a request would have received, [extensions](CONVENTIONS.md#error-extensions) included. The conversation then continues.
+- Write `Receive` and `ReceiveBinary` in the handler, or as methods, so that the documentation and the rules can follow what they do.
 - `Receive` is required. Without it, the client receives a `500`. `Events` may be nil when there is nothing to send apart from the answers. In that case, the conversation lasts until the client disconnects. To answer with data, publish an event.
-- The `ctx` of `Receive` belongs to the message. It is canceled if the client disconnects, but not when the service stops. During shutdown, the server waits for the message in progress, up to `HTTP_SHUTDOWN_TIMEOUT`.
+- The `ctx` of `Receive` belongs to the message. It is canceled if the client disconnects, but not when the service stops. During shutdown, the server waits for the messages in progress, up to `HTTP_SHUTDOWN_TIMEOUT`.
 
 Everything described above about the hub, resuming, resets and replicas also applies to WebSockets. Browsers cannot send headers, so the ID of the last event comes in the query string: `` After string `query:"after" validate:"max=100"` ``.
 
@@ -369,11 +370,45 @@ The server answers with `invalid_json` when a message is not JSON, has keys othe
 | Close code | Why | What to do |
 |---|---|---|
 | `1000` | `Events` ended, or the client disconnected. | |
-| `1001` | The service is stopping, or the connection reached `HTTP_STREAM_MAX_DURATION`. The message in progress was handled and answered. | Connect again. |
+| `1001` | The service is stopping, the connection reached `HTTP_STREAM_MAX_DURATION`, or the application called `Server.EndStreams`. The messages in progress were handled and answered. | Connect again. |
 | `1006` | The server never sends this code. A browser shows it when the connection broke, and also when the connection was refused, because the browser does not give pages the status. | Connect again, and wait longer each time. |
-| `1008`, `1009` | The client sent a binary message, or a message that is too long. | Fix the client. |
+| `1008`, `1009` | The client sent a binary message to an endpoint that does not take them, or a message that is too long. | Fix the client. |
 | `1011` | An error occurred. | Connect again. |
 | `3000` | The credentials are no longer valid. | Obtain new credentials before you connect again. |
+
+### Binary messages
+
+An endpoint takes binary messages, such as audio or the readings of a device, when its handler sets `ReceiveBinary`:
+
+```go
+// Scan reads labels from a scanner that stays connected.
+//
+//dovela:route GET /api/v1/labels/scan
+func (h *LabelHandler) Scan(ctx context.Context) (live.Socket[ScanOptions, Label], error) {
+	return live.Socket[ScanOptions, Label]{
+		Events:  h.labels.Watch(ctx),
+		Receive: h.options,
+		ReceiveBinary: func(ctx context.Context, image []byte) error {
+			return h.labels.Read(ctx, image)
+		},
+	}, nil
+}
+```
+
+- Without `ReceiveBinary`, a binary message ends the conversation with the close code `1008`. `Receive` stays required, for the text messages.
+- **Nothing validates a binary message.** The bytes arrive as the client sent them. Check their size and format as you would check any input from outside.
+- The limits are the same as for text: `WS_MAX_MESSAGE_BYTES`, `WS_MESSAGE_RPS`, `HTTP_MAX_IN_FLIGHT` and the handler timeout. Each message also has its own line in the access log, its trace and its audit record.
+- A binary message has no `id`. When it works, the client receives no answer. When it fails, the client receives a `dovela.problem` with an empty `re`, which does not say which message failed. If the client needs to know that, send an event from the use case, or put an ID in the bytes.
+- The server sends only text messages.
+- This needs `contrib/wsdovela` v1.3.0. With an older version, or with an upgrader of your own whose connections do not implement `dovela.WebSocketBinaryConn`, the binary messages are refused as before, and the server logs a warning once.
+
+### Several messages at once
+
+`Concurrency` is how many messages of one connection are handled at the same time. The default is one. The maximum is 64. It helps when each message waits for something, such as a query, and the messages do not depend on each other.
+
+- With more than one, `Receive` and `ReceiveBinary` must be safe for concurrent use. Messages may be handled in a different order than the one they were sent in, and each answer is sent as soon as its message is done. The client uses the `id` to match them, as the client below does.
+- It is a maximum. Each message that is handled next to another one takes room in `HTTP_BODY_MEMORY`, and only while half of that memory is free. It also takes a place of its client in `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, and none is started while the memory is nearly exhausted. When there is no room, the message waits for another one of its connection to finish. A connection can always handle one message.
+- `WS_MESSAGE_RPS` still limits how many messages each connection starts per second.
 
 ### A client for browsers
 
@@ -456,22 +491,27 @@ These settings are part of `dovela.Settings`, in the `HTTP` field of type `dovel
 | `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | The same limit for each client. The client is the caller (the API key or the token subject). If there is no caller, it is the IP address (for IPv6, the block of `HTTP_RATE_LIMIT_IPV6_PREFIX`, `/64` by default). Above this number, new streams receive `429 too_many_streams`. `0` means no limit. |
 | `HTTP_STREAM_MAX_DURATION` | `StreamMaxDuration` | `1h` | A stream ends after approximately this time, and the client reconnects. `0` means never. |
 | `HTTP_STREAM_HEARTBEAT` | `StreamHeartbeat` | `15s` | When there are no events, a comment is sent at this interval to keep the connection open. The minimum is `1s`. The value must be shorter than the idle timeout of any proxy between the client and the service. |
+| `HTTP_STREAM_RECHECK` | `StreamRecheck` | `30s` | How often the credentials of an open stream are checked again, from `1s` to `5m`. A revoked key or token keeps its open streams for about this long. In production, a value over `30s` logs a warning at startup. |
+| `HTTP_STREAM_WRITE_TIMEOUT` | `StreamWriteTimeout` | `15s` | How long a client may take to read what was sent, or to answer a ping, from `1s` to `2m`. After that, the stream ends (`slow`). Keep it shorter than `HTTP_SHUTDOWN_TIMEOUT`, because a client that does not read can delay the stop of the service for this long. |
+| `HTTP_STREAM_PENDING_BYTES` | `StreamPendingBytes` | `65536` | How many bytes of events may wait for a client, from `4096` to `1048576`. A larger event is still sent. A value over the default has [conditions](#more-bytes-waiting-for-each-client). |
+
+With [token introspection](AUTHENTICATION.md#opaque-tokens-introspection), checking the credentials of a stream again calls the provider, unless the answer is still in the cache. With many open streams, a short `HTTP_STREAM_RECHECK` therefore sends the provider many requests. For example, 1,000 streams with different tokens and a value of `5s` can send up to 200 requests per second.
 
 None of these values may be negative. Simulations from the documentation do not count toward the limits.
 
 Each stream uses about 45 KB of memory (45 MB for 1,000 streams) and one connection. Take this into account when you increase `HTTP_MAX_STREAMS`. When `HTTP_MAX_CONNECTIONS` is set, keep `HTTP_MAX_STREAMS` below it. Otherwise, streams could take every connection, and the warning `event streams can take every connection` appears at startup. For `HTTP_MAX_STREAMS_PER_CLIENT`, all users of a web application that shares one API key count as one client. On a public endpoint, all users behind one address also count as one client.
 
-A client that does not read delays only its own stream. When 64 KiB of events are waiting for that client, the iterator of its stream also waits. After 15 seconds without reading, the stream ends (`slow`).
+A client that does not read delays only its own stream. When `HTTP_STREAM_PENDING_BYTES` of events (64 KiB) are waiting for that client, the iterator of its stream also waits. After `HTTP_STREAM_WRITE_TIMEOUT` (15 seconds) without reading, the stream ends (`slow`).
 
 The streams of [other transports](TRANSPORTS.md#event-streams), such as gRPC, count toward the same limits. They do not hold an HTTP connection. For this reason, with `HTTP_MAX_STREAMS=0` they still have a limit of their own, 1000 in each replica.
 
 A stream whose endpoint takes a body, such as a `POST`, keeps the room of that body in the memory budget of bodies (`HTTP_BODY_MEMORY`) until the stream ends. Many of these streams with large bodies can fill the budget, and other requests with a body then receive `503 overloaded`. Limit their size, or send large data in a separate request.
 
-A WebSocket counts as a stream for all of these limits. `HTTP_STREAM_HEARTBEAT` sets how often the server sends it a ping. A client that does not answer within 15 seconds is disconnected. Each WebSocket uses about 50 KB of memory. The following settings apply only to WebSockets and are part of `wsdovela.Settings`:
+A WebSocket counts as a stream for all of these limits. `HTTP_STREAM_HEARTBEAT` sets how often the server sends it a ping. A client that does not answer within `HTTP_STREAM_WRITE_TIMEOUT` is disconnected. Each WebSocket uses about 50 KB of memory. The following settings apply only to WebSockets and are part of `wsdovela.Settings`:
 
 | Variable | Field | Default | |
 |---|---|---|---|
-| `WS_MAX_MESSAGE_BYTES` | `MaxMessageBytes` | `65536` | The maximum size of a client message, from 1 to 67108864 (64 MiB). A client that sends a larger message is disconnected. Each connection may hold two messages in memory. |
+| `WS_MAX_MESSAGE_BYTES` | `MaxMessageBytes` | `65536` | The maximum size of a client message, from 1 to 67108864 (64 MiB). A client that sends a larger message is disconnected. Each connection may hold two messages in memory. With [`Concurrency`](#several-messages-at-once), the additional ones count toward `HTTP_BODY_MEMORY`. |
 | `WS_MESSAGE_RPS`, `WS_MESSAGE_BURST` | `MessageRPS`, `MessageBurst` | `20`, `40` | The number of messages handled per second on each connection, after an initial burst of at least 1. Additional messages wait, because the server stops reading. No message is refused or lost. `WS_MESSAGE_RPS=0` means no limit. |
 | `WS_COMPRESSION` | `Compression` | `false` | Compresses messages larger than 512 bytes for clients that support compression. It uses CPU and about 1 MB for each message that is compressed at the same time. Keep it disabled if a message may contain a secret together with data that a client chose. |
 
@@ -479,16 +519,63 @@ Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTT
 
 **With your own `http.Server`** (`srv.Handler()` instead of `srv.ListenAndServe`), streams work the same way, and its `Shutdown` method ends them. However, it does not wait for WebSockets, because net/http does not track the connections that it hands over. `srv.ListenAndServe` does wait, so each message in progress finishes. Middleware that wraps the `ResponseWriter` must implement `Unwrap() http.ResponseWriter`. Otherwise, events cannot be flushed and the stream fails. In that case, the log shows `a middleware around the handler hides http.Flusher`. A WebSocket fails in the same way when `http.Hijacker` cannot be reached.
 
+### More bytes waiting for each client
+
+A larger `HTTP_STREAM_PENDING_BYTES` lets a client fall further behind before its iterator waits. Each stream can hold up to four times the value: what is being sent and what waits behind it, each in a buffer of up to twice its content. The server therefore refuses to start with a value over `65536` in these cases, when the application has an event stream or a WebSocket:
+
+- `HTTP_MAX_STREAMS` is `0` and the memory guard sets no cap on the streams.
+- The service knows its memory limit, and what all the streams could hold above the default is more than an eighth of it. That amount is `HTTP_MAX_STREAMS × 4 × (HTTP_STREAM_PENDING_BYTES − 65536)`.
+
+The error gives the values that would work. For example, with 256 MiB and 96 streams, the largest value is 152917 bytes. A hub does not need a larger value, because it already keeps the events that a slow client has not received.
+
 ## Security
 
-- **Credentials are checked again** every 30 seconds while the stream is open. A token that expired, or a key that was revoked or deleted, ends the stream. If the verifier cannot answer, for example because the provider is unavailable, the stream continues until the verifier can answer. A change of scopes or roles in your own data is not detected. `HTTP_STREAM_MAX_DURATION` limits how long such a change can go unnoticed, because each reconnection runs the handler again.
+- **Credentials are checked again** every `HTTP_STREAM_RECHECK` (30 seconds) while the stream is open. A token that expired, or a key that was revoked or deleted, ends the stream. If the verifier cannot answer, for example because the provider is unavailable, the stream continues until the verifier can answer. A change of scopes or roles in your own data is not detected. `HTTP_STREAM_MAX_DURATION` limits how long such a change can go unnoticed, because each reconnection runs the handler again. To apply the change at once, [end the streams of the caller](#ending-the-streams-of-a-caller).
 - **Topics are the authorization mechanism.** A subscriber receives everything published to its topics. Check in the handler that the caller may see those topics. Build the topic names from the principal or from data that you checked, for example `"tenant:" + tenantID`. Do not publish the data of several tenants to one topic with the intention of filtering it later.
 - Event IDs reveal nothing about other topics. If a client sends an ID that it made up, it only receives a reset.
 - Data is written as JSON, which contains no line breaks. IDs or names that contain a line break are rejected. As a result, data from users cannot forge an event. In the browser, however, the data is still text from third parties, so display it with `textContent`.
 - Event stream endpoints follow the same CORS settings as other endpoints. CORS does not apply to WebSockets, so the server checks their origin itself (see [above](#a-client-for-browsers)).
 - **Credentials that the browser attaches by itself.** A WebSocket handshake has no preflight, and the browser sends it with the user's cookies and client certificate. For this reason, `*` and the patterns of `HTTP_CORS_ORIGIN_PATTERNS` open a socket from another origin only when the handshake carries neither: the endpoint reads no cookie, and the connection presented no client certificate (`HTTP_TLS_CLIENT_CA_FILE`). Otherwise, only the same host and the origins that `HTTP_CORS_ORIGINS` lists by name pass. A pattern trusts every subdomain, including a forgotten one, so it is not enough here.
 - **Client certificates.** With [client certificates](CONFIGURATION.md#client-certificates), an event stream and each WebSocket message see the certificate of their connection in `dovela.ClientCertificate(ctx)`. With `HTTP_TLS_CLIENT_CA_RELOAD`, the certificate of an open stream or WebSocket is checked again together with the credentials. When its authority is no longer in the file, the stream ends with the reason `credentials`.
-- WebSocket messages come from outside, like any request body. They are validated. You must check what each caller may do in `Receive` or in the use case, for every message.
+- WebSocket messages come from outside, like any request body. They are validated. Binary messages are the exception: [nothing validates them](#binary-messages). You must check what each caller may do in `Receive`, in `ReceiveBinary` or in the use case, for every message.
+
+### Ending the streams of a caller
+
+`Server.EndStreams(subject)` ends the event streams and the WebSockets that a caller has open. Use it when a user is blocked, signs out or loses a role. The subject is `Principal.Subject`, such as `apikey:billing` or the `sub` of a token. It returns the number of streams that it ended.
+
+```go
+if err := users.Block(ctx, id); err != nil {
+	return err
+}
+srv.EndStreams(id)
+```
+
+- **Change the data first, and then call it.** `EndStreams` does not ban anyone. The client reconnects within seconds, and it is authenticated and authorized as in any request. If the change is not saved yet, the client gets its stream back.
+- The events stop at once. A WebSocket finishes and answers the messages in progress, and then closes with the code `1001`. The reason is `ended`.
+- It also ends the streams that the caller has over [other transports](TRANSPORTS.md#event-streams), such as gRPC.
+- It compares the whole subject. Streams without a caller have no subject, so it cannot end them, and an empty subject ends nothing. If several users share one API key, they share its subject, and all their streams end.
+- **It ends only the streams of its own replica.** With several replicas, tell the others through a [hub](#several-replicas). Do this in `start`, after `dovela.New`:
+
+```go
+import "github.com/LautaroTiamat/dovela/contrib/redisdovela/broadcast"
+
+// ended carries the callers whose streams must end, in every replica.
+ended := live.NewHub[string](
+	live.WithLogger(svc.Logger),
+	live.WithBroadcaster(broadcast.New(c, "ended-streams", broadcast.Options{})),
+)
+svc.OnStop(ended.Close)
+go func() {
+	for e, err := range ended.Subscribe(svc.Context(), "", "ended") {
+		if err != nil {
+			return // the hub is closed
+		}
+		srv.EndStreams(e.Data) // a reset or a position has no data: it ends nothing
+	}
+}()
+```
+
+Then call `ended.Publish(ctx, "ended", "", id)` in place of `srv.EndStreams(id)`. The replica that publishes receives the event as well. A replica that loses its connection to Valkey for a long time can miss an event. For that caller, `HTTP_STREAM_RECHECK` and `HTTP_STREAM_MAX_DURATION` still apply.
 
 ## Behind a proxy
 
@@ -504,7 +591,7 @@ Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTT
   | HAProxy | Only `timeout tunnel`, which replaces the other timeouts once the connection is open |
   | Caddy, Traefik | No configuration needed |
   | Envoy | `upgrade_configs: [{ upgrade_type: websocket }]`, and `timeout: 0s` in the route, also for event streams |
-- **Deploys.** Streams end as soon as the service is told to stop, so clients that read do not use up `HTTP_SHUTDOWN_TIMEOUT`. A client that does not read can delay the stop for up to 15 seconds. Over gRPC, it can delay it for all of `HTTP_SHUTDOWN_TIMEOUT` (see [Event streams over gRPC](TRANSPORTS.md#event-streams)).
+- **Deploys.** Streams end as soon as the service is told to stop, so clients that read do not use up `HTTP_SHUTDOWN_TIMEOUT`. A client that does not read can delay the stop for up to `HTTP_STREAM_WRITE_TIMEOUT` (15 seconds). Over gRPC, it can delay it for all of `HTTP_SHUTDOWN_TIMEOUT` (see [Event streams over gRPC](TRANSPORTS.md#event-streams)).
 
 ## Logs, metrics and tools
 
@@ -516,7 +603,7 @@ Once a stream has started, it no longer counts toward `HTTP_MAX_IN_FLIGHT`. `HTT
 - An AsyncAPI 3.0 document describes the event streams and the WebSockets together. The documentation serves it at `/_dovela/asyncapi.json`, with the same access rules as `/_dovela/openapi.json`, and links to it from the overview and from the side menu. The command `go tool dovela asyncapi` prints it. An application without event streams and without WebSockets has no AsyncAPI document. In that case, the links are not shown and the path answers `404`, and the command prints a document with no channels.
 - In the AsyncAPI document, each endpoint is a channel, and the ID of the channel is the ID of the endpoint. The operation `<id>.send` lists what the server sends: events, resets and problems, and for a WebSocket also positions and the answer to each message. The operation `<id>.receive` lists the message that a WebSocket accepts. The schemas are the same as in the OpenAPI document. The `id` of a message has `maxLength: 64`, and its description states that the limit is 64 bytes in UTF-8, because a schema can only count characters.
 - In the AsyncAPI document, the query parameters are in the HTTP binding of the operation, or in the WebSocket binding of the channel together with the headers. The bindings have no member for cookies, so cookie parameters are in the extension `x-dovela-cookies` of the same binding, as an object schema like the one of the query. The scopes that the endpoint requires are in `x-dovela-scopes`. AsyncAPI 3.0 has no member for deprecation. An endpoint with `//dovela:deprecated` has `x-dovela-deprecated: true` in its operations, and the description of its channel says that it is deprecated.
-- Binary WebSocket messages are not described in either document. The request headers and the body of an event stream, and the error responses that an event stream or a WebSocket gives instead of opening, are in the OpenAPI document, under the same operation ID.
+- [Binary WebSocket messages](#binary-messages) are not described in either document. The AsyncAPI document says so in the description of the channel. The request headers and the body of an event stream, and the error responses that an event stream or a WebSocket gives instead of opening, are in the OpenAPI document, under the same operation ID.
 - Event streams are also available over gRPC, when `GRPC_EVENTS` is set (see [Event streams over gRPC](TRANSPORTS.md#event-streams)). Any other transport can run them with [`Server.InvokeStream`](TRANSPORTS.md#streams-of-events-with-invokestream). `Server.Invoke` returns `ErrStreamOperation`. WebSockets are available only over HTTP. A messaging route that points to an event stream or a WebSocket is rejected at startup.
 
 ## What to expect

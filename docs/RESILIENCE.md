@@ -84,6 +84,8 @@ Both settings cover the JSON bodies that the server writes for HTTP clients: the
 
 **Limits of one endpoint.** `//dovela:maxbody` and `//dovela:timeout` give one endpoint a larger body or longer deadlines ([Limits of one endpoint](#limits-of-one-endpoint)). The directives never change the division above: the budget stays the one that you set or that the guard chose. An endpoint that raises its body limit above `HTTP_MAX_BODY_BYTES` needs a budget of at least twice that limit, or the server does not start. The endpoints with a raised body limit or with longer deadlines take their room from half of the budget, so every other endpoint always keeps the other half. A file larger than that half is the exception. It takes the whole half, and the budget counts its full size, as on any other endpoint. On those endpoints, the budget counts the buffer that a body is read into before the buffer is made, and not only the bytes that arrived. Two things are still not counted. While a buffer grows, the old buffer and the new one exist for the time of one copy, so the memory in use can briefly be up to twice what the budget shows for one body. The value that a JSON body is decoded into is not counted either, which is why a JSON body stops at 32 MiB.
 
+**Event streams and WebSockets.** What the guard counts for a connection covers a stream with the default `HTTP_STREAM_PENDING_BYTES`. The service does not start with a larger value when what all the streams could hold above the default is more than an eighth of the memory limit ([the exact rule](REALTIME.md#more-bytes-waiting-for-each-client)). When a WebSocket handles [several messages at once](REALTIME.md#several-messages-at-once), each message after the first one takes room in `HTTP_BODY_MEMORY`, and never from its last half. The keys that a hub remembers (`live.WithDedupWindow`) are not counted.
+
 **Buffers.** Smaller buffers limit the memory that each connection uses. They also limit how fast one connection can transfer data over a long distance, to about 64 KiB per round trip. Behind a proxy or a load balancer in the same network, as in Kubernetes, this limit has no visible effect. To serve large uploads or downloads directly to distant clients, raise `HTTP_SOCKET_BUFFER`. Then lower `HTTP_MAX_CONNECTIONS` or raise the memory limit to match.
 
 **Headers and HTTP/2 requests.** The server reads the headers of a request before it can apply any limit to that request. Over HTTP/1.1, a connection carries one request at a time, so each open connection can make the process hold up to `HTTP_MAX_HEADER_BYTES`. The 2 MiB that the guard counts for a connection cover this memory. Over HTTP/2, a connection can hold that much for each request that it carries, up to `HTTP_H2_MAX_CONCURRENT_STREAMS` requests at the same time. With the default values, the guard does not count this memory in full (see the next paragraph). A raised value is counted in full, and the service does not start when the cap on connections does not cover it:
@@ -483,6 +485,19 @@ For example, a thousand `book_not_found` errors never open a breaker. A database
 | `BREAKER_HALF_OPEN_CALLS` | `3` | The minimum is `1`. |
 
 In code, these settings are the fields of `Settings.Breakers`.
+
+### Values for one port
+
+`BREAKER_PORTS` gives some ports values of their own. Each entry is the name of a port and what changes for it. Entries are separated by commas:
+
+```sh
+BREAKER_PORTS="PaymentGateway failure_ratio=0.3 min_calls=5 open_for=10s, Mailer enabled=false"
+```
+
+- The keys are `enabled`, `failure_ratio`, `min_calls`, `window`, `open_for` and `half_open_calls`. They have the same limits as the variables above. A key that an entry does not give has the value of its variable.
+- The name of a port is the name of its interface, as the docs show it. A name that is not an outbound port of the application logs a warning at startup.
+- With `enabled=false`, the port has no breaker. With `BREAKER_ENABLED=false` and `enabled=true` in one entry, only that port has one.
+- An entry that cannot be read stops the startup, and the error gives its position. There can be at most 64 entries.
 
 There is one breaker per port and per replica. If the `BookRepository` breaker opens, calls to `PaymentGateway` are not affected. Breakers are stored in the request context. Work that runs outside requests, such as jobs and consumers, shares them by starting from `server.Context(ctx)`.
 

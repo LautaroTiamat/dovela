@@ -84,6 +84,8 @@ Los dos ajustes cubren los cuerpos JSON que el servidor escribe para los cliente
 
 **Límites de un endpoint.** `//dovela:maxbody` y `//dovela:timeout` dan a un endpoint un cuerpo más grande o plazos más largos ([Límites de un endpoint](#límites-de-un-endpoint)). Las directivas nunca cambian el reparto anterior: el presupuesto sigue siendo el que definiste o el que eligió la guarda. Un endpoint que sube su límite de cuerpo por encima de `HTTP_MAX_BODY_BYTES` necesita un presupuesto de al menos el doble de ese límite, o el servidor no arranca. Los endpoints con un límite de cuerpo más alto o con plazos más largos toman su espacio de la mitad del presupuesto, así que los demás endpoints siempre conservan la otra mitad. Un archivo mayor que esa mitad es la excepción. Ocupa toda la mitad, y el presupuesto cuenta su tamaño completo, como en cualquier otro endpoint. En esos endpoints, el presupuesto cuenta el búfer en el que se lee un cuerpo antes de crearlo, y no solo los bytes que llegaron. Dos cosas siguen sin contarse. Mientras un búfer crece, el búfer anterior y el nuevo existen durante el tiempo de una copia, así que la memoria en uso puede ser por un momento hasta el doble de lo que el presupuesto muestra para un cuerpo. El valor en el que se decodifica un cuerpo JSON tampoco se cuenta, y por eso un cuerpo JSON se detiene en 32 MiB.
 
+**Streams de eventos y WebSockets.** Lo que la guarda cuenta por conexión cubre un stream con el valor por defecto de `HTTP_STREAM_PENDING_BYTES`. El servicio no arranca con un valor mayor cuando lo que todos los streams podrían retener por encima del valor por defecto es más de un octavo del límite de memoria ([la regla exacta](REALTIME.md#más-bytes-en-espera-para-cada-cliente)). Cuando un WebSocket atiende [varios mensajes a la vez](REALTIME.md#varios-mensajes-a-la-vez), cada mensaje después del primero ocupa espacio en `HTTP_BODY_MEMORY`, y nunca de su última mitad. Las claves que recuerda un hub (`live.WithDedupWindow`) no se cuentan.
+
 **Búferes.** Los búferes más pequeños limitan la memoria que usa cada conexión. También limitan la velocidad con la que una conexión puede transferir datos a larga distancia, a unos 64 KiB por ida y vuelta. Detrás de un proxy o un balanceador de carga en la misma red, como en Kubernetes, este límite no tiene un efecto visible. Para servir subidas o descargas grandes directamente a clientes lejanos, aumenta `HTTP_SOCKET_BUFFER`. Luego reduce `HTTP_MAX_CONNECTIONS` o aumenta el límite de memoria en la misma proporción.
 
 **Encabezados y solicitudes HTTP/2.** El servidor lee los encabezados de una solicitud antes de poder aplicarle algún límite. Con HTTP/1.1, una conexión lleva una solicitud a la vez, así que cada conexión abierta puede hacer que el proceso retenga hasta `HTTP_MAX_HEADER_BYTES`. Los 2 MiB que la guarda cuenta por conexión cubren esta memoria. Con HTTP/2, una conexión puede retener esa cantidad por cada solicitud que lleva, hasta `HTTP_H2_MAX_CONCURRENT_STREAMS` solicitudes al mismo tiempo. Con los valores predeterminados, la guarda no cuenta toda esta memoria (consulta el párrafo siguiente). Un valor aumentado se cuenta completo, y el servicio no inicia cuando el tope de conexiones no lo cubre:
@@ -483,6 +485,19 @@ Por ejemplo, mil errores `book_not_found` nunca abren un breaker. Una base de da
 | `BREAKER_HALF_OPEN_CALLS` | `3` | El mínimo es `1`. |
 
 En código, estos ajustes son los campos de `Settings.Breakers`.
+
+### Valores para un puerto
+
+`BREAKER_PORTS` da valores propios a algunos puertos. Cada entrada es el nombre de un puerto y lo que cambia para él. Las entradas se separan con comas:
+
+```sh
+BREAKER_PORTS="PaymentGateway failure_ratio=0.3 min_calls=5 open_for=10s, Mailer enabled=false"
+```
+
+- Las claves son `enabled`, `failure_ratio`, `min_calls`, `window`, `open_for` y `half_open_calls`. Tienen los mismos límites que las variables de arriba. Una clave que la entrada no indica tiene el valor de su variable.
+- El nombre de un puerto es el nombre de su interfaz, como lo muestra la documentación. Un nombre que no es un puerto de salida de la aplicación registra una advertencia al arrancar.
+- Con `enabled=false`, el puerto no tiene breaker. Con `BREAKER_ENABLED=false` y `enabled=true` en una entrada, solo ese puerto tiene uno.
+- Una entrada que no se puede leer impide el arranque, y el error indica su posición. Puede haber como máximo 64 entradas.
 
 Hay un breaker por puerto y por réplica. Si se abre el breaker de `BookRepository`, las llamadas a `PaymentGateway` no se ven afectadas. Los breakers se guardan en el contexto de la solicitud. El trabajo que se ejecuta fuera de las solicitudes, como los trabajos y los consumidores, los comparte partiendo de `server.Context(ctx)`.
 

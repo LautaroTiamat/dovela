@@ -361,6 +361,28 @@ var q *sql.DB
 var a page.After
 var books []Book
 var err error
+-- docs/CONVENTIONS.md: h.cursors.Open( --
+//returns (BookPage, error)
+type Book struct{}
+type BookPage struct {
+	Items []Book
+	Next  string
+}
+type ListBooksInput struct {
+	After string
+	Size  int
+}
+type BookHandler struct {
+	cursors *page.Sealer
+	catalog interface {
+		Books(context.Context, page.After) (page.Window[domain.Book], error)
+	}
+}
+
+var h BookHandler
+var in ListBooksInput
+
+func toBooks([]domain.Book) []Book { return nil }
 -- docs/CONVENTIONS.md: func pageOf[T, D any] --
 type Book struct{}
 type ListBooksInput struct{ Page, Size int }
@@ -462,6 +484,25 @@ type StockChange struct{}
 type TillInput struct{ After string }
 
 func toStockChange(domain.StockChange) StockChange { return StockChange{} }
+-- docs/REALTIME.md: ReceiveBinary: func( --
+type ScanOptions struct{}
+type Label struct{}
+type LabelHandler struct {
+	labels interface {
+		Watch(context.Context) live.Events[Label]
+		Read(ctx context.Context, image []byte) error
+	}
+}
+
+func (h *LabelHandler) options(context.Context, ScanOptions) error { return nil }
+-- docs/REALTIME.md: users.Block(ctx, id) --
+//returns error
+var id string
+var users interface {
+	Block(context.Context, string) error
+}
+-- docs/REALTIME.md: ended.Subscribe(svc.Context() --
+var c *redis.Client
 -- docs/RESILIENCE.md: redisdovela.Setup(svc, c.Redis) --
 type Config struct{ Redis redisdovela.Settings }
 -- docs/RESILIENCE.md: h.reports.Export(ctx, in.Year) --

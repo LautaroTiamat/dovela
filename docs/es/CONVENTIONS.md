@@ -876,7 +876,33 @@ if len(books) > a.Size {
 
 Un cursor que no se puede leer, que tiene más de 8 KiB o que se creó para un orden distinto recibe `400 invalid_cursor`, en inglés o en español. `EncodeCursor` falla con una clave nula y cuando el cursor tendría más de 8 KiB. El analizador documenta `invalid_cursor` en cada endpoint que llama a `FindAfter` o `DecodeCursor`, o que devuelve `page.ErrInvalidCursor`. `FindPageByKeys` nunca lee un cursor, así que no agrega este error. Como en `FindPage` y `FindAfter`, su consulta debe empezar en `gormdovela.Conn` (DOV500), y sus tablas aparecen como leídas.
 
-Un cursor es texto base64 que contiene los valores de las claves de orden del último elemento. Los clientes pueden leerlo y falsificarlo. Un cursor falsificado solo mueve el inicio de la página, dentro de las filas que la consulta ya permite. Sin embargo, cualquiera puede leer los valores de un cursor. Ordena solo por columnas que el cliente tiene permitido ver, y nunca por un valor secreto.
+Un cursor es texto base64 que contiene los valores de las claves de orden del último elemento. Los clientes pueden leerlo y falsificarlo. Un cursor falsificado solo mueve el inicio de la página, dentro de las filas que la consulta ya permite. Sin embargo, cualquiera puede leer los valores de un cursor. Ordena solo por columnas que el cliente tiene permitido ver, y nunca por un valor secreto. Si el orden necesita un valor que el cliente no debe ver, sella el cursor.
+
+#### Cursores sellados
+
+`page.Sealer` cifra un cursor (AES-256-GCM), para que los clientes no puedan leerlo ni cambiarlo. Crea uno al arrancar con `page.NewSealer(keys...)`, sella el cursor que envías y abre el que recibes:
+
+```go
+cursor, err := h.cursors.Open("books.list", in.After) // antes de decodificarlo
+if err != nil {
+	return BookPage{}, err // page.ErrInvalidCursor: 400 invalid_cursor
+}
+w, err := h.catalog.Books(ctx, page.After{Cursor: cursor, Size: in.Size}.Normalize(20, 100))
+if err != nil {
+	return BookPage{}, err
+}
+next, err := h.cursors.Seal("books.list", w.Next)
+if err != nil {
+	return BookPage{}, err
+}
+return BookPage{Items: toBooks(w.Items), Next: next}, nil
+```
+
+- **Claves.** Cada clave tiene al menos 32 bytes aleatorios, por ejemplo de `openssl rand -base64 32`, decodificados. Cárgala desde una variable marcada con `secret:"true"`, y usa las mismas claves en todas las réplicas. La primera clave sella, y todas las claves abren, hasta 8. Para reemplazar una clave, agrega la nueva después de la actual en todas las réplicas, luego ponla primera, y quita la vieja cuando ningún cliente pueda tener cursores suyos.
+- **Propósito.** El primer argumento nombra la lista, como el ID del endpoint. Un cursor sellado para un propósito se rechaza para cualquier otro, así que da a cada lista el suyo. Escríbelo como una constante, y nunca lo tomes de la solicitud. Para impedir que un llamador use el cursor de otro, agrégale el sujeto del llamador.
+- **No es un permiso, y no vence.** La consulta debe seguir seleccionando solo las filas que el llamador puede ver.
+- **Al activarlo se rechazan los cursores que los clientes ya tienen.** Un cursor sin sellar recibe `400 invalid_cursor`, y el cliente vuelve a empezar desde la primera página. Lo mismo ocurre cuando se quita una clave.
+- Un cursor sellado es alrededor de un tercio más largo que el original, más 44 caracteres. Comprueba que la regla `max` del parámetro deje lugar para él. Un cursor vacío sigue vacío.
 
 ## Muchos endpoints parecidos
 
