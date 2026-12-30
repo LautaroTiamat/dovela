@@ -606,7 +606,7 @@ func (s *Server) invocationRequest(ctx context.Context, c Call, op Operation, in
 	}
 	req.ContentLength = length
 	for k, vs := range c.Header {
-		if invocableHeader(k) {
+		if s.invocableHeader(k) {
 			for _, v := range vs {
 				req.Header.Add(k, v)
 			}

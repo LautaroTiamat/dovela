@@ -57,6 +57,17 @@ func giveBoth(part, all *bodyBudget, n int64) {
 	}
 }
 
+// giveEach gives back an amount to each: fromPart bytes to part, when it is
+// not nil, and fromAll to all.
+func giveEach(part, all *bodyBudget, fromPart, fromAll int64) {
+	if fromAll > 0 {
+		all.give(fromAll)
+	}
+	if part != nil && fromPart > 0 {
+		part.give(fromPart)
+	}
+}
+
 // mostOf is the most that one request may hold: the whole share when it
 // takes from one, else the whole budget.
 func mostOf(part, all *bodyBudget) int64 {

@@ -217,6 +217,9 @@ func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route
 			return
 		}
 		defer s.streams.leave(client)
+		if c := streamConn(ctx); c != nil {
+			defer c.hold()() // a drain does not count this connection
+		}
 	}
 	st := &stream{s: s, auth: auth, some: make(chan struct{}, 1), room: make(chan struct{}, 1), end: make(chan struct{}), done: make(chan struct{})}
 	st.ctx, st.cancel = context.WithCancelCause(context.WithValue(ctx, streamKey{}, st))
@@ -509,7 +512,7 @@ func (st *stream) pump() {
 		expired = t.C
 	}
 	simulated := sim.IsSimulation(st.ctx)
-	if st.auth.secured() && !simulated {
+	if (st.auth.secured() || st.s.certRechecked(st.req)) && !simulated {
 		t := time.NewTicker(cfg.recheck + rand.N(cfg.recheck/10+1))
 		defer t.Stop()
 		recheck = t.C
@@ -606,6 +609,9 @@ func (st *stream) recheck() (err error) {
 			err = nil
 		}
 	}()
+	if err := st.s.certRevoked(st.req); err != nil || !st.auth.secured() {
+		return err
+	}
 	_, err = st.s.authenticate(st.req, st.auth, nil)
 	if fe, ok := fault.As(err); ok && (fe.Kind() == fault.KindUnauthenticated || fe.Kind() == fault.KindForbidden) {
 		return err

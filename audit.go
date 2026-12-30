@@ -52,7 +52,8 @@ type AuditEvent struct {
 	// ("grpc"); empty for HTTP requests.
 	Transport string
 	// Reason tells why a docs sign-in failed ("invalid_key", "sso_failed",
-	// "no_read_role"); empty otherwise.
+	// "no_read_role"), or that the docs refused the caller chosen for a
+	// simulation ("no_simulate_as_role", see SimulatedAs); empty otherwise.
 	Reason string
 	// Topic, IDs and Count are the topic of dead letters requeued or
 	// discarded from the docs, the IDs asked for (at most 50), and how many
@@ -69,6 +70,17 @@ type AuditEvent struct {
 	// filled only when AUDIT_USER_AGENT is on (LogSettings.AuditUserAgent),
 	// and empty otherwise: it is the one header that records may hold.
 	UserAgent string
+	// SimulatedAs is the subject that a reader of the docs chose as the
+	// caller of a simulation (DOCS_SIMULATE_AS_ROLES), in a "docs.simulate"
+	// action; empty otherwise. Actor is still the reader. With an empty
+	// Reason the simulation ran as that caller, and Status is the answer of
+	// the endpoint, whatever it is: a 403 is then the answer of the
+	// application, and 500 is also the status of a handler that did not
+	// return. With the Reason "no_simulate_as_role" the docs refused the
+	// choice (Status 403) and nothing ran. A simulation that the docs
+	// answered without running, for any other cause, has no SimulatedAs. The
+	// scopes and claims that the reader chose are never recorded.
+	SimulatedAs string
 }
 
 // withAudit turns on the audit log: one record per security-relevant request
@@ -172,6 +184,9 @@ func (s *Server) logAudit(ctx context.Context, e AuditEvent) {
 	}
 	if e.UserAgent != "" {
 		attrs = append(attrs, slog.String("user_agent", e.UserAgent))
+	}
+	if e.SimulatedAs != "" {
+		attrs = append(attrs, slog.String("simulated_as", e.SimulatedAs))
 	}
 	r := slog.NewRecord(e.Time, slog.LevelInfo, "audit", 0)
 	r.AddAttrs(slog.Group("audit", attrs...))

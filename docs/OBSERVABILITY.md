@@ -50,6 +50,7 @@ One record is written for each request when its response ends. The record has th
 | `request_id` | The `X-Request-ID` of the request, if it has up to 64 characters and they are letters, digits, `-`, `_` or `.`. Otherwise, a new ID of 24 hexadecimal digits. The response returns it in `X-Request-ID`, and problem documents include it in `request_id`. |
 | `auth`, `subject` | How the caller authenticated (`apikey`, `bearer`) and who the caller is. They are absent for anonymous requests. |
 | `auth_error` | The reason the credentials were rejected (`expired API key apikey:billing`, `missing scope orders:write`…). It never contains the credential itself. |
+| `client_cert` | The subject of the client certificate that the connection presented and the server verified, such as `CN=billing,O=Example`. It appears only with [client certificates](CONFIGURATION.md#client-certificates). It is an identity, like `subject`, and it is cut to 256 bytes. |
 | `limit` | The limit that refused the request with `429`, when the server uses `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, `//dovela:ratelimit` or `dovela.WithCallerRateLimits`: `ip` and `caller` for the limits of the server, `endpoint_ip` and `endpoint_caller` for those of the endpoint, and `in_flight` for `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
 | `transport` | `grpc`, `messaging` or `websocket` for calls that did not arrive as an HTTP request ([Transports](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). It is absent for HTTP. |
 | `events`, `stream_end`, `messages` | For [event streams and WebSockets](REALTIME.md#logs-metrics-and-tools): the events sent, the reason the stream ended and the messages received. |
@@ -61,6 +62,29 @@ The level of the record shows how the request ended:
 - `ERROR`: any other `5xx`, including a `501` that a handler writes itself.
 
 With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/healthz`, `/readyz`) and simulations from the docs are never logged.
+
+**Your own fields.** `dovela.LogAttrs` adds fields to the record of the current request. They come after the fields of the table:
+
+```go
+// ListOrders lists the orders of a tenant.
+func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Order, error) {
+	orders, err := h.orders.List(ctx, in.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	dovela.LogAttrs(ctx, slog.String("tenant", in.Tenant), slog.Int("orders", len(orders)))
+	return orders, nil
+}
+```
+
+The record of that request ends with `"tenant":"acme","orders":42`. These rules apply:
+
+- A request keeps at most 16 fields, in the order in which their keys were first added. The same key again, in any letter case, replaces its value.
+- A key has 1 to 64 characters, which are letters, digits, `_`, `.` or `-`. It cannot be a field that Dovela, `log/slog` or `Settings.Logger` write: the fields of the table, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` and `env`. It cannot be `timestamp`, `severity` or `message` either, which are the names that log collectors give to the time, the level and the message. These names are refused in every spelling that log stores treat as the same field: in any letter case, and with or without `_`, `-` and `.` (`requestId`, `Request-ID`, `request.id`). A key that starts with one of these names and a dot (`status.code`) is refused too. A handler therefore cannot change what the record says about the status, the caller or the address.
+- A value is a string, a number, a boolean, a duration or a time. A string is cut to 256 bytes. A `slog.LogValuer` is resolved first. Groups and other values are left out.
+- A field that breaks a rule is left out. The first time this happens in a process, a `DEBUG` record names the key and the reason, never the value.
+
+The function does nothing outside a request, and it is safe to call from several goroutines of a request. Each message of a WebSocket is a request of its own, with its own fields. The fields reach the access log only. Observers, traces, metrics and the audit log do not receive them. Do not add credentials, or personal data that your logs may not keep.
 
 ### Other records
 
@@ -89,7 +113,8 @@ Every server answers two probes. They are handled before the application's route
 
 - The probes need no credentials and answer any `Host`, even when `HTTP_ALLOWED_HOSTS` is set. They are not rate limited, and neither `HTTP_MAX_IN_FLIGHT` nor the memory guard holds them back. This prevents the orchestrator from restarting a service that is busy but healthy. The probes are not logged, traced or audited.
 - `/readyz` reports the names of the checks that failed, but never their errors. The errors are written to the log.
-- The checks run at the same time, and each one has up to 3 seconds. A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second. Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database.
+- The checks run at the same time, and each one has up to 3 seconds (`HTTP_READY_TIMEOUT`). This time must be shorter than `HTTP_WRITE_TIMEOUT`, because the answer of `/readyz` cannot be written after it. A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second (`HTTP_READY_CACHE`). Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database. The probes need no credentials, so this time cannot be set under 100 ms.
+- With [client certificates](CONFIGURATION.md#client-certificates), `GET` and `HEAD` on both probes are answered without a certificate.
 - `Server.Ready(ctx)` runs the same checks for a transport that has its own health protocol, such as the [gRPC health service](TRANSPORTS.md). It shares a run that is in progress, but it never reuses an older result.
 
 Add a check with `dovela.WithHealthCheck(name, fn)`. `gormdovela.Setup` and `sqldovela.Setup` add a `database` check. `oidcdovela` adds an `oidc` check, which fails until the provider's keys are loaded. The following example adds a check of your own:
@@ -374,10 +399,11 @@ In the logger, the audit record is an Info record with the message `audit`. Its 
 | `request_id`, `ip` (`RequestID`, `ClientIP`) | The same as in the access log. The IP takes `HTTP_TRUSTED_PROXIES` into account. |
 | `duration_ms` (`Duration`) | The time the request took. |
 | `transport` (`Transport`) | The transport of a `Server.Invoke` call (`grpc`, `messaging`), or `websocket`. It is absent for HTTP. |
-| `reason` (`Reason`) | The reason a docs sign-in failed: `invalid_key`, `sso_failed` or `no_read_role`. It is absent otherwise. |
+| `reason` (`Reason`) | The reason a docs sign-in failed: `invalid_key`, `sso_failed` or `no_read_role`. In a `docs.simulate` record, `no_simulate_as_role` means that the docs refused the caller that the reader chose (see `simulated_as`). It is absent otherwise. |
 | `topic`, `ids`, `count` (`Topic`, `IDs`, `Count`) | For dead letters requeued or discarded from the docs: the topic, the requested IDs (at most 50) and the number of dead letters requeued or discarded. They are absent otherwise. Refused or failed attempts are also recorded, with their `status` (`400`, `403`, `404`, `503`) and the count reached, which is usually `0`. |
 | `task` (`Task`) | For a scheduled task that was run, paused or resumed from the docs (status `303`): the task name. It is absent otherwise. Refused or failed attempts are also recorded, with their `status`, such as `409` for a task that was already running. |
 | `user_agent` (`UserAgent`) | The client's `User-Agent`, as [`dovela.UserAgent`](#your-own-audit-records) returns it. It is present only with `AUDIT_USER_AGENT=true`, and empty otherwise. For docs actions, it is the reader's browser. |
+| `simulated_as` (`SimulatedAs`) | The subject that a docs reader chose as the caller of a simulation (`DOCS_SIMULATE_AS_ROLES`), in `docs.simulate` records. `actor` is still the reader. Without a `reason`, the simulation ran as that caller and `status` is the answer of the endpoint. A `403` is then the answer of the application, and `500` is also the status of a handler that panicked or did not return. With the reason `no_simulate_as_role`, the docs refused the choice with `403` and nothing ran. It is absent otherwise, also when the docs answered without running the simulation for another cause. The scopes and the claims that the reader chose are never recorded. |
 | (`Time`) | The time the request arrived. It is the record's `time`. |
 
 The audit log never contains request or response bodies, headers, the query string, tokens or API keys. The one exception is the `User-Agent`, and only with `AUDIT_USER_AGENT=true`. The audit log records the route pattern instead of the path, so identifiers in URLs are also kept out of it.

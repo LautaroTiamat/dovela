@@ -40,6 +40,13 @@ type Request struct {
 	// Upload is the file of an endpoint that takes one as its body
 	// (UploadTypes), sent as the whole body instead of Body.
 	Upload *Upload `json:"upload,omitempty"`
+	// Cookies are the cookie fields of the console: values of the cookie
+	// parameters that the endpoint declares, by name. The Cookie header of the
+	// request is built from them alone (cookies.go).
+	Cookies map[string]string `json:"cookies,omitempty"`
+	// As is the caller that a simulation runs as, when the reader chose one
+	// and may (identity.go). Never with a real request.
+	As *As `json:"as,omitempty"`
 }
 
 // Upload is a file to send as the body of a request: its bytes, its media
@@ -138,6 +145,11 @@ func Run(ctx context.Context, handler http.Handler, begin BeginFunc, ep *model.E
 	if begin == nil || !ep.Simulable {
 		return nil, ErrNotSimulable
 	}
+	if req.As != nil {
+		if err := req.As.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	res, err := execute(ctx, handler, begin, ep, req, "127.0.0.1:0")
 	// The places of ep.SimulationWarnings are in code that the handler
 	// reaches. Generated code opens the span of the inbound layer right
@@ -155,6 +167,10 @@ func Run(ctx context.Context, handler http.Handler, begin BeginFunc, ep *model.E
 // is bypassed: handler must be the complete middleware chain, so the request
 // is authenticated, rate limited and logged like any other.
 func Trace(ctx context.Context, handler http.Handler, ep *model.Endpoint, req Request, remoteAddr string) (*Result, error) {
+	if req.As != nil {
+		// A real request has the caller of its own credentials.
+		return nil, &InputError{Reason: ReasonAsOnSend}
+	}
 	return execute(ctx, handler, nil, ep, req, remoteAddr)
 }
 
@@ -162,6 +178,10 @@ func Trace(ctx context.Context, handler http.Handler, ep *model.Endpoint, req Re
 // bypassed and the unit of work is always rolled back.
 func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *model.Endpoint, req Request, remoteAddr string) (*Result, error) {
 	target, err := buildURL(ep, req)
+	if err != nil {
+		return nil, err
+	}
+	cookie, err := cookieHeader(ep, req.Cookies)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +199,9 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	if begin != nil {
 		ctx = context.WithValue(ctx, bypassKey{}, true)
 		ctx = context.WithValue(ctx, targetKey{}, ep.ID)
+		if req.As != nil && HasCaller(ep) {
+			ctx = context.WithValue(ctx, asKey{}, req.As)
+		}
 		ctx, rollback, err = begin(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("dovela: starting simulation: %w", err)
@@ -240,6 +263,10 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	case len(req.Body) > 0:
 		hr.Header.Set("Content-Type", "application/json")
 	}
+	if cookie != "" {
+		// After the headers of the reader, among which Cookie is refused.
+		hr.Header.Set("Cookie", cookie)
+	}
 	hr.RemoteAddr = remoteAddr
 
 	w := newRecorder()
@@ -271,11 +298,20 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		res.Headers[k] = strings.Join(w.header[k], ", ")
+		values := w.header[k]
+		if http.CanonicalHeaderKey(k) == "Set-Cookie" {
+			values = maskSetCookies(values, req.Cookies)
+		}
+		res.Headers[k] = strings.Join(values, ", ")
 	}
+	maskCookies(res.Headers, req.Cookies)
+	asIgnored := begin != nil && req.As != nil && !HasCaller(ep)
 	if w.discard {
 		res.File = fileInfo(w.header, w.written)
 		res.Warnings = warnings(ep, res.Spans, len(res.Queries), rec.Truncated())
+		if asIgnored {
+			res.Warnings = append(res.Warnings, WarnAsIgnored)
+		}
 		if rbErr != nil {
 			res.Warnings = append(res.Warnings, WarnRollbackFailed)
 		}
@@ -295,6 +331,9 @@ func execute(ctx context.Context, handler http.Handler, begin BeginFunc, ep *mod
 		res.BodyText = string(b)
 	}
 	res.Warnings = warnings(ep, res.Spans, len(res.Queries), rec.Truncated())
+	if asIgnored {
+		res.Warnings = append(res.Warnings, WarnAsIgnored)
+	}
 	if rbErr != nil {
 		res.Warnings = append(res.Warnings, WarnRollbackFailed)
 	}
@@ -315,6 +354,9 @@ const (
 	// carries it when the request reached the handler; whether that code
 	// then ran depends on the path that the request took.
 	WarnOutsideUnitOfWork = "This endpoint reaches database code outside the unit of work. If that code ran, what it wrote was not rolled back."
+	// WarnAsIgnored: the reader chose a caller for an endpoint that
+	// authenticates nobody, so its handler has no caller.
+	WarnAsIgnored = "The caller to simulate as was ignored: this endpoint does not authenticate its callers."
 )
 
 // warnings explains gaps in a trace. Missing SQL is reported only when the

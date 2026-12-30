@@ -10,7 +10,9 @@ import (
 	"io"
 )
 
-// Reader is a request body held in memory.
+// Reader is a request body held in memory. It lets go of the bytes once
+// they were read to their end or taken: whoever counts the memory of the
+// body can then count it as that of its reader alone.
 type Reader struct {
 	b   []byte
 	off int

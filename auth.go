@@ -188,14 +188,7 @@ func (s *Server) authenticate(req *http.Request, a *routeAuth, ri *requestInfo) 
 	if sim.IsSimulation(req.Context()) {
 		// Simulations skip authentication (a docs session and its CSRF
 		// token stand for it) and run with the scopes the endpoint requires.
-		scopes := slices.Clone(a.scopes)
-		if len(a.anyScopes) > 0 {
-			// The first alternative only, the one that the challenge names:
-			// the alternatives are often levels, and a simulation must not
-			// run as the most privileged one by default.
-			scopes = append(scopes, a.anyScopes[0])
-		}
-		return Principal{Scheme: "simulation", Subject: "simulation", Scopes: scopes}, nil
+		return simulatedAs(req.Context(), simulationPrincipal(a)), nil
 	}
 	if a.bearer {
 		if tok, ok := bearerToken(req.Header); ok {

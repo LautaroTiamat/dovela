@@ -99,6 +99,10 @@ func (s *Server) startupWarnings() {
 	s.rotationWarnings()
 	s.streamWarnings()
 	s.fileWarnings()
+	s.corsWarnings()
+	s.runtimeWarnings()
+	s.flagWarnings()
+	s.responseWarnings()
 	s.limitWarnings()
 	s.rateWarnings()
 	if st.auditUserAgent && !s.auditing() {

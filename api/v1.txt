@@ -373,6 +373,7 @@ github.com/LautaroTiamat/dovela: field AuditEvent.Reason string
 github.com/LautaroTiamat/dovela: field AuditEvent.RequestID string
 github.com/LautaroTiamat/dovela: field AuditEvent.Route string
 github.com/LautaroTiamat/dovela: field AuditEvent.Scheme string
+github.com/LautaroTiamat/dovela: field AuditEvent.SimulatedAs string
 github.com/LautaroTiamat/dovela: field AuditEvent.Status int
 github.com/LautaroTiamat/dovela: field AuditEvent.Task string
 github.com/LautaroTiamat/dovela: field AuditEvent.Time time.Time
@@ -425,6 +426,7 @@ github.com/LautaroTiamat/dovela: field DocsSettings.Language string
 github.com/LautaroTiamat/dovela: field DocsSettings.Prefix string
 github.com/LautaroTiamat/dovela: field DocsSettings.ReadRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SendRoles []string
+github.com/LautaroTiamat/dovela: field DocsSettings.SimulateAsRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SimulateRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.Simulation *bool
 github.com/LautaroTiamat/dovela: field DocsSettings.TaskRoles []string
@@ -436,18 +438,30 @@ github.com/LautaroTiamat/dovela: field File.Inline bool
 github.com/LautaroTiamat/dovela: field File.Name string
 github.com/LautaroTiamat/dovela: field HTTPSettings.AllowedHosts []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.BodyMemory int64
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSMaxAge time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOriginPatterns []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOrigins []string
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSPrivateNetwork bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitBurst int
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitRPS float64
+github.com/LautaroTiamat/dovela: field HTTPSettings.ClientIPHeader string
+github.com/LautaroTiamat/dovela: field HTTPSettings.Compression bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.CompressionMinBytes int
+github.com/LautaroTiamat/dovela: field HTTPSettings.ConnectionsDrainAt int
 github.com/LautaroTiamat/dovela: field HTTPSettings.EndpointRateLimits *bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.H2C bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.H2MaxConcurrentStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Idempotency bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyMaxBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyTTL time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdleTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxBodyBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxHeaderBytes int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlightPerClient int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxResponseBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Port int
@@ -457,12 +471,18 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitIPv6Prefix int
 github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitRPS float64
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadHeaderTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadTimeout time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyCache time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.RequestTimeout time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ResponseBudget bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.ShutdownTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.SocketBuffer int
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamHeartbeat time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamMaxDuration time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSCertFile string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientAuth string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientCAFile string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientCAReload time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSKeyFile string
 github.com/LautaroTiamat/dovela: field HTTPSettings.TrustedProxies []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.WriteTimeout time.Duration
@@ -620,10 +640,12 @@ github.com/LautaroTiamat/dovela: field Upload.Data []byte
 github.com/LautaroTiamat/dovela: field Upload.Name string
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageBurst int
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageRate float64
+github.com/LautaroTiamat/dovela: func ClientCertificate(context.Context) *crypto/x509.Certificate
 github.com/LautaroTiamat/dovela: func ClientIP(context.Context) string
 github.com/LautaroTiamat/dovela: func ContextWithPrincipal(context.Context, Principal) context.Context
 github.com/LautaroTiamat/dovela: func DefaultSettings() Settings
 github.com/LautaroTiamat/dovela: func LoadSettings() (Settings, error)
+github.com/LautaroTiamat/dovela: func LogAttrs(context.Context, ...log/slog.Attr)
 github.com/LautaroTiamat/dovela: func Memory() MemoryStats
 github.com/LautaroTiamat/dovela: func New(App, ...Option) (*Server, error)
 github.com/LautaroTiamat/dovela: func NewMemoryDocsStore() DocsStore

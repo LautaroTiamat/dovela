@@ -119,7 +119,7 @@ func (s *Server) handshake(w http.ResponseWriter, req *http.Request, auth *route
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		return nil, errUpgradeRequired
 	}
-	if !s.socketOrigin(req, cookies) {
+	if !s.socketOrigin(req, cookies || s.ambientCert(req)) {
 		return nil, errCORS
 	}
 	var protocols []string
@@ -184,8 +184,12 @@ func hasToken(h http.Header, name, token string) bool {
 // readsCookies), the browser opens the socket with the user's cookies, and
 // nothing like the missing Access-Control-Allow-Credentials of fetch keeps
 // the page from reading the answers: "*" then counts for nothing, and only
-// the same host or an origin listed by name may open it.
-func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
+// the same host or an origin listed by name may open it. The same holds for
+// a handshake on a connection that presented a client certificate, which the
+// browser also attaches by itself (ambient), and for the patterns of
+// HTTP_CORS_ORIGIN_PATTERNS, which count like "*": they trust every
+// subdomain, also a forgotten one.
+func (s *Server) socketOrigin(req *http.Request, ambient bool) bool {
 	origin := req.Header.Get("Origin")
 	if origin == "" {
 		return true // not a browser
@@ -194,11 +198,11 @@ func (s *Server) socketOrigin(req *http.Request, cookies bool) bool {
 		return true
 	}
 	for _, o := range s.settings.corsOrigins {
-		if (o == "*" && !cookies) || strings.EqualFold(o, origin) {
+		if (o == "*" && !ambient) || strings.EqualFold(o, origin) {
 			return true
 		}
 	}
-	return false
+	return !ambient && matchOriginPatterns(s.settings.corsPatterns, origin)
 }
 
 // readsCookies reports whether the endpoint of route id binds a cookie
@@ -289,6 +293,14 @@ func (st *stream) upgrade(w http.ResponseWriter) error {
 	}
 	if err := st.ctx.Err(); err != nil {
 		return err
+	}
+	// The request ends with the handshake. Its place among the requests in
+	// progress (HTTP_MAX_IN_FLIGHT) goes back before the client can see the
+	// conversation open: given back after, the next request of that client
+	// could still find it taken.
+	if ri := info(st.ctx); ri != nil && ri.release != nil {
+		ri.release()
+		ri.release = nil
 	}
 	var c WebSocketConn
 	if docs := sim.SocketOf(st.ctx); docs != nil {
@@ -435,7 +447,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 	st, s := so.st, so.st.s
 	conn := info(st.ctx)
 	start := time.Now()
-	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject}
+	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject, clientCert: conn.clientCert}
 	ri.opts = conn.opts
 	inv := &invocation{target: conn.route, transport: "websocket", internal: true, message: true}
 	ctx = context.WithValue(context.WithValue(ctx, infoKey, ri), invocationKey{}, inv)
@@ -493,10 +505,14 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 	}()
 
 	sw := &statusWriter{status: http.StatusOK, wrote: true}
+	// The answer goes out once the message is logged and audited, as the
+	// response of a request does: a client that holds the answer finds the
+	// audit event written, and none is acknowledged without its event.
+	var answer func(*bytes.Buffer) error
 	switch {
 	case err == nil:
 		if ref != "" {
-			_ = st.put(func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.ok", nil) })
+			answer = func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.ok", nil) }
 		}
 	case errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled):
 		ri.closed, ri.code, sw.wrote = true, codeClientClosed, false
@@ -504,7 +520,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 		p, _ := s.describe(r, err)
 		s.report(r, p, err)
 		sw.status = p.Status
-		_ = st.put(func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.problem", p) })
+		answer = func(b *bytes.Buffer) error { return writeFrame(b, &ref, "", "dovela.problem", p) }
 	}
 	if observed {
 		s.endObserving(r, ri, sw, start)
@@ -514,6 +530,9 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 		if s.auditing() {
 			s.auditRequest(r, ri, sw.final(ri), start)
 		}
+	}
+	if answer != nil {
+		_ = st.put(answer)
 	}
 }
 

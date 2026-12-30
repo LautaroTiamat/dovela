@@ -50,6 +50,7 @@ Se escribe un registro por cada solicitud cuando termina su respuesta. El regist
 | `request_id` | El `X-Request-ID` de la solicitud, si tiene hasta 64 caracteres y estos son letras, dígitos, `-`, `_` o `.`. En otro caso, un ID nuevo de 24 dígitos hexadecimales. La respuesta lo devuelve en `X-Request-ID`, y los documentos de problema lo incluyen en `request_id`. |
 | `auth`, `subject` | Cómo se autenticó quien llama (`apikey`, `bearer`) y quién es. No aparecen en las solicitudes anónimas. |
 | `auth_error` | El motivo por el que se rechazaron las credenciales (`expired API key apikey:billing`, `missing scope orders:write`…). Nunca contiene la credencial. |
+| `client_cert` | El sujeto del certificado de cliente que la conexión presentó y el servidor verificó, como `CN=billing,O=Example`. Solo aparece con [certificados de cliente](CONFIGURATION.md#certificados-de-cliente). Es una identidad, como `subject`, y se recorta a 256 bytes. |
 | `limit` | El límite que rechazó la solicitud con `429`, cuando el servidor usa `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, `//dovela:ratelimit` o `dovela.WithCallerRateLimits`: `ip` y `caller` para los límites del servidor, `endpoint_ip` y `endpoint_caller` para los del endpoint, e `in_flight` para `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
 | `transport` | `grpc`, `messaging` o `websocket` para las llamadas que no llegaron como una solicitud HTTP ([Transportes](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). No aparece en HTTP. |
 | `events`, `stream_end`, `messages` | Para [streams de eventos y WebSockets](REALTIME.md#logs-métricas-y-herramientas): los eventos enviados, el motivo por el que terminó el stream y los mensajes recibidos. |
@@ -61,6 +62,29 @@ El nivel del registro indica cómo terminó la solicitud:
 - `ERROR`: cualquier otro `5xx`, incluido un `501` que un handler escribe por su cuenta.
 
 Con `LOG_LEVEL=warn`, las solicitudes exitosas no se registran. Las sondas de salud (`/healthz`, `/readyz`) y las simulaciones de la documentación nunca se registran.
+
+**Tus propios campos.** `dovela.LogAttrs` agrega campos al registro de la solicitud actual. Aparecen después de los campos de la tabla:
+
+```go
+// ListOrders lists the orders of a tenant.
+func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Order, error) {
+	orders, err := h.orders.List(ctx, in.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	dovela.LogAttrs(ctx, slog.String("tenant", in.Tenant), slog.Int("orders", len(orders)))
+	return orders, nil
+}
+```
+
+El registro de esa solicitud termina con `"tenant":"acme","orders":42`. Se aplican estas reglas:
+
+- Una solicitud conserva como máximo 16 campos, en el orden en que sus claves se agregaron por primera vez. La misma clave otra vez, en mayúsculas o minúsculas, reemplaza su valor.
+- Una clave tiene de 1 a 64 caracteres, que son letras, dígitos, `_`, `.` o `-`. No puede ser un campo que escriben Dovela, `log/slog` o `Settings.Logger`: los campos de la tabla, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` y `env`. Tampoco puede ser `timestamp`, `severity` ni `message`, que son los nombres que los recolectores de logs dan a la hora, al nivel y al mensaje. Estos nombres se rechazan en todas las formas de escribirlos que los almacenes de logs tratan como el mismo campo: en mayúsculas o minúsculas, y con o sin `_`, `-` y `.` (`requestId`, `Request-ID`, `request.id`). También se rechaza una clave que empieza con uno de estos nombres y un punto (`status.code`). Por lo tanto, un handler no puede cambiar lo que el registro dice del estado, de quien llama ni de la dirección.
+- Un valor es un texto, un número, un booleano, una duración o una fecha y hora. Un texto se corta a 256 bytes. Un `slog.LogValuer` se resuelve primero. Los grupos y los demás valores se omiten.
+- Un campo que incumple una regla se omite. La primera vez que esto ocurre en un proceso, un registro `DEBUG` nombra la clave y el motivo, nunca el valor.
+
+La función no hace nada fuera de una solicitud, y se puede llamar desde varias goroutines de una solicitud. Cada mensaje de un WebSocket es una solicitud propia, con sus propios campos. Los campos llegan solo al log de acceso. Los observadores, las trazas, las métricas y el registro de auditoría no los reciben. No agregues credenciales, ni datos personales que tus logs no puedan conservar.
 
 ### Otros registros
 
@@ -89,7 +113,8 @@ Todo servidor responde a dos sondas. Se atienden antes que las rutas de la aplic
 
 - Las sondas no necesitan credenciales y responden a cualquier `Host`, incluso cuando `HTTP_ALLOWED_HOSTS` está definida. No tienen límite de solicitudes (rate limit), y ni `HTTP_MAX_IN_FLIGHT` ni el control de memoria las frenan. Así se evita que el orquestador reinicie un servicio ocupado pero sano. Las sondas no se registran en el log, no se trazan y no se auditan.
 - `/readyz` informa los nombres de las comprobaciones que fallaron, pero nunca sus errores. Los errores se escriben en el log.
-- Las comprobaciones se ejecutan a la vez, y cada una tiene hasta 3 segundos. Una comprobación falla si entra en pánico o si no terminó en ese tiempo. Esto puede ocurrir, por ejemplo, con un driver que espera a un servidor que dejó de responder. El servidor no espera a esa comprobación y no la vuelve a iniciar hasta que termine. Los resultados se reutilizan durante 1 segundo. Las solicitudes que llegan mientras se ejecutan las comprobaciones esperan a esa ejecución. Por eso, las sondas frecuentes no pueden sobrecargar una base de datos.
+- Las comprobaciones se ejecutan a la vez, y cada una tiene hasta 3 segundos (`HTTP_READY_TIMEOUT`). Este tiempo debe ser menor que `HTTP_WRITE_TIMEOUT`, porque después ya no se puede escribir la respuesta de `/readyz`. Una comprobación falla si entra en pánico o si no terminó en ese tiempo. Esto puede ocurrir, por ejemplo, con un driver que espera a un servidor que dejó de responder. El servidor no espera a esa comprobación y no la vuelve a iniciar hasta que termine. Los resultados se reutilizan durante 1 segundo (`HTTP_READY_CACHE`). Las solicitudes que llegan mientras se ejecutan las comprobaciones esperan a esa ejecución. Por eso, las sondas frecuentes no pueden sobrecargar una base de datos. Las sondas no necesitan credenciales, así que este tiempo no puede ser menor que 100 ms.
+- Con [certificados de cliente](CONFIGURATION.md#certificados-de-cliente), `GET` y `HEAD` en ambas sondas se responden sin certificado.
 - `Server.Ready(ctx)` ejecuta las mismas comprobaciones para un transporte que tiene su propio protocolo de salud, como el [servicio de salud de gRPC](TRANSPORTS.md). Comparte una ejecución en curso, pero nunca reutiliza un resultado anterior.
 
 Agrega una comprobación con `dovela.WithHealthCheck(name, fn)`. `gormdovela.Setup` y `sqldovela.Setup` agregan una comprobación `database`. `oidcdovela` agrega una comprobación `oidc`, que falla hasta que se cargan las claves del proveedor. El siguiente ejemplo agrega una comprobación propia:
@@ -374,10 +399,11 @@ En el logger, el registro de auditoría es un registro de nivel Info con el mens
 | `request_id`, `ip` (`RequestID`, `ClientIP`) | Igual que en el log de acceso. La IP tiene en cuenta `HTTP_TRUSTED_PROXIES`. |
 | `duration_ms` (`Duration`) | El tiempo que tardó la solicitud. |
 | `transport` (`Transport`) | El transporte de una llamada de `Server.Invoke` (`grpc`, `messaging`), o `websocket`. No aparece en HTTP. |
-| `reason` (`Reason`) | El motivo por el que falló un inicio de sesión en la documentación: `invalid_key`, `sso_failed` o `no_read_role`. No aparece en otros casos. |
+| `reason` (`Reason`) | El motivo por el que falló un inicio de sesión en la documentación: `invalid_key`, `sso_failed` o `no_read_role`. En un registro `docs.simulate`, `no_simulate_as_role` significa que la documentación rechazó el llamador que eligió el lector (consulta `simulated_as`). No aparece en otros casos. |
 | `topic`, `ids`, `count` (`Topic`, `IDs`, `Count`) | Para mensajes muertos reencolados o descartados desde la documentación: el tema, los IDs pedidos (como máximo 50) y la cantidad de mensajes muertos reencolados o descartados. No aparecen en otros casos. También se registran los intentos rechazados o fallidos, con su `status` (`400`, `403`, `404`, `503`) y la cantidad alcanzada, que normalmente es `0`. |
 | `task` (`Task`) | Para una tarea programada que se ejecutó, pausó o reanudó desde la documentación (estado `303`): el nombre de la tarea. No aparece en otros casos. También se registran los intentos rechazados o fallidos, con su `status`, como `409` para una tarea que ya estaba en ejecución. |
 | `user_agent` (`UserAgent`) | El `User-Agent` del cliente, tal como lo devuelve [`dovela.UserAgent`](#tus-propios-registros-de-auditoría). Aparece solo con `AUDIT_USER_AGENT=true`, y queda vacío en otros casos. Para las acciones de la documentación, es el navegador del lector. |
+| `simulated_as` (`SimulatedAs`) | El sujeto que un lector de la documentación eligió como llamador de una simulación (`DOCS_SIMULATE_AS_ROLES`), en los registros `docs.simulate`. `actor` sigue siendo el lector. Sin `reason`, la simulación se ejecutó como ese llamador y `status` es la respuesta del endpoint. Un `403` es entonces la respuesta de la aplicación, y `500` es también el estado de un handler que entró en pánico o no retornó. Con el motivo `no_simulate_as_role`, la documentación rechazó la elección con `403` y no se ejecutó nada. En los demás casos no aparece, tampoco cuando la documentación respondió sin ejecutar la simulación por otra causa. Los alcances y los claims que eligió el lector nunca se registran. |
 | (`Time`) | La hora en que llegó la solicitud. Es el `time` del registro. |
 
 El log de auditoría nunca contiene cuerpos de solicitudes o respuestas, encabezados, la query string, tokens ni claves de API. La única excepción es el `User-Agent`, y solo con `AUDIT_USER_AGENT=true`. El log de auditoría registra el patrón de la ruta en lugar del path, así que los identificadores de las URL también quedan fuera.

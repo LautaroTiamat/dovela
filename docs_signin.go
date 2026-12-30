@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/ui"
@@ -86,6 +85,7 @@ func (s *Server) docsAccess() error {
 	if d.SignIn == nil && (len(d.SendRoles) > 0 || len(d.SimulateRoles) > 0 || len(d.ReadRoles) > 0 || len(d.DeadLetterRoles) > 0 || len(d.TaskRoles) > 0) {
 		s.settings.logger.Warn("dovela: docs roles are set without single sign-on: only readers signed in with it hold roles, so readers with the access key may not send, simulate, manage dead letters or manage scheduled tasks when DOCS_SEND_ROLES, DOCS_SIMULATE_ROLES, DOCS_DEAD_LETTER_ROLES or DOCS_TASK_ROLES is set, and DOCS_READ_ROLES does nothing")
 	}
+	s.simulateAsWarnings(d)
 	if s.settings.tasks != nil && len(d.TaskRoles) == 0 && (d.SignIn != nil || s.settings.production) {
 		s.settings.logger.Warn("dovela: every reader of the docs can run and pause the scheduled tasks, and read their errors: list the roles allowed to in DOCS_TASK_ROLES (only readers of single sign-on hold roles)")
 	}
@@ -115,8 +115,9 @@ func (a signInAdapter) Finish(w http.ResponseWriter, r *http.Request) (ui.Reader
 }
 
 // overHTTPS reports whether r reached the server over HTTPS: directly, or
-// through a trusted proxy that says so in X-Forwarded-Proto. It decides HSTS
-// and the __Host- prefix of the docs session cookie.
+// through a trusted proxy that says so in X-Forwarded-Proto (or in Forwarded,
+// when HTTP_CLIENT_IP_HEADER chooses it). It decides HSTS and the __Host-
+// prefix of the docs session cookie.
 func (s *Server) overHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (s.fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	return r.TLS != nil || (s.fromTrustedProxy(r) && s.forwardedHTTPS(r))
 }

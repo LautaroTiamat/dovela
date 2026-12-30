@@ -8,8 +8,8 @@
 // Security: runs under a strict CSP (script-src 'self'); data is always written
 // with textContent or DOM nodes, never parsed as HTML from strings (pages come
 // from the docs server itself and are parsed with DOMParser, which runs no
-// scripts); the API key typed into the console lives only in memory; requests
-// to the API omit the docs session cookie.
+// scripts); the API key and the cookie values typed into the console live only
+// in memory; requests to the API omit the docs session cookie.
 (function () {
   "use strict";
 
@@ -1306,6 +1306,9 @@
 
     if (key && apiKey) key.value = apiKey;
     if (tokenEl && apiToken) tokenEl.value = apiToken;
+    // The caller that Simulate runs as. The page has these fields only for a
+    // reader who may choose one; the server checks it again.
+    var asSubject = $("#as-subject", form), asScopes = $("#as-scopes", form), asClaims = $("#as-claims", form);
 
     // authNote explains what the endpoint needs to authenticate.
     function authNote() {
@@ -1326,6 +1329,9 @@
         }
         if (where === "path") req.path[name] = v;
         else if (where === "query") req.query[name] = v;
+        // A cookie field: the docs server builds the Cookie header from the
+        // declared names. The value is read here and kept nowhere.
+        else if (where === "cookie") (req.cookies || (req.cookies = {}))[name] = v;
         else req.headers[name] = v;
       });
       if (body && body.value.trim()) {
@@ -2272,7 +2278,10 @@
       function showRequest(body) {
         body.appendChild(dhead(t("request"), "req", data.method + " " + path, null, "arrow-right"));
         var got = false;
-        [["pathParams", sent.path], ["queryParams", sent.query], ["headers", sent.headers]].forEach(function (g) {
+        // Which cookies were sent, never their values: they are credentials.
+        var cookies = {};
+        Object.keys(sent.cookies || {}).forEach(function (k) { cookies[k] = REDACTED; });
+        [["pathParams", sent.path], ["queryParams", sent.query], ["headers", sent.headers], ["cookies", cookies]].forEach(function (g) {
           var keys = Object.keys(g[1] || {});
           if (!keys.length) return;
           got = true;
@@ -2289,6 +2298,15 @@
         if (sent.body !== undefined) {
           got = true;
           body.appendChild(block(t("body"), jsonBlock(sent.body)));
+        }
+        if (sent.as && ep.as) {
+          // The caller that the reader chose for this simulation.
+          got = true;
+          body.appendChild(block(String(ep.as.title), facts([
+            [String(ep.as.subject), String(sent.as.subject)],
+            [String(ep.as.scopes), sent.as.scopes ? sent.as.scopes.join(" ") : ""],
+            [String(ep.as.claims), sent.as.claims ? JSON.stringify(sent.as.claims) : ""]
+          ])));
         }
         if (!got) body.appendChild(el("p", "xf-none", t("noInput")));
         if (usesKey || usesBearer) body.appendChild(block(t("auth"), el("p", "xf-note", mode !== "send" ? t("authSkipped") : sentToken() ? t("authBearerSent") : t("authSent", ep.header))));
@@ -2544,7 +2562,65 @@
     function simulate(button) {
       var c = collect();
       if (c.error) return showError(c.error);
+      var as = chosenCaller();
+      if (as && as.error !== undefined) return showError(as.error);
+      if (as) c.req.as = as.caller;
       withUpload(c.req, function (req) { run(button, "simulate", req, req); });
+    }
+
+    // chosenCaller reads the caller to simulate as: null when the reader
+    // chose none, { caller } when the fields hold one, or { error } with the
+    // hint of the field that is wrong. The server checks every bound again.
+    // The subject is sent as it was typed, never cut or trimmed: the server
+    // refuses one that is too long or has spaces around it, and says so.
+    function chosenCaller() {
+      if (!asSubject) return null;
+      var fields = [asSubject, asScopes, asClaims].filter(Boolean);
+      fields.forEach(function (f) { f.removeAttribute("aria-invalid"); });
+      var subject = asSubject.value;
+      var scopes = asScopes ? asScopes.value.trim() : "", claims = asClaims ? asClaims.value.trim() : "";
+      if (!subject.trim() && !scopes && !claims) return null;
+      if (!subject.trim()) return wrongField(asSubject);
+      var caller = { subject: subject };
+      if (scopes) caller.scopes = scopes.split(/\s+/);
+      if (claims) {
+        var parsed;
+        try { parsed = JSON.parse(claims); } catch (e) { return wrongField(asClaims); }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return wrongField(asClaims);
+        caller.claims = parsed;
+      }
+      return { caller: caller };
+    }
+
+    // wrongField marks a field as invalid, moves the focus to it and returns
+    // its hint as the error to show.
+    function wrongField(field) {
+      field.setAttribute("aria-invalid", "true");
+      field.focus();
+      var hintEl = doc.getElementById(field.getAttribute("aria-describedby") || "");
+      return { error: hintEl ? hintEl.textContent : "" };
+    }
+
+    // asField reports whether node is a field of the caller to simulate as.
+    function asField(node) {
+      return !!node && (node === asSubject || node === asScopes || node === asClaims);
+    }
+
+    // callerBlocksSend reports whether the reader typed a caller to simulate
+    // as, and then says why nothing was sent. A real request has the caller
+    // of its own credentials, so the choice would be lost: it is never
+    // dropped without a word. The reader simulates, or empties the fields.
+    function callerBlocksSend() {
+      var typed = [asSubject, asScopes, asClaims].some(function (f) { return !!f && f.value.trim() !== ""; });
+      if (typed) showError(String((ep.as || {}).send || ""));
+      return typed;
+    }
+
+    // simulateByKey runs Simulate from the keyboard. It does nothing when the
+    // page has no Simulate button that the reader can use now.
+    function simulateByKey() {
+      var b = $('[data-action="simulate"]', form);
+      if (b && !b.disabled) simulate(b);
     }
 
     // send makes a real request: the server runs it through the application's
@@ -2552,6 +2628,7 @@
     // logs) and returns it with its trace. Credentials travel in this request's
     // headers only; it is never shown, logged or stored.
     function send(button) {
+      if (callerBlocksSend()) return;
       var c = collect();
       if (c.error) return showError(c.error);
       withUpload(c.req, function (req) {
@@ -2559,6 +2636,7 @@
         Object.keys(req.headers).forEach(function (k) { payload.headers[k] = req.headers[k]; });
         if (key && key.value) payload.headers[ep.header] = key.value;
         if (sentToken()) payload.headers.Authorization = "Bearer " + tokenEl.value.trim();
+        if (req.cookies) payload.cookies = req.cookies;
         if (req.body !== undefined) payload.body = req.body;
         if (req.upload) payload.upload = req.upload;
         run(button, "send", payload, req);
@@ -2595,7 +2673,8 @@
       Object.keys(c.req.headers).forEach(function (k) { parts.push("-H", q(k + ": " + c.req.headers[k])); });
       // Cookies, like credentials, come from $COOKIE_<NAME> (the server
       // quotes their names: curlCookies), and the whole Cookie header
-      // (header:"Cookie") from $COOKIE. The console has no field for either.
+      // (header:"Cookie") from $COOKIE. What the reader typed in a cookie
+      // field is never copied: c.req.cookies is not read here.
       // curl ignores -b once a Cookie header is given, so on an endpoint that
       // reads the whole header, $COOKIE holds every cookie, the named ones
       // included, and the command has no -b.
@@ -2617,6 +2696,9 @@
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
+      // Enter in a field of the caller to simulate as is Simulate (keydown,
+      // below). A submit that still comes from one of them never sends.
+      if (asField(doc.activeElement)) return simulateByKey();
       send($('[data-action="send"]', form));
     });
     form.addEventListener("click", function (e) {
@@ -2629,10 +2711,22 @@
       if (e.target === key) apiKey = key.value;
       if (e.target === tokenEl) apiToken = tokenEl.value;
       if (e.target.hasAttribute("data-in")) { e.target.removeAttribute("aria-invalid"); liveURL(); }
+      if (e.target === asSubject || e.target === asScopes || e.target === asClaims) e.target.removeAttribute("aria-invalid");
       if (e.target === body) { clearTimeout(timer); timer = setTimeout(checkBody, 250); }
     });
     form.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      if (e.key !== "Enter") return;
+      var mod = e.ctrlKey || e.metaKey;
+      if (asField(e.target)) {
+        // In the fields of the caller to simulate as, Enter and Ctrl+Enter
+        // run Simulate and never Send: Send would make a real request
+        // without that caller. A plain Enter in the claims is a new line.
+        if (e.isComposing || (e.target === asClaims && !mod)) return;
+        e.preventDefault();
+        simulateByKey();
+        return;
+      }
+      if (mod) {
         e.preventDefault();
         send($('[data-action="send"]', form));
       }
@@ -3374,8 +3468,10 @@
       var show = input.type === "password";
       input.type = show ? "text" : "password";
       pw.setAttribute("aria-pressed", show ? "true" : "false");
-      pw.setAttribute("aria-label", show ? t("hide") : t("show"));
-      pw.title = show ? t("hide") : t("show");
+      // A cookie field names its cookie in the label of its button.
+      var pwLabel = show ? pw.getAttribute("data-hide") || t("hide") : pw.getAttribute("data-show") || t("show");
+      pw.setAttribute("aria-label", pwLabel);
+      pw.title = pwLabel;
       setIcon(pw, show ? "eye-off" : "eye");
       input.focus();
       return;

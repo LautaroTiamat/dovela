@@ -274,7 +274,14 @@
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
-        {{end}}{{end}}
+        {{end}}{{end}}{{range $.CookieFields}}
+        <div class="field">
+          <label for="p-cookie-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T "ep.loc.cookie"}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
+          <div class="pw">
+            <input id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint"{{if .Required}} aria-required="true"{{end}}>
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js data-show="{{$.T "try.cookies.show"}} {{.Name}}" data-hide="{{$.T "try.cookies.hide"}} {{.Name}}" aria-label="{{$.T "try.cookies.show"}} {{.Name}}" title="{{$.T "try.cookies.show"}} {{.Name}}" aria-pressed="false">{{$.Icon "eye"}}</button>
+          </div>
+        </div>{{end}}
         {{if idemKey .}}
         <div class="field">
           <label for="p-header-Idempotency-Key"><code>Idempotency-Key</code><span class="tag">{{$.T "ep.loc.header"}}</span></label>
@@ -282,7 +289,7 @@
           <p class="hint" id="idem-hint">{{$.T "try.idempotency"}}</p>
         </div>
         {{end}}
-        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
+        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{if $.CookieFields}}{{$.T "try.cookies"}}{{if $.CookieHeader}} {{$.T "try.cookies.both"}}{{end}}{{else if $.CookieHeader}}{{$.T "try.cookies.header"}}{{end}}{{if $.CookieReserved}}{{if or $.CookieFields $.CookieHeader}} {{end}}{{$.T "try.cookies.reserved"}}{{end}}</span></p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>
@@ -320,15 +327,31 @@
           <textarea id="body" rows="10" spellcheck="false" autocapitalize="off" aria-describedby="body-hint">{{$.Example}}</textarea>
           <p class="hint" id="body-hint" data-json-hint>{{$.T "try.body.hint"}}</p>
         </div>
-        {{end}}
+        {{end}}{{if $.SimulateAs}}
+        <div class="field">
+          <label for="as-subject">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.subject"}}</span></label>
+          <input id="as-subject" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
+          <p class="hint" id="as-subject-hint">{{$.T "try.as.subject.hint"}}</p>
+        </div>
+        <div class="field">
+          <label for="as-scopes">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.scopes"}}</span></label>
+          <input id="as-scopes" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-scopes-hint">
+          <p class="hint" id="as-scopes-hint">{{$.T "try.as.scopes.hint"}}</p>
+        </div>
+        <div class="field field-wide">
+          <label for="as-claims">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.claims"}}</span></label>
+          <textarea id="as-claims" rows="6" spellcheck="false" autocapitalize="off" aria-describedby="as-claims-hint"></textarea>
+          <p class="hint" id="as-claims-hint">{{$.T "try.as.claims.hint"}}</p>
+        </div>{{end}}
         <div class="console-actions">
           <button type="submit" class="btn btn-primary" data-action="send"{{if not $.CanSend}} disabled data-denied aria-describedby="try-denied-send"{{end}}>{{$.Icon "send"}}{{$.T "try.send"}}</button>
           {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim{{if .SimulationWarnings}} try-sim-outside{{end}}"{{else if .SimulationWarnings}} aria-describedby="try-sim-outside"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
           {{if not .Message}}<button type="button" class="btn btn-ghost" data-action="curl" data-js>{{$.Icon "terminal"}}{{$.T "try.curl"}}</button>{{end}}
           {{if $.CanSend}}<span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>{{end}}
-        </div>
-        {{if and .Simulable $.Simulable}}{{if .SimulationWarnings}}<div class="hint console-note" id="try-sim-outside">{{$.Icon "flask"}}<div><span>{{$.T "try.sim.outside"}}</span>
-          <ul class="reasons">{{range .SimulationWarnings}}<li>{{.}}</li>{{end}}</ul></div></div>{{else if $.M.Simulation.Warnings}}<p class="hint console-note">{{$.Icon "flask"}}<span>{{$.T "try.sim.outsideOther"}}</span></p>{{end}}{{end}}
+        </div>{{if and .Simulable $.Simulable}}{{if .SimulationWarnings}}
+        <div class="hint console-note" id="try-sim-outside">{{$.Icon "flask"}}<div><span>{{$.T "try.sim.outside"}}</span>
+          <ul class="reasons">{{range .SimulationWarnings}}<li>{{.}}</li>{{end}}</ul></div></div>{{else if $.M.Simulation.Warnings}}
+        <p class="hint console-note">{{$.Icon "flask"}}<span>{{$.T "try.sim.outsideOther"}}</span></p>{{end}}{{end}}
         {{if not $.CanSend}}<p class="hint console-denied" id="try-denied-send">{{$.Icon "lock"}}<span>{{$.T "try.denied.send" $.SendRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
         {{if and .Simulable $.Simulable (not $.CanSimulate)}}<p class="hint console-denied" id="try-denied-sim">{{$.Icon "lock"}}<span>{{$.T "try.denied.simulate" $.SimulateRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
       </form>

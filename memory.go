@@ -110,7 +110,7 @@ func (s *settings) planMemory() memoryPlan {
 		p.goLimit = p.limit - p.limit/4 // 75 %
 	}
 	if p.conns == 0 {
-		p.conns = int(max(memMinConnections, p.limit/memPerConnection))
+		p.conns = int(max(memMinConnections, (p.limit-s.compressorMemory(p.limit))/s.connShare()))
 	}
 	if p.body == 0 {
 		p.body = max(p.limit/memBodyShare, s.maxBodyBytes)
@@ -499,6 +499,19 @@ type bodyGuard struct {
 	// share is the budget that the routes with extended limits take their
 	// room from as well (bodyshare.go); nil for every other route.
 	share *bodyBudget
+	// spent is set once nothing more can be read of the body: it was read
+	// to its end, handed over whole, or it failed.
+	spent bool
+	// again is the copy in memory that the handler reads in place of this
+	// body, when the idempotency check has read it first.
+	again *membody.Reader
+}
+
+// done reports whether the handler can read no more of the body, so that
+// the room it holds stands for bytes that nobody needs: the body was read to
+// its end or failed, and so was the copy that the idempotency check made.
+func (g *bodyGuard) done() bool {
+	return (g.spent || g.err != nil) && (g.again == nil || g.again.Len() == 0)
 }
 
 func (s *Server) guardBody(w http.ResponseWriter, r *http.Request) *bodyGuard {
@@ -535,6 +548,9 @@ func (g *bodyGuard) Read(p []byte) (int, error) {
 	if rerr := g.reserve(g.read); rerr != nil {
 		return 0, g.refuse(rerr)
 	}
+	if err != nil {
+		g.spent = true
+	}
 	return n, err
 }
 
@@ -554,7 +570,7 @@ func (g *bodyGuard) InMemory() ([]byte, bool, error) {
 	if err := g.reserve(n); err != nil {
 		return nil, false, g.refuse(err)
 	}
-	g.read, g.ended = n, true
+	g.read, g.spent, g.ended = n, true, true
 	return m.Take(), true, nil
 }
 
