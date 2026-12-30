@@ -35,7 +35,9 @@ func FuzzEventBlocks(f *testing.F) {
 
 		done, cancel := context.WithCancel(context.Background())
 		cancel()
-		st := &stream{ctx: done, some: make(chan struct{}, 1), room: make(chan struct{}, 1)}
+		s := &Server{}
+		s.settings.streams = defaultStreamSettings()
+		st := &stream{s: s, ctx: done, some: make(chan struct{}, 1), room: make(chan struct{}, 1)}
 		want := live.Event[json.RawMessage]{ID: id}
 		var err error
 		switch which % 4 {

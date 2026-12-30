@@ -52,6 +52,7 @@ func before130(s Settings) Settings {
 	h.TLSClientCAFile, h.TLSClientAuth, h.TLSClientCAReload = "", "", 0
 	h.IdempotencyMaxBytes = 0
 	h.ReadyTimeout, h.ReadyCache = 0, 0
+	h.StreamRecheck, h.StreamWriteTimeout, h.StreamPendingBytes = 0, 0, 0
 	return s
 }
 
@@ -61,7 +62,8 @@ func TestV130Defaults(t *testing.T) {
 	d := DefaultSettings().HTTP
 	if d.CORSMaxAge != 10*time.Minute || len(d.CORSOriginPatterns) != 0 || d.CORSPrivateNetwork || d.MaxHeaderBytes != 32768 ||
 		d.H2MaxConcurrentStreams != 100 || d.H2C || d.ClientIPHeader != "X-Forwarded-For" || d.TLSClientCAFile != "" || d.TLSClientAuth != "" ||
-		d.TLSClientCAReload != 0 || d.IdempotencyMaxBytes != 1<<20 || d.ReadyTimeout != 3*time.Second || d.ReadyCache != time.Second {
+		d.TLSClientCAReload != 0 || d.IdempotencyMaxBytes != 1<<20 || d.ReadyTimeout != 3*time.Second || d.ReadyCache != time.Second ||
+		d.StreamRecheck != 30*time.Second || d.StreamWriteTimeout != 15*time.Second || d.StreamPendingBytes != 65536 || DefaultSettings().Breakers.Ports != "" {
 		t.Errorf("defaults of HTTPSettings: %+v", d)
 	}
 	fakeCgroup(t, "0::/\n", map[string]string{"cgroup.controllers": "cpu memory", "memory.max": "268435456\n", "memory.current": "1\n"})
@@ -73,7 +75,7 @@ func TestV130Defaults(t *testing.T) {
 		}
 		if st.maxHeaderBytes != 32768 || st.h2Streams != 100 || st.h2c || st.corsMaxAge != "600" || len(st.corsPatterns) != 0 || st.corsPrivateNetwork ||
 			st.clientIPHeader != "X-Forwarded-For" || st.clientCA != "" || st.clientAuthOptional || st.clientCAReload != 0 || st.clientCAReloadUnused ||
-			st.idempotencyCap() != 1<<20 || st.idempotency != nil {
+			st.idempotencyCap() != 1<<20 || st.idempotency != nil || len(st.breakerPorts) != 0 {
 			t.Errorf("%s: %+v", name, st)
 		}
 		if st.connShare() != 2<<20 || st.connShare() != memPerConnection {
@@ -82,6 +84,10 @@ func TestV130Defaults(t *testing.T) {
 		// The plan of v1.2.0 for a container of 256 MiB.
 		if p := st.planMemory(); p.limit != 256*mib || p.conns != 128 || p.body != 32*mib || p.socket != 64<<10 {
 			t.Errorf("%s: the memory plan: %+v", name, p)
+		}
+		if want := (streamSettings{max: 1000, perClient: 100, maxDuration: time.Hour, heartbeat: 15 * time.Second,
+			recheck: 30 * time.Second, writeTimeout: 15 * time.Second, pending: 64 << 10}); st.streams != want {
+			t.Errorf("%s: streams: %+v", name, st.streams)
 		}
 		srv, err := settingsServer(t, s)
 		if err != nil {

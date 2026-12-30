@@ -550,6 +550,64 @@ func TestEventStreamEnds(t *testing.T) {
 	}
 }
 
+// The application ends the streams of a caller over gRPC too.
+func TestEventStreamEndedByTheApplication(t *testing.T) {
+	subject := make(chan string, 1)
+	f := &feed{watch: func(r *http.Request) (ticks, error) {
+		p, _ := dovela.PrincipalFrom(r.Context())
+		subject <- p.Subject
+		return follow(1)(r)
+	}}
+	srv := f.server(t, feedSettings())
+	h, _ := startTCP(t, srv, Settings{Events: true})
+	stream := h.listen(withKey(t.Context()), h.conn, "FeedWatch", `{"topic": "a"}`)
+	if _, err := h.next(stream, "FeedWatch"); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.EndStreams(<-subject); n != 1 {
+		t.Errorf("%d streams ended", n)
+	}
+	const text = "grpcdovela: the stream ended (ended): connect again"
+	if _, err := h.rest(stream, "FeedWatch"); outcome(err) != "Unavailable" || status.Convert(err).Message() != text {
+		t.Error(err)
+	}
+	if got := f.reasons(t, 1); got[0] != "ended" {
+		t.Error(got)
+	}
+}
+
+// A client that does not read is let go a second after its access ends, and
+// not after all the time that it has to read.
+func TestEventStreamEndedDeafClient(t *testing.T) {
+	subject := make(chan string, 1)
+	f := &feed{watch: func(r *http.Request) (ticks, error) {
+		p, _ := dovela.PrincipalFrom(r.Context())
+		subject <- p.Subject
+		return flood(8 << 10)(r)
+	}}
+	s := feedSettings()
+	s.HTTP.StreamWriteTimeout = time.Minute
+	srv := f.server(t, s)
+	_, addr := startTCP(t, srv, Settings{Events: true})
+	h, _ := startTCP(t, srv, Settings{Events: true})
+	deaf := dialTCP(t, addr, grpc.WithInitialWindowSize(65535), grpc.WithInitialConnWindowSize(65535))
+	stream := h.listen(withKey(t.Context()), deaf, "FeedWatch", `{"topic": "a"}`)
+	if _, err := h.next(stream, "FeedWatch"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the windows fill
+	began := time.Now()
+	if n := srv.EndStreams(<-subject); n != 1 {
+		t.Errorf("%d streams ended", n)
+	}
+	if got := f.reasons(t, 1); got[0] != "ended" || time.Since(began) > 5*time.Second {
+		t.Errorf("%v after %s", got, time.Since(began))
+	}
+	if _, err := h.rest(stream, "FeedWatch"); outcome(err) == "OK" || err == nil {
+		t.Error("the client takes it for a whole stream")
+	}
+}
+
 // Every reason of the server, and one that this version does not know, has a
 // status, and only a stream that sent everything is OK.
 func TestEventStreamStatus(t *testing.T) {

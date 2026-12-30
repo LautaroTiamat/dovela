@@ -88,6 +88,9 @@ func (s *Server) checkMemoryCover() error {
 	if err := s.connCover(); err != nil {
 		return err
 	}
+	if err := s.streamCover(); err != nil {
+		return err
+	}
 	if n := st.idempotencyCap(); st.idempotency != nil && n > maxIdempotentResponseBytes {
 		// The copy of a response over 1 MiB takes room in the body budget
 		// while the request stores it (idempotencyRecorder).

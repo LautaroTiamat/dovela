@@ -103,6 +103,8 @@ El conjunto se llama `<REDIS_APIKEY_PREFIX>revoked`. Por defecto, es `dovela:api
 - Solo se pueden revocar las claves con nombre, y se revocan por su nombre. Los nombres que no corresponden a ninguna clave se ignoran, así que una misma lista puede servir a varios servicios. Las claves de `API_KEYS` (`apikey:1`, `apikey:2`…) no se pueden revocar. En su lugar, quítalas de la lista, o del archivo si usas `API_KEYS_RELOAD`. Si las revocaciones están activas y no hay ninguna clave con nombre, el servicio registra una advertencia al arrancar.
 - La fuente de Redis rechaza un conjunto con más de 10.000 nombres. En ese caso la lectura falla, y la última lista sigue en uso.
 
+Un stream de eventos o un WebSocket que ya está abierto vuelve a comprobar su clave cada `HTTP_STREAM_RECHECK` (30 segundos por defecto), y hasta un décimo más tarde. Por eso, una clave quitada o revocada puede conservarlo durante ese tiempo, más un segundo. Para una clave que se revoca mediante Redis, suma `REDIS_APIKEY_REFRESH`. Para terminarlo de inmediato, llama a [`Server.EndStreams`](REALTIME.md#terminar-los-streams-de-un-llamador) con el sujeto de la clave, como `apikey:billing`, después de que la clave deje de funcionar.
+
 Puedes usar cualquier almacén. Implementa `dovela.APIKeyRevocations` (`Revoked(ctx) ([]string, error)`), responde antes del plazo de `ctx` y mantén la lista con un tamaño acotado. Un panic en `Revoked` se trata como una lectura fallida.
 
 ## Tokens bearer con OpenID Connect

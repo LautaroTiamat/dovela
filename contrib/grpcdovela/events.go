@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -210,6 +211,13 @@ func (s *eventSink) event(ctx context.Context, e live.Event[json.RawMessage]) er
 	} else {
 		defer context.AfterFunc(ctx, s.cancel)()
 	}
+	// The access of the caller ended, and with it the time of this message,
+	// before the deadline that ctx had (dovela.EventSink).
+	defer context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), os.ErrDeadlineExceeded) {
+			s.cancel()
+		}
+	})()
 	s.err = s.stream.SendMsg(msg)
 	return s.err
 }

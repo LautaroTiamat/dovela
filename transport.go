@@ -209,8 +209,8 @@ type Result struct {
 	// answered with a file, which went to Call.FileSink.
 	Body []byte
 	// StreamEnd is why a stream that InvokeStream started ended: "done",
-	// "error", "credentials", "max_duration", "shutdown", "slow" or "client"
-	// (see docs/REALTIME.md); other values may be added, and mean that the
+	// "error", "credentials", "max_duration", "shutdown", "ended", "slow" or
+	// "client" (see docs/REALTIME.md); other values may be added, and mean that the
 	// client may connect again. Empty when no stream started.
 	StreamEnd string
 }

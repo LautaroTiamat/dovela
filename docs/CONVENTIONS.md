@@ -877,7 +877,33 @@ if len(books) > a.Size {
 
 A cursor that cannot be read, is longer than 8 KiB, or was created for a different order receives `400 invalid_cursor`, in English or Spanish. `EncodeCursor` fails on a null key and when the cursor would be longer than 8 KiB. The analyzer documents `invalid_cursor` on every endpoint that calls `FindAfter` or `DecodeCursor`, or that returns `page.ErrInvalidCursor`. `FindPageByKeys` never reads a cursor, so it does not add this error. Like `FindPage` and `FindAfter`, its query must start at `gormdovela.Conn` (DOV500), and its tables appear as read.
 
-A cursor is base64 text that holds the values of the sort keys of the last item. Clients can read it and forge it. A forged cursor only moves the start of the page, within the rows that the query already allows. However, anyone can read the values in a cursor. Sort only by columns that the client is allowed to see, and never by a secret value.
+A cursor is base64 text that holds the values of the sort keys of the last item. Clients can read it and forge it. A forged cursor only moves the start of the page, within the rows that the query already allows. However, anyone can read the values in a cursor. Sort only by columns that the client is allowed to see, and never by a secret value. If the sort needs a value that the client must not see, seal the cursor.
+
+#### Sealed cursors
+
+`page.Sealer` encrypts a cursor (AES-256-GCM), so that clients can neither read it nor change it. Create one at startup with `page.NewSealer(keys...)`, seal the cursor that you send, and open the one that you receive:
+
+```go
+cursor, err := h.cursors.Open("books.list", in.After) // before it is decoded
+if err != nil {
+	return BookPage{}, err // page.ErrInvalidCursor: 400 invalid_cursor
+}
+w, err := h.catalog.Books(ctx, page.After{Cursor: cursor, Size: in.Size}.Normalize(20, 100))
+if err != nil {
+	return BookPage{}, err
+}
+next, err := h.cursors.Seal("books.list", w.Next)
+if err != nil {
+	return BookPage{}, err
+}
+return BookPage{Items: toBooks(w.Items), Next: next}, nil
+```
+
+- **Keys.** Each key has at least 32 random bytes, for example from `openssl rand -base64 32`, decoded. Load it from a variable marked `secret:"true"`, and use the same keys in every replica. The first key seals, and every key opens, up to 8. To replace a key, add the new one after the current one in every replica, then put it first, and remove the old one when no client can hold its cursors.
+- **Purpose.** The first argument names the list, such as the ID of the endpoint. A cursor sealed for one purpose is refused for any other, so give each list its own. Write it as a constant, and never take it from the request. To prevent one caller from using the cursor of another, add the subject of the caller to it.
+- **It is not a permission, and it does not expire.** The query must still select only the rows that the caller may see.
+- **Turning it on refuses the cursors that clients already hold.** A plain cursor gets `400 invalid_cursor`, and the client starts again from the first page. The same happens when a key is removed.
+- A sealed cursor is about a third longer than the plain one, plus 44 characters. Check that the `max` rule of the parameter leaves room for it. An empty cursor stays empty.
 
 ## Many similar endpoints
 

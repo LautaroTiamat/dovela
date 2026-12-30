@@ -270,6 +270,25 @@ type HTTPSettings struct {
 	// to 1048576. It is read only with Compression. 0, in Settings built by
 	// hand, is the default.
 	CompressionMinBytes int `env:"HTTP_COMPRESSION_MIN_BYTES" default:"1024"`
+	// StreamRecheck is how often an open event stream or WebSocket checks its
+	// API key or token again, from 1s to 5m. One that stopped being valid ends
+	// its open streams within this time and a tenth, what the check takes, and
+	// one second more for a write in progress. The caches of what checks it come
+	// on top: OIDC_INTROSPECTION_CACHE, REDIS_APIKEY_REFRESH. With token
+	// introspection, each check of a token that is not in its cache is a call
+	// to the provider. 0, in Settings built by hand, is the default.
+	StreamRecheck time.Duration `env:"HTTP_STREAM_RECHECK" default:"30s" min:"1s" max:"5m"`
+	// StreamWriteTimeout is how long the client of an event stream or a
+	// WebSocket may take to read what is sent, or to answer a ping, before it
+	// is disconnected, from 1s to 2m. 0, in Settings built by hand, is the
+	// default.
+	StreamWriteTimeout time.Duration `env:"HTTP_STREAM_WRITE_TIMEOUT" default:"15s" min:"1s" max:"2m"`
+	// StreamPendingBytes is how much may wait for the client of an event
+	// stream or a WebSocket to read it before its events wait too, from 4096
+	// to 1048576. A larger event is still sent. A value over the default needs
+	// MaxStreams, and a memory limit that covers it (see docs/RESILIENCE.md).
+	// 0, in Settings built by hand, is the default.
+	StreamPendingBytes int `env:"HTTP_STREAM_PENDING_BYTES" default:"65536" min:"4096" max:"1048576"`
 }
 
 // MemorySettings keep the service within the memory it may use, so that a
@@ -296,6 +315,13 @@ type BreakerSettings struct {
 	Window        time.Duration `env:"BREAKER_WINDOW" default:"10s" min:"1s"`
 	OpenFor       time.Duration `env:"BREAKER_OPEN_FOR" default:"15s" min:"1s"`
 	HalfOpenCalls int           `env:"BREAKER_HALF_OPEN_CALLS" default:"3" min:"1"`
+	// Ports gives some ports values of their own: entries separated by commas,
+	// each the name of a port and what changes for it, as in
+	// "Payments failure_ratio=0.3 open_for=10s, Mailer enabled=false". The
+	// keys are enabled, failure_ratio, min_calls, window, open_for and
+	// half_open_calls, with the bounds of the variables above; one that is not
+	// given has their value. At most 64 entries.
+	Ports string `env:"BREAKER_PORTS"`
 }
 
 // DocsSettings configure the docs UI.
@@ -469,6 +495,7 @@ func (s Settings) Options() []Option {
 			Disabled: s.Breakers.Enabled != nil && !*s.Breakers.Enabled, FailureRatio: s.Breakers.FailureRatio,
 			MinCalls: s.Breakers.MinCalls, Window: s.Breakers.Window, OpenFor: s.Breakers.OpenFor, HalfOpenCalls: s.Breakers.HalfOpenCalls,
 		}),
+		withBreakerPorts(s.Breakers.Ports),
 	}
 	if h.MaxFileBytes > 0 { // 0: settings built by hand before the field existed
 		opts = append(opts, withMaxFileBytes(h.MaxFileBytes))
@@ -590,6 +617,7 @@ func (s Settings) check() error {
 	errs = append(errs, s.checkHardening()...)
 	errs = append(errs, s.checkRuntime()...)
 	errs = append(errs, s.checkResponses()...)
+	errs = append(errs, s.checkBreakerPorts()...)
 	if s.Production() {
 		if s.SimulationEnabled() {
 			add("prodSimulation")

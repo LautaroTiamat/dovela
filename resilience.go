@@ -238,14 +238,15 @@ type CircuitEvent struct {
 	Calls, Failures int
 }
 
-// newBreakers returns the breakers of the server, or nil when they are off.
+// newBreakers returns the breakers of the server, or nil when they are off
+// for every port.
 func (s *Server) newBreakers() *resil.Set {
 	b := s.settings.breakers
-	if b.Disabled {
+	ports := s.settings.breakerPorts
+	if b.Disabled && !ports.enables() {
 		return nil
 	}
-	cfg := resil.Config{FailureRatio: b.FailureRatio, MinCalls: b.MinCalls, Window: b.Window, OpenFor: b.OpenFor, HalfOpenCalls: b.HalfOpenCalls}
-	return resil.NewSet(cfg, func(ctx context.Context, c resil.Change) {
+	return resil.NewSetWith(b.port(), ports.configs(b), func(ctx context.Context, c resil.Change) {
 		e := CircuitEvent{Port: c.Port, From: c.From.String(), To: c.To.String(), Calls: c.Calls, Failures: c.Failures}
 		log := s.settings.logger
 		switch c.To {

@@ -128,6 +128,7 @@ type settings struct {
 	callerRate    float64
 	callerBurst   int
 	breakers      breakerConfig
+	breakerPorts  breakerPorts // of the ports with values of their own (breaker_ports.go)
 	transports    []Transport
 	// Hardening (hardening.go, apikeys.go, audit.go): named API keys and
 	// the positions (from 1) of easy-to-guess keys of withAPIKeys, the audit

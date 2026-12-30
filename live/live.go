@@ -106,14 +106,36 @@ type Socket[In, Out any] struct {
 	// own in a Hub.
 	Events Events[Out]
 	// Receive is called with each message, already validated: one at a time,
-	// in order, each with the timeout of a request. The client knows whether
-	// it worked if its message had an "id", and always if it failed: the
-	// error is sent as the problem document that a response would have had.
-	// It does not end the conversation.
+	// in order (see Concurrency), each with the timeout of a request. The
+	// client knows whether it worked if its message had an "id", and always
+	// if it failed: the error is sent as the problem document that a response
+	// would have had. It does not end the conversation.
 	//
 	// ctx is that of the message. It is canceled if the client leaves, but not
 	// when the server stops, which waits for the message.
 	Receive func(ctx context.Context, in In) error
+	// ReceiveBinary is called with each binary message of the client, as it
+	// arrived. When nil, a binary message ends the conversation. Receive is
+	// required also with it.
+	//
+	// Each one is a message like those of Receive, with the same limits and
+	// timeout. But nothing validates it: the bytes come from outside, so check
+	// them. It has no "id": nothing is answered when it works, and the problem
+	// document of a failure does not say which message it was. The slice
+	// belongs to ReceiveBinary. It needs contrib/wsdovela v1.3.0.
+	ReceiveBinary func(ctx context.Context, message []byte) error
+	// Concurrency is how many messages of the client are handled at once. 0
+	// and 1 are one at a time, in order; the most is 64, also for a larger
+	// value.
+	//
+	// With more than one, Receive and ReceiveBinary must be safe for
+	// concurrent use, messages may be handled in another order than the one
+	// they were sent in, and the answers come as each one is done: the "id"
+	// tells which is which. It is a maximum: while the memory for request
+	// bodies (HTTP_BODY_MEMORY) or the requests of the client
+	// (HTTP_MAX_IN_FLIGHT_PER_CLIENT) are used up, fewer are handled at once,
+	// and never less than one.
+	Concurrency int
 }
 
 // Map returns events with the data converted by f, usually from a type of the

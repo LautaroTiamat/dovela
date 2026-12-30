@@ -38,6 +38,7 @@ func (h HTTPSettings) runtimeOptions() []Option {
 		withMaxHeaderBytes(h.MaxHeaderBytes),
 		withH2Streams(h.H2MaxConcurrentStreams),
 		withReadiness(h.ReadyTimeout, h.ReadyCache),
+		withStreamTuning(h.StreamRecheck, h.StreamWriteTimeout, h.StreamPendingBytes),
 		// Read in New, and only when idempotency is on: WithIdempotency may
 		// come after these options.
 		func(s *settings) { s.idemMaxBytes = h.IdempotencyMaxBytes },

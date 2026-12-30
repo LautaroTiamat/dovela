@@ -28,7 +28,8 @@ import (
 // conversation. It is an event stream (events.go) that also receives: the same
 // limits, checks and endings apply, and each message of the client is handled
 // as a request of its own, with its ID, deadline, trace, log line and audit
-// record, one at a time and in order.
+// record, one at a time and in order unless live.Socket.Concurrency says
+// otherwise.
 //
 // The protocol itself is in a module of its own (contrib/wsdovela), so that a
 // service without WebSockets does not depend on it.
@@ -42,6 +43,10 @@ import (
 //	        {"re":"7","event":"dovela.ok"}                 message 7 was handled
 //	        {"re":"7","event":"dovela.problem","data":{…}} or it failed
 //	        {"event":"dovela.problem","data":{…}}          the conversation ends
+//
+// A binary message of the client, when the socket takes them
+// (live.Socket.ReceiveBinary), is what it is: it has no id, and its failure is
+// answered like the one of a message without an id.
 
 // WebSocketUpgrader speaks the WebSocket protocol for the server.
 // contrib/wsdovela implements it. It never gets a new method.
@@ -67,6 +72,16 @@ type WebSocketConn interface {
 	// Close ends the conversation, waiting a little for the client to agree,
 	// or cuts the connection if code is 0. A Read in progress returns.
 	Close(code int, reason string) error
+}
+
+// WebSocketBinaryConn is a WebSocketConn that can also receive binary
+// messages, for the sockets that take them (live.Socket.ReceiveBinary). It
+// never gets a new method.
+type WebSocketBinaryConn interface {
+	WebSocketConn
+	// ReadMessage is Read, also for binary messages: binary reports the kind.
+	// The message is not used again by the connection.
+	ReadMessage(ctx context.Context) (message []byte, binary bool, err error)
 }
 
 // ErrMessageRefused is what WebSocketConn.Read wraps when a client breaks the
@@ -218,7 +233,7 @@ type socket struct {
 	st       *stream
 	c        WebSocketConn
 	base     context.Context // of each message: that of the request, without its span
-	in       chan []byte
+	in       chan inbound
 	stop     chan struct{} // no more messages are handled
 	reading  chan struct{} // closed when nobody reads any more
 	busy     atomic.Bool   // nobody reads for now, as the last message waits its turn
@@ -228,6 +243,14 @@ type socket struct {
 	messages int64
 	tokens   float64 // of the rate of messages
 	filled   time.Time
+	binary   func(*http.Request, []byte) error // nil when it takes no binary message
+	turns    *turns                            // of the messages handled at once
+}
+
+// inbound is a message of the client.
+type inbound struct {
+	data   []byte
+	binary bool
 }
 
 // Why a WebSocket ended, besides the reasons of every stream.
@@ -258,6 +281,15 @@ func ServeSocket[In, Out any](w http.ResponseWriter, r *http.Request, name strin
 	}
 	finished := false
 	var failure error
+	if s.ReceiveBinary != nil {
+		st.sock.binary = func(r *http.Request, message []byte) error {
+			ctx, span := trace.Start(r.Context(), trace.LayerInbound, name)
+			err := s.ReceiveBinary(ctx, message)
+			span.End(err)
+			return err
+		}
+	}
+	st.sock.turns = newTurns(s.Concurrency)
 	receiving := st.sock.receive(func(r *http.Request, message []byte) error {
 		var in In
 		if err := read(r, message, &in); err != nil {
@@ -325,7 +357,7 @@ func (st *stream) upgrade(w http.ResponseWriter) error {
 		base = ContextWithPrincipal(base, p)
 	}
 	st.sock = &socket{
-		st: st, c: c, base: context.WithoutCancel(base), in: make(chan []byte),
+		st: st, c: c, base: context.WithoutCancel(base), in: make(chan inbound),
 		stop: make(chan struct{}), reading: make(chan struct{}),
 		tokens: float64(st.s.settings.socketOptions.MessageBurst), filled: time.Now(),
 	}
@@ -334,14 +366,14 @@ func (st *stream) upgrade(w http.ResponseWriter) error {
 }
 
 // receive handles the messages of the client until the conversation ends, and
-// the one in progress to its end: only a client that left, or that may no
+// the ones in progress to their end: only a client that left, or that may no
 // longer be there, has it canceled.
 func (so *socket) receive(handle func(*http.Request, []byte) error) *sync.WaitGroup {
 	var wg sync.WaitGroup
 	st := so.st
 	ctx, cancel := context.WithCancel(so.base)
 	abandon := context.AfterFunc(st.ctx, func() {
-		if cause := context.Cause(st.ctx); cause != errStreamShutdown && cause != errStreamDuration {
+		if cause := context.Cause(st.ctx); cause != errStreamShutdown && cause != errStreamDuration && cause != errStreamEnded {
 			cancel()
 		}
 	})
@@ -354,6 +386,8 @@ func (so *socket) receive(handle func(*http.Request, []byte) error) *sync.WaitGr
 		defer cancel()
 		defer abandon()
 		defer killed()
+		var running sync.WaitGroup
+		defer running.Wait() // before their context ends
 		for {
 			select {
 			case <-so.stop:
@@ -361,13 +395,26 @@ func (so *socket) receive(handle func(*http.Request, []byte) error) *sync.WaitGr
 			case <-st.ctx.Done():
 				return
 			case m := <-so.in:
-				if !so.take() {
+				if !so.take() || context.Cause(st.ctx) == errStreamEnded {
+					return // after EndStreams nothing more is handled
+				}
+				if so.turns.most == 1 {
+					so.messages++
+					if !so.guarded(func() { so.message(ctx, so.messages, &m, handle, &messageRoom{}) }) {
+						return
+					}
+					continue
+				}
+				room, done, ok := so.turn(m)
+				if !ok {
 					return
 				}
 				so.messages++
-				if !so.guarded(func() { so.message(ctx, m, handle) }) {
-					return
-				}
+				n := so.messages
+				running.Go(func() {
+					defer done()
+					so.guarded(func() { so.message(ctx, n, &m, handle, room) })
+				})
 			}
 		}
 	})
@@ -391,10 +438,11 @@ func (so *socket) guarded(f func()) (ok bool) {
 // read hands over the messages as they are handled, so one that sends more
 // than that has to wait.
 func (so *socket) read() {
+	next := so.reader()
 	for {
 		// The connection ends it: canceling a read would cut the connection
 		// before the client knows why.
-		m, err := so.c.Read(context.Background())
+		m, err := next(context.Background())
 		if err != nil {
 			if errors.Is(err, ErrMessageRefused) {
 				so.st.cancel(refusedError{err})
@@ -407,10 +455,35 @@ func (so *socket) read() {
 		so.busy.Store(true)
 		select {
 		case so.in <- m:
-			so.busy.Store(false)
 		case <-so.stop:
 			return
 		}
+		if so.turns.most > 1 && !so.turns.taken(so.stop) {
+			return
+		}
+		so.busy.Store(false)
+	}
+}
+
+// reader returns what reads the messages: text ones, and binary ones too when
+// the socket takes them and its connection can.
+func (so *socket) reader() func(context.Context) (inbound, error) {
+	if so.binary != nil {
+		if c, ok := so.c.(WebSocketBinaryConn); ok {
+			return func(ctx context.Context) (inbound, error) {
+				b, binary, err := c.ReadMessage(ctx)
+				return inbound{b, binary}, err
+			}
+		}
+		if s := so.st.s; sim.SocketOf(so.st.ctx) == nil {
+			s.binaryWarned.Do(func() {
+				s.settings.logger.Warn("dovela: a live.Socket has ReceiveBinary, but its WebSocket module cannot receive binary messages: a client that sends one is disconnected; update contrib/wsdovela to v1.3.0 or later")
+			})
+		}
+	}
+	return func(ctx context.Context) (inbound, error) {
+		b, err := so.c.Read(ctx)
+		return inbound{data: b}, err
 	}
 }
 
@@ -442,12 +515,14 @@ func (so *socket) take() bool {
 // maxMessageID is the longest "id" of a message that is sent back.
 const maxMessageID = 64
 
-// message handles one message as a request of its own, and answers it.
-func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Request, []byte) error) {
+// message handles the message number n as a request of its own, and answers
+// it. It leaves in empty: a message whose answer waits for the client is no
+// longer in memory, nor in room.
+func (so *socket) message(ctx context.Context, n int64, in *inbound, handle func(*http.Request, []byte) error, room *messageRoom) {
 	st, s := so.st, so.st.s
 	conn := info(st.ctx)
 	start := time.Now()
-	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(so.messages, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject, clientCert: conn.clientCert}
+	ri := &requestInfo{id: conn.id + "-" + strconv.FormatInt(n, 10), ip: conn.ip, ua: conn.ua, route: conn.route, pattern: conn.pattern, scheme: conn.scheme, subject: conn.subject, clientCert: conn.clientCert}
 	ri.opts = conn.opts
 	inv := &invocation{target: conn.route, transport: "websocket", internal: true, message: true}
 	ctx = context.WithValue(context.WithValue(ctx, infoKey, ri), invocationKey{}, inv)
@@ -477,12 +552,14 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 			ID   string          `json:"id"`
 			Data json.RawMessage `json:"data"`
 		}
-		if err := rt.DecodeMessage(r, data, &m); err != nil {
+		if in.binary {
+			m.Data, handle = in.data, so.binary
+		} else if err := rt.DecodeMessage(r, in.data, &m); err != nil {
 			// The client still wants to know which one it was.
 			var only struct {
 				ID string `json:"id"`
 			}
-			if json.Unmarshal(data, &only) == nil && len(only.ID) <= maxMessageID {
+			if json.Unmarshal(in.data, &only) == nil && len(only.ID) <= maxMessageID {
 				ref = only.ID
 			}
 			return err
@@ -491,7 +568,7 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 			return rt.ErrInvalidJSON.WithField("id", lang.Message(lang.From(ctx), lang.MaxLen, maxMessageID))
 		}
 		ref = m.ID
-		if len(m.Data) == 0 {
+		if len(m.Data) == 0 && !in.binary {
 			return rt.ErrBodyRequired
 		}
 		if s.inFlight != nil && !simulated {
@@ -531,9 +608,24 @@ func (so *socket) message(ctx context.Context, data []byte, handle func(*http.Re
 			s.auditRequest(r, ri, sw.final(ri), start)
 		}
 	}
-	if answer != nil {
-		_ = st.put(answer)
+	*in = inbound{}
+	if answer == nil {
+		return
 	}
+	if room.srv == nil {
+		_ = st.put(answer)
+		return
+	}
+	// Written here, so that its size is known before it waits.
+	var b bytes.Buffer
+	if answer(&b) != nil {
+		return
+	}
+	room.answered(int64(b.Len()))
+	_ = st.put(func(to *bytes.Buffer) error {
+		_, err := to.Write(b.Bytes())
+		return err
+	})
 }
 
 // ping finds out whether the client is still there. It is one at a time, and
@@ -554,11 +646,21 @@ func (so *socket) ping() {
 	})
 }
 
-// write sends the frames of b, one in each line.
-func (so *socket) write(b []byte, timeout time.Duration) error {
+// answerFrame is how the answer to a message starts, and no other frame.
+var answerFrame = []byte(`{"re":`)
+
+// write sends the frames of b, one in each line. Once the access of the caller
+// has ended it leaves out the events, unless b is the last of the stream: the
+// messages in progress still get their answers.
+func (so *socket) write(b []byte, timeout time.Duration, last bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	defer so.st.endWrite()
 	for line := range bytes.Lines(b) {
+		over := so.st.startWrite(func() { time.AfterFunc(accessGrace, cancel) })
+		if over && !last && !bytes.HasPrefix(line, answerFrame) {
+			continue
+		}
 		if err := so.c.Write(ctx, line[:len(line)-1]); err != nil {
 			if ctx.Err() != nil {
 				return errStreamSlow
@@ -573,7 +675,7 @@ func (so *socket) write(b []byte, timeout time.Duration) error {
 func (so *socket) close() {
 	code, reason := 1000, so.st.reason
 	switch reason {
-	case "shutdown", "max_duration":
+	case "shutdown", "max_duration", "ended":
 		code = 1001 // going away: connect again
 	case "credentials":
 		code = 3000 // unauthorized
@@ -583,6 +685,9 @@ func (so *socket) close() {
 		code = 1008
 	case "slow":
 		code = 0
+	}
+	if so.st.cut && so.st.accessOver() {
+		code = 0 // it does not read: no goodbye
 	}
 	_ = so.c.Close(code, reason)
 	<-so.reading
