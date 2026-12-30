@@ -45,7 +45,8 @@ var typeDirectiveNames = map[string]bool{"schema": true, "enum": true, "noenum":
 
 // handlerDirectiveNames are the directives of release v1.3.0 that belong in
 // the doc comment of a handler method, next to //dovela:route.
-var handlerDirectiveNames = map[string]bool{"anyscope": true, "deprecation": true, "sunset": true, "produces": true}
+var handlerDirectiveNames = map[string]bool{"anyscope": true, "deprecation": true, "sunset": true, "produces": true,
+	"timeout": true, "maxbody": true, "ratelimit": true, "csrfsafe": true}
 
 // typeDocs returns the comment groups that describe the type of td: the doc
 // of its spec, and the doc of the declaration when it declares that type

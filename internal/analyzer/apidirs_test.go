@@ -390,7 +390,8 @@ func TestHandlerDirectivesOutOfPlace(t *testing.T) {
 	t.Parallel()
 	const hintOutside = "write it in the doc comment of the handler method, with //dovela:route and without a blank line: a handler type does not pass it on to its methods"
 	const hintOther = "it describes an endpoint: write it on a handler method of the inbound layer that has //dovela:route"
-	for _, args := range []string{"anyscope orders:read orders:admin", "deprecation 2026-06-01", "sunset 2027-01-01", "produces application/vnd.acme+json"} {
+	for _, args := range []string{"anyscope orders:read orders:admin", "deprecation 2026-06-01", "sunset 2027-01-01", "produces application/vnd.acme+json",
+		"timeout 10s", "maxbody 1KiB", "ratelimit 5/m", "csrfsafe a forced export is harmless"} {
 		name, _, _ := strings.Cut(args, " ")
 		line := "//dovela:" + args + "\n"
 		secured := exportHandler("//dovela:security apikey\n", "Note", "return Note{}, nil")
@@ -434,10 +435,13 @@ func TestHandlerDirectivesOutOfPlace(t *testing.T) {
 				}
 				// And the endpoint has nothing of it.
 				if ep := endpoint(res.Manifest, "notes.export"); res.Manifest != nil && ep != nil &&
-					(len(ep.AnyScopes) != 0 || ep.Deprecation != "" || ep.Sunset != "" || ep.Produces != "" || ep.Deprecated) {
+					(len(ep.AnyScopes) != 0 || ep.Deprecation != "" || ep.Sunset != "" || ep.Produces != "" || ep.Deprecated || ep.Limits != nil) {
 					t.Errorf("%+v", ep)
 				}
 			})
+		}
+		if name == "timeout" || name == "maxbody" || name == "ratelimit" || name == "csrfsafe" {
+			continue // their own tests cover them in place
 		}
 		// In its place it is read, and nothing is reported.
 		t.Run(name+" in place", func(t *testing.T) {

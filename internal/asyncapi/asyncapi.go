@@ -400,7 +400,8 @@ func operation(action, at string, ep *model.Endpoint, bindings *obj, messages []
 
 // operationSecurity writes into the operation o how ep authenticates: the
 // schemes it accepts, of which any one is enough (what AsyncAPI 3 specifies
-// for the list), and the scopes it requires, all of them. Nothing else in
+// for the list), the scopes it requires, all of them, and the scopes of which
+// it requires at least one. Nothing else in
 // the package writes a security or scope member of an operation, so a new
 // requirement of an endpoint is added here and nowhere else.
 func operationSecurity(o *obj, ep *model.Endpoint) {
@@ -416,6 +417,9 @@ func operationSecurity(o *obj, ep *model.Endpoint) {
 	}
 	if len(ep.Scopes) > 0 {
 		o.set("x-dovela-scopes", ep.Scopes)
+	}
+	if len(ep.AnyScopes) > 0 {
+		o.set("x-dovela-any-scopes", ep.AnyScopes)
 	}
 }
 
