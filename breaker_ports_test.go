@@ -2,9 +2,11 @@ package dovela
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -176,16 +178,26 @@ func TestBreakerPorts(t *testing.T) {
 	}
 }
 
+// The ports are those that the generator wrote for an example.
 func TestBreakerPortsWarning(t *testing.T) {
-	manifest := strings.Replace(testManifest, `"endpoints"`, `"ports": [{"name": "Payments", "direction": "outbound"}, {"name": "Shop", "direction": "inbound"}], "endpoints"`, 1)
+	written, err := os.ReadFile("examples/bookstore/internal/dovelagen/dovela.manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Ports json.RawMessage }
+	if err := json.Unmarshal(written, &m); err != nil || len(m.Ports) < 10 {
+		t.Fatal(string(m.Ports), err)
+	}
+	manifest := strings.Replace(testManifest, `"endpoints"`, `"ports": `+string(m.Ports)+`, "endpoints"`, 1)
 	s := plainSettings()
-	s.Breakers.Ports = "Payments min_calls=2, Shop min_calls=2, Paymets min_calls=2"
+	s.Breakers.Ports = "BookRepository min_calls=2, ports.BookRepository min_calls=2, Bookrepository min_calls=2, Catalog min_calls=2"
 	rec := &records{}
 	if _, err := New(App{Manifest: []byte(manifest), Routes: testRoutes()}, append(s.Options(), withAPIKeys(testKey), WithLogger(slogTo(rec)))...); err != nil {
 		t.Fatal(err)
 	}
 	log := rec.logged()
-	if strings.Count(log, "BREAKER_PORTS names a port") != 2 || !strings.Contains(log, "port=Shop") || !strings.Contains(log, "port=Paymets") {
+	if strings.Count(log, "BREAKER_PORTS names a port") != 3 || strings.Count(log, `outbound_ports="[BookRepository StockFeed UnitOfWork]"`) != 3 || strings.Contains(log, "port=BookRepository ") ||
+		!strings.Contains(log, "port=ports.BookRepository ") || !strings.Contains(log, "port=Bookrepository ") || !strings.Contains(log, "port=Catalog ") {
 		t.Error(log)
 	}
 }

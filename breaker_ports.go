@@ -251,18 +251,48 @@ func (p breakerPorts) configs(base breakerConfig) map[string]resil.PortConfig {
 }
 
 // breakerWarnings tells about entries of BREAKER_PORTS that name no outbound
-// port. It is no error: code may call rt.CircuitStart with any name.
+// port, by the name that its breaker has. It is no error: code may call
+// rt.CircuitStart with any name.
 func (s *Server) breakerWarnings() {
+	if len(s.settings.breakerPorts) == 0 {
+		return
+	}
+	names := breakerNames(s.manifest.Ports)
 	var unknown []string
 	for name := range s.settings.breakerPorts {
-		if !slices.ContainsFunc(s.manifest.Ports, func(p model.Port) bool {
-			return p.Direction == model.PortOutbound && p.Name == name
-		}) {
+		if !slices.Contains(names, name) {
 			unknown = append(unknown, name)
 		}
 	}
 	slices.Sort(unknown)
 	for _, name := range unknown {
-		s.settings.logger.Warn("dovela: BREAKER_PORTS names a port that is not an outbound port of the application: check its spelling", "port", name)
+		s.settings.logger.Warn("dovela: BREAKER_PORTS names a port that is not an outbound port of the application, as generated code names it: use one of the names in outbound_ports", "port", name, "outbound_ports", names)
 	}
+}
+
+// breakerNames returns the names that generated code gives to the breakers of
+// the outbound ports. The manifest has another one, with the package
+// (ports.BookRepository): a breaker has the name of the interface alone, or,
+// when several ports of the application share it, the path of the package
+// with dots before it (internal.core.ports.BookRepository), as namePorts of
+// internal/analyzer decides.
+func breakerNames(ports []model.Port) []string {
+	short := func(p model.Port) string { return p.Name[strings.LastIndexByte(p.Name, '.')+1:] }
+	uses := map[string]int{}
+	for _, p := range ports {
+		uses[short(p)]++
+	}
+	var names []string
+	for _, p := range ports {
+		if p.Direction != model.PortOutbound {
+			continue
+		}
+		name := short(p)
+		if uses[name] > 1 {
+			name = strings.ReplaceAll(p.Package, "/", ".") + "." + name
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
