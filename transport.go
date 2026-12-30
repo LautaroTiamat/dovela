@@ -189,7 +189,7 @@ type Call struct {
 	//
 	// The time that FileSink takes is not part of the request when the call
 	// carries an Idempotency-Key that the operation honours and the file is
-	// one that the store keeps (up to 1 MiB): the response is stored first,
+	// one that the store keeps (up to HTTP_IDEMPOTENCY_MAX_BYTES): the response is stored first,
 	// and FileSink gets a copy of the file, counted in the same budget, after
 	// the request has ended. The key is then settled however long the file
 	// takes to send, and a retry gets the stored response. Without room for
@@ -501,6 +501,7 @@ func (s *Server) Invoke(ctx context.Context, c Call) (*Result, error) {
 	if len(op.FileTypes) > 0 {
 		w.sink = c.FileSink
 		if s.keyed(op, req) {
+			w.keeps = s.settings.idempotencyCap()
 			w.hold = func(n int64) (func(), error) { return s.reserveFile(ctx, n) }
 		}
 	}
@@ -724,6 +725,7 @@ type resultWriter struct {
 	broken    bool                          // a file written in more than one Write
 
 	hold    func(n int64) (release func(), err error) // takes room for the copy; nil without a key
+	keeps   int64                                     // the largest file that the store keeps
 	held    *File                                     // the copy that waits for the end of the request
 	free    func()                                    // gives back the room of held
 	refused bool                                      // no room for the copy
@@ -819,7 +821,7 @@ func (w *resultWriter) writeFile(b []byte) (int, error) {
 	if d, params, err := mime.ParseMediaType(disposition); err == nil {
 		f.Name, f.Inline = params["filename"], d == "inline"
 	}
-	if w.hold != nil && len(b) <= maxIdempotentResponseBytes {
+	if w.hold != nil && int64(len(b)) <= w.keeps {
 		// A response that the idempotency store keeps: see resultWriter. The
 		// copy is made with its room taken, next to the room that ServeFile
 		// holds for b until this Write returns.

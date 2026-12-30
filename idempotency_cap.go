@@ -12,7 +12,8 @@ import (
 // cap cannot multiply memory outside the guard. The request holds two copies
 // until the response is stored, and both are counted: the buffer that the
 // response is recorded in, and the one of its exact size that the store gets
-// (endIdempotent).
+// (endIdempotent). On a route with extended limits, that room comes from the
+// share of those routes (bodyshare.go).
 
 // idempotentStep is how much room in the body budget a copy over 1 MiB
 // takes at a time.
@@ -50,11 +51,15 @@ func (rw *idempotencyRecorder) room(n int) bool {
 	// The buffer, and the copy for the store.
 	want := capacity + min(limit, (size+idempotentStep-1)/idempotentStep*idempotentStep)
 	if want > rw.held {
-		if b.take(context.Background(), want-rw.held, 0) != nil {
+		part := int64(0)
+		if rw.share != nil {
+			part = min(want, rw.share.max) - rw.heldShare
+		}
+		if takeEach(context.Background(), rw.share, b, part, want-rw.held, 0) != nil {
 			return false
 		}
 		memWatch.bodies.Add(want - rw.held)
-		rw.held = want
+		rw.held, rw.heldShare = want, rw.heldShare+part
 	}
 	if capacity != int64(rw.body.Cap()) {
 		grown := make([]byte, rw.body.Len(), capacity)
@@ -68,8 +73,8 @@ func (rw *idempotencyRecorder) room(n int) bool {
 // response or the copy was dropped.
 func (rw *idempotencyRecorder) release() {
 	if rw.held > 0 {
-		rw.srv.bodies.give(rw.held)
+		giveEach(rw.share, rw.srv.bodies, rw.heldShare, rw.held)
 		memWatch.bodies.Add(-rw.held)
-		rw.held = 0
+		rw.held, rw.heldShare = 0, 0
 	}
 }

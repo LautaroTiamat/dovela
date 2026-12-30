@@ -273,7 +273,7 @@ func (s *Server) idempotentHandle(r Route, opts *routeOptions) func(http.Respons
 			return replay(w, existing.Response)
 		}
 
-		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep, srv: s}
+		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep, srv: s, share: s.shareOf(ctx)}
 		defer rec.release()
 		finished := false
 		defer func() {
@@ -623,8 +623,12 @@ type idempotencyRecorder struct {
 	overflow bool
 	// srv gives the cap of the copy and the body budget, where a copy over
 	// 1 MiB takes room; held is the room taken (idempotency_cap.go).
-	srv  *Server
-	held int64
+	// On a route with extended limits, the room also counts in share, up to
+	// the whole share: heldShare is that part.
+	srv       *Server
+	held      int64
+	share     *bodyBudget
+	heldShare int64
 	// kept is set when the server refused the body of the response
 	// (KeepRefused, response.go): status, header and body are the ones of
 	// that response, and what is written afterwards is not recorded.
