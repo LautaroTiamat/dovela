@@ -156,6 +156,8 @@ type analysis struct {
 	// the walk that is computing answers, if any.
 	sqlRunners map[*types.Func]*sqlRunnerInfo
 	sqlRunWalk *sqlRunWalk
+	// sqlAnswered caches sqlCalled; it is made on first use.
+	sqlAnswered map[*types.Func]bool
 	// constGlobals caches constGlobal; it is made on first use.
 	constGlobals map[*types.Var]bool
 	// logFields caches logSecretFields.

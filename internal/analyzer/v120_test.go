@@ -119,7 +119,7 @@ var v120Hints = map[string]string{
 }
 
 // v120Dropped are the diagnostics of v1.2.0 that this version does not
-// report, on purpose: false reports that v1.3.0 fixes. Each one is a
+// report, on purpose: false reports that v1.3.0 and v1.3.1 fix. Each one is a
 // decision recorded in the changelog, and each is named here by its test (or
 // its subtest), its severity and its place, so that no other diagnostic can
 // go the same way unseen.
@@ -128,6 +128,8 @@ var v120Dropped = []struct{ test, severity, rule, pos, why string }{
 		"the name of a pgx prepared statement is not SQL text; the SQL argument of Prepare is checked instead"},
 	{"TestSQLRunnerIsFollowed", "warning", "DOV701", "internal/memory/store.go:387:32",
 		"text joined with an unexported package-level variable that only holds constants is not built from values"},
+	{"TestSQLRunnerIsFollowed", "warning", "DOV701", "internal/memory/store.go:83:32", "only the received text is not constant (limited): it is checked at the calls"},
+	{"TestSQLRunnerIsFollowed", "warning", "DOV701", "internal/memory/store.go:87:32", "only the received text is not constant (paged): it is checked at the calls"},
 	// A GORM hook of a model of the outbound layer that queries its own
 	// parameter: GORM passes it the handle of the statement that runs the
 	// hook, and that statement is checked where it starts.
