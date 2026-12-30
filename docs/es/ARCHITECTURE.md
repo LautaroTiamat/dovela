@@ -31,7 +31,7 @@ El comando `go tool dovela generate` (`cmd/dovela`) ejecuta estos pasos:
    - Las directivas sueltas en sentencias, campos y tipos (DOV100).
    - Las declaraciones de errores de `fault` (DOV4xx).
    - Los puertos, sus implementaciones y su dirección (DOV2xx).
-   - Los modelos de GORM, que se convierten en las tablas del modelo de datos, y las comprobaciones de la unidad de trabajo para GORM y `database/sql` (DOV500).
+   - Los modelos de GORM, que se convierten en las tablas del modelo de datos, y las comprobaciones de la unidad de trabajo para GORM y `database/sql` (DOV500 en los adaptadores de salida, DOV501 en las demás capas), y para los handles de sqlx y de pgx (DOV502).
    - Los handlers, las entradas, las reglas de validación, las salidas y los comentarios de documentación de los endpoints (DOV1xx).
    - Los casos de uso.
    - Los **flujos**. El analizador recorre cada handler y cada caso de uso. Registra las llamadas a puertos, las guardas (`if cond { return ErrX }`), las llamadas al dominio, las transacciones y las tablas que usa cada adaptador. También sigue las llamadas de forma transitiva para encontrar cada error que puede devolver un endpoint.
@@ -107,7 +107,7 @@ Una simulación (`internal/sim`) funciona en estos pasos:
 
 La interfaz de documentación ofrece simulaciones solo cuando se cumplen todas estas condiciones:
 
-- El analizador no encontró accesos a la base de datos fuera de la transacción del contexto de la solicitud.
+- El analizador no encontró accesos a la base de datos fuera de la transacción del contexto de la solicitud en un adaptador de salida (DOV500). Un acceso así en otra capa, o en un handle de sqlx o de pgx, deja activas las simulaciones (DOV501 y DOV502), y la página del endpoint nombra los lugares.
 - El servidor tiene un `Simulator`.
 - `DOCS_SIMULATION` permite las simulaciones. Están desactivadas en producción.
 - El endpoint no está marcado con `//dovela:nosimulate`.

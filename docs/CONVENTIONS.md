@@ -39,7 +39,7 @@ The `dovela.json` file is located at the root of the module. This is an example:
 | `security.default` | Security of the endpoints that have no `//dovela:security` directive. The values are `apikey` (the default), `bearer`, `apikey bearer` (either one) and `none`. See [AUTHENTICATION.md](AUTHENTICATION.md). |
 | `security.apiKeyHeader` | Header that carries API keys. The default is `X-API-Key`. |
 | `rules.allowUndocumented` | Reports missing doc comments on endpoints, ports and port methods (DOV108) as warnings instead of errors. |
-| `simulation.disabled` | Turns off simulations. It also turns off the unit-of-work check that keeps simulations safe (DOV500). |
+| `simulation.disabled` | Turns off simulations. It also turns off the unit-of-work checks that keep simulations safe (DOV500, DOV501 and DOV502). |
 | `database.outages` | Documents `503 database_unavailable` on every endpoint that reaches the database. Enable it when you open the database with `Open` or `Setup` from `gormdovela` or `sqldovela`, because these functions return that response (see [CONFIGURATION.md](CONFIGURATION.md)). Off by default. |
 | `database.conflicts` | Documents `503 transaction_conflict` on every endpoint that reaches the database. Enable it when you open the database with `gormdovela` or `sqldovela` and a dialect package. These packages return that response when the database server aborts a transaction because of a conflict with another transaction (see [DATABASES.md](DATABASES.md#conflicts)). Off by default. |
 | `resilience.breakers` | Generates a circuit breaker around every call to an outbound port. It also documents `503 dependency_unavailable` on the endpoints that call an outbound port. See [RESILIENCE.md](RESILIENCE.md). Off by default. When it is off, the generated code does not change. |
@@ -147,7 +147,7 @@ These rules apply:
 - An extension does not change the identity of the error. `errors.Is` still compares codes, and the endpoint documents the code of the variable.
 - A document without extensions has no `extensions` member.
 
-Extensions are shown to clients. They are a channel that the application controls, like the detail. Never put secrets, `err.Error()` or the text of a database driver in them. Event streams, WebSockets and idempotent replays send the same document. `dovela.Problem.Extensions` gives the members to transports, and `grpcdovela` adds them to `ErrorInfo` as `ext_<name>` ([transports](TRANSPORTS.md#calls)). The `DovelaProblem` schema of OpenAPI describes the `extensions` object.
+Extensions are shown to clients. They are a channel that the application controls, like the detail. Never put secrets, `err.Error()` or the text of a database driver in them. `dovela check` warns when the text of an error goes into an extension, a detail, a field message or the message of a fault error (DOV706). Event streams, WebSockets and idempotent replays send the same document. `dovela.Problem.Extensions` gives the members to transports, and `grpcdovela` adds them to `ErrorInfo` as `ext_<name>` ([transports](TRANSPORTS.md#calls)). The `DovelaProblem` schema of OpenAPI describes the `extensions` object.
 
 With `schemas.errorExamples` in `dovela.json`, the error catalog of the documentation lists the names of the extensions of each error, and the example of the error in OpenAPI names them. The analyzer finds a name when it is a constant and `WithExtension` is called on an error variable or on a `fault` constructor, also after other methods such as `WithDetail`. It does not find a name that is set on a local variable or on the parameter of a helper function. The values are never recorded, also when they are constants. The manifest and the OpenAPI document reach every reader of the documentation, and a value can be an internal address or another detail that only the callers of the endpoint should see.
 
@@ -198,7 +198,7 @@ type UnitOfWork struct{ *gormdovela.TxManager }
 func NewUnitOfWork(db *gorm.DB) *UnitOfWork { return &UnitOfWork{gormdovela.NewTxManager(db)} }
 ```
 
-**Outbound adapters must access the database through the request context**, with `gormdovela.Conn(ctx, r.db)`. This way, every query joins the current transaction. This includes the transaction of a simulation, which is always rolled back. If an adapter uses `r.db` directly, the build fails with DOV500, because a simulation would write real data.
+**Outbound adapters must access the database through the request context**, with `gormdovela.Conn(ctx, r.db)`. This way, every query joins the current transaction. This includes the transaction of a simulation, which is always rolled back. If an adapter uses `r.db` directly, the build fails with DOV500, because a simulation would write real data. The same access in code of another layer is a warning (DOV501), and so is a statement on a sqlx or pgx handle (DOV502). These warnings do not turn simulations off. The docs console names the places that a simulation does not roll back.
 
 The same rule applies to `database/sql`, with `sqldovela.Conn(ctx, r.db)`. Use `sqldovela.WithinTx` or `sqldovela.TxManager` to implement the unit of work. See [Databases](DATABASES.md).
 
@@ -303,16 +303,17 @@ A directive is a comment line that starts with `//dovela:`, with no space after 
 | `//dovela:primary` | Used on a constructor. Selects this constructor when several constructors fit. |
 | `//dovela:step Text` | Used on a statement in a use case. Adds a labeled step to the flow diagram. Without this directive, the label is the first sentence of a plain comment directly above the statement. |
 | `//dovela:shared` | Used on a handler. Declares that every authenticated caller may access every resource that the handler addresses. Silences DOV700. |
+| `//dovela:csrfsafe [reason]` | Used on a handler. Declares that a request from a page of another site is acceptable on this endpoint, or that the application refuses it by other means. It changes neither CORS nor the handling of the request. Silences DOV705. |
 | `//dovela:trustedsql reason` | Used on a statement or a function. Declares that the SQL text is built only from trusted parts, such as a column from an allowlist. Silences DOV701. |
-| `//dovela:public` | Used on a struct field. Declares that the client is meant to receive this value, even though it looks like a secret. Silences DOV702. |
-| `//dovela:logsafe reason` | Used on a statement or a function. Declares that the logged value is not a secret. Silences DOV703. |
+| `//dovela:public` | Used on a struct field. Declares that the client is meant to receive this value, even though it looks like a secret. Silences DOV702. Used on a statement or a function, with an optional reason. Declares that the error text in it is written for the client. Silences DOV706. |
+| `//dovela:logsafe reason` | Used on a statement, a function or a struct field. Declares that the logged value is not a secret. On a field, declares that the field is not a secret when a value of its struct is logged. Silences DOV703. |
 | `//dovela:returns code...` | Used on a statement or a function. Lists the errors that a call the analyzer cannot follow returns. The endpoints that reach the statement document them. Silences DOV403. |
 | `//dovela:unreached reason` | Used on an error variable. Declares that no endpoint returns this error, on purpose. Silences DOV404. |
 | `//dovela:schema string format=decimal` | Used on a type declaration. Declares the JSON type that a type with `MarshalJSON` or `MarshalText` writes. See [Types that encode themselves](#types-that-encode-themselves). |
 | `//dovela:enum [value...]` | Used on a type declaration. Lists the values of the type in the documentation. Without values, the values are its exported constants. See [Enumerations](#enumerations). |
 | `//dovela:noenum` | Used on a type declaration. Declares that the constants of the type are not a closed list of values. |
 
-Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` and `//dovela:unreached`. Release v1.2.0 added `//dovela:accepts`. Release v1.3.0 added `//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`, `//dovela:anyscope`, `//dovela:deprecation`, `//dovela:sunset`, `//dovela:produces`, `//dovela:schema`, `//dovela:enum` and `//dovela:noenum`. An older release reports them as unknown directives, which is an error in the doc comment of a function. On a type, an older release only warns and ignores `//dovela:schema`, `//dovela:enum` and `//dovela:noenum`.
+Unknown directives in the doc comment of a function are errors (DOV100). This way, a typo is detected at build time. On a statement, a field or a type, unknown directives are warnings. Release v1.1.0 added `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` and `//dovela:unreached`. Release v1.2.0 added `//dovela:accepts`. Release v1.3.0 added `//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`, `//dovela:anyscope`, `//dovela:csrfsafe`, `//dovela:deprecation`, `//dovela:sunset`, `//dovela:produces`, `//dovela:schema`, `//dovela:enum` and `//dovela:noenum`. An older release reports them as unknown directives, which is an error in the doc comment of a function. On a type, an older release only warns and ignores `//dovela:schema`, `//dovela:enum` and `//dovela:noenum`.
 
 ### Input
 
@@ -1028,7 +1029,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables of constant statements (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
+`Wrap` keeps the driver error as the cause. The client never receives it. SQL built at run time and marked with `//dovela:trustedsql` still works, and, with `database.outages`, its endpoints document the outages of the database. However, the page of the endpoint lists only the tables whose whole name is constant in the text (see [What the analyzer checks](DATABASES.md#what-the-analyzer-checks)).
 
 ## Generated package
 

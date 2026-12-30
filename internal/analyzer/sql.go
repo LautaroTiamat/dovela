@@ -80,23 +80,26 @@ func isQueryInterface(t types.Type) bool {
 // checkSQLUnitOfWork verifies that outbound adapters run statements only
 // through sqldovela.Conn(ctx, db): a method of *sql.DB that runs statements,
 // or a *sql.DB handed over as a query handle (queries.New(r.db) of sqlc),
-// ignores the request's transaction.
+// ignores the request's transaction (DOV500). The same access in a function
+// of another layer is a warning (DOV501), which leaves simulations on.
 func (a *analysis) checkSQLUnitOfWork() {
 	if a.cfg.Simulation.Disabled || !a.usesSQL {
 		return
 	}
 	for fn, fd := range a.funcs {
-		if a.layer(fn) != model.LayerOutbound || fd.decl.Body == nil {
+		if fd.decl.Body == nil {
 			continue
 		}
+		outbound := a.layer(fn) == model.LayerOutbound
 		info := fd.pkg.TypesInfo
 		// Parameters of non-method helpers (func migrate(db *sql.DB)) are the
 		// caller's responsibility, as with GORM: every call that passes a
-		// *sql.DB is checked below.
+		// *sql.DB, to a function or to a method, is checked below. Outside
+		// the outbound layer the parameter of a method is the caller's too.
 		trusted := map[*types.Var]bool{}
 		ctxs := contexts{}
 		ctxs.params(info, fd.decl.Type)
-		if fd.decl.Recv == nil {
+		if fd.decl.Recv == nil || !outbound {
 			for _, f := range fd.decl.Type.Params.List {
 				for _, name := range f.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok && isSQLDB(v.Type()) {
@@ -117,13 +120,22 @@ func (a *analysis) checkSQLUnitOfWork() {
 			return true
 		}
 		reported := map[token.Pos]bool{}
-		report := func(at ast.Node) {
+		// unsafeAt gives DOV500 with hint in an outbound adapter, and DOV501
+		// with the hint outside in any other layer.
+		unsafeAt := func(at ast.Node, hint, outside string) {
 			if reported[at.Pos()] {
 				return
 			}
 			reported[at.Pos()] = true
-			a.d.errorf(at.Pos(), "DOV500", "start every query with sqldovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
+			if !outbound {
+				a.outsideLayer(at.Pos(), fn, outside)
+				return
+			}
+			a.d.errorf(at.Pos(), "DOV500", hint, "%s queries the database without the request context's transaction", fn.FullName())
 			a.unsafeDB = append(a.unsafeDB, a.source(at.Pos())+" "+fn.Name())
+		}
+		report := func(at ast.Node) {
+			unsafeAt(at, "start every query with sqldovela.Conn(ctx, r.db) so it joins the request's unit of work", outsideLayerHint)
 		}
 		// handOver reports e, a *sql.DB, when it becomes a value of type to.
 		handOver := func(e ast.Expr, to types.Type) {
@@ -148,10 +160,9 @@ func (a *analysis) checkSQLUnitOfWork() {
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				callee := calleeOf(info, x)
-				if pickTx(callee, sqlDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) && !reported[x.Pos()] {
-					reported[x.Pos()] = true
-					a.d.errorf(x.Pos(), "DOV500", "pass the request's ctx (or a context derived from it) to sqldovela."+callee.Name()+": the context picks the transaction, so context.Background() leaves it", "%s queries the database without the request context's transaction", fn.FullName())
-					a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+				if pickTx(callee, sqlDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) {
+					hint := "pass the request's ctx (or a context derived from it) to sqldovela." + callee.Name() + ": the context picks the transaction, so context.Background() leaves it"
+					unsafeAt(x, hint, hint)
 				}
 				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sqlRunners[sel.Sel.Name] {
 					if _, isMethod := info.Selections[sel]; isMethod && unsafe(sel.X) || embeddedHandle(info, sel, isSQLDB) {
@@ -239,10 +250,18 @@ func deref(t types.Type) types.Type {
 	return t
 }
 
-// sqlStatementAccess returns the tables a call reaches with constant SQL text
-// among its arguments, as in db.QueryRowContext(ctx, getBook, id) with sqlc's
-// getBook constant.
-func (a *analysis) sqlStatementAccess(info *types.Info, call *ast.CallExpr) []model.TableAccess {
+// sqlStatementAccess returns the tables a call of the function fn reaches
+// with the SQL text among its arguments: a constant, as in
+// db.QueryRowContext(ctx, getBook, id) with sqlc's getBook constant, or
+// text that fn builds (sqlTextsOf).
+//
+// Which constant statements list tables is decided as in v1.2.0: a statement
+// whose verb is not one of the five below, or in which trace.DescribeSQL
+// finds no table, lists none. The call is matched by the name of its method
+// on any receiver, also one that runsStatements does not know, so listing a
+// table where v1.2.0 listed none would add the 503 responses of the
+// database to an endpoint that did not document them.
+func (a *analysis) sqlStatementAccess(fn *types.Func, info *types.Info, call *ast.CallExpr) []model.TableAccess {
 	if !a.usesSQL {
 		return nil
 	}
@@ -256,14 +275,64 @@ func (a *analysis) sqlStatementAccess(info *types.Info, call *ast.CallExpr) []mo
 		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 			continue
 		}
-		op, tables := trace.DescribeSQL(constant.StringVal(tv.Value))
-		switch op {
-		case "select", "insert", "update", "delete", "merge":
-		default:
+		text := constant.StringVal(tv.Value)
+		op, v12 := trace.DescribeSQL(text)
+		if !sqlListedVerb(op) || len(v12) == 0 {
 			continue
 		}
-		for _, t := range tables {
-			out = mergeAccess(out, []model.TableAccess{{Table: t, Operations: []string{strings.ToUpper(op)}}})
+		out = mergeAccess(out, sinceV12(readSQL(text, false), v12, strings.ToUpper(op)))
+	}
+	// Text built at run time: the argument that holds the SQL of a call
+	// that runs statements, so the endpoint already counts as one that
+	// reaches the database.
+	if text, _ := sqlTextArg(info, call); text != nil {
+		if tv, ok := info.Types[text]; !ok || tv.Value == nil {
+			for _, s := range a.sqlTextsOf(fn, text) {
+				if r := readSQL(s, false); sqlListedVerb(r.verb) {
+					out = mergeAccess(out, r.tables)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sqlListedVerb reports whether the tables of a statement with this verb
+// are listed for database/sql. The list is the one of v1.2.0.
+func sqlListedVerb(verb string) bool {
+	switch verb {
+	case "select", "insert", "update", "delete", "merge":
+		return true
+	}
+	return false
+}
+
+// sinceV12 returns the tables that the reader found in a constant statement,
+// and makes sure that none of the tables of v1.2.0 is missing: a table that
+// v1.2.0 listed (v12, with the operation op of the statement) and the reader
+// does not have, other than the names it left out because they are not
+// tables (sqlRead.notTables), is added as v1.2.0 had it. The reader has
+// every such table by construction, and its tests compare the two for every
+// statement they know; this is the last guard.
+//
+// A statement that listed a table in v1.2.0 still lists one: when every
+// name of v1.2.0 is one that the reader left out, as in SELECT CONVERT(name
+// USING utf8mb4), the names stay as v1.2.0 had them. An endpoint that runs
+// it through a handle the analyzer does not know documents the outages of
+// the database because of that table.
+func sinceV12(r sqlRead, v12 []string, op string) []model.TableAccess {
+	out := r.tables
+	listed := make(map[string]bool, len(r.tables))
+	for _, t := range r.tables {
+		listed[t.Table] = true
+	}
+	notTables := make(map[string]bool, len(r.notTables))
+	for _, name := range r.notTables {
+		notTables[name] = true
+	}
+	for _, name := range v12 {
+		if !listed[name] && (len(r.tables) == 0 || !notTables[strings.ToLower(name)]) {
+			out = mergeAccess(out, []model.TableAccess{{Table: name, Operations: []string{op}}})
 		}
 	}
 	return out

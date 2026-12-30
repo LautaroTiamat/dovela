@@ -1,0 +1,86 @@
+simulation safe=true reasons=[]
+diagnostic warning DOV701 internal/memory/runs.go:25:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:31:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:37:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:43:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:49:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:83:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:115:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:121:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:150:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:178:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:184:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:190:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+diagnostic warning DOV701 internal/memory/runs.go:216:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection
+port ports.NoteStore.Find tables -
+port ports.Notes.Note tables -
+port ports.RunStore.QBoundValue tables -
+port ports.RunStore.QBranches tables -
+port ports.RunStore.QBuilder tables -
+port ports.RunStore.QConstTable tables -
+port ports.RunStore.QConverted tables -
+port ports.RunStore.QField tables -
+port ports.RunStore.QGlued tables -
+port ports.RunStore.QHelper tables -
+port ports.RunStore.QLocalTable tables -
+port ports.RunStore.QLoop tables -
+port ports.RunStore.QNine tables -
+port ports.RunStore.QOptional tables -
+port ports.RunStore.QOrderBy tables -
+port ports.RunStore.QPackageVar tables -
+port ports.RunStore.QParameter tables -
+port ports.RunStore.QPrefix tables -
+port ports.RunStore.QReassigned tables -
+port ports.RunStore.QSuffix tables -
+port ports.RunStore.QTable tables -
+port ports.RunStore.QVerb tables -
+port ports.RunStore.QWhere tables -
+port ports.RunStore.QWrite tables -
+port ports.RunStore.QWriteTarget tables -
+port ports.Runs.QBoundValue tables -
+port ports.Runs.QBranches tables -
+port ports.Runs.QBuilder tables -
+port ports.Runs.QConstTable tables -
+port ports.Runs.QConverted tables -
+port ports.Runs.QField tables -
+port ports.Runs.QGlued tables -
+port ports.Runs.QHelper tables -
+port ports.Runs.QLocalTable tables -
+port ports.Runs.QLoop tables -
+port ports.Runs.QNine tables -
+port ports.Runs.QOptional tables -
+port ports.Runs.QOrderBy tables -
+port ports.Runs.QPackageVar tables -
+port ports.Runs.QParameter tables -
+port ports.Runs.QPrefix tables -
+port ports.Runs.QReassigned tables -
+port ports.Runs.QSuffix tables -
+port ports.Runs.QTable tables -
+port ports.Runs.QVerb tables -
+port ports.Runs.QWhere tables -
+port ports.Runs.QWrite tables -
+port ports.Runs.QWriteTarget tables -
+endpoint NoteHandler.GetNote simulable=true responses 200[] 400[invalid_input] 401[invalid_api_key] 404[note_not_found] 429[rate_limited] 500[internal_error] 503[timeout]
+endpoint RunHandler.QWhere simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QOrderBy simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QTable simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QSuffix simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QPrefix simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QOptional simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QBranches simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QBuilder simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QHelper simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QNine simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QLoop simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QVerb simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QConstTable simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QLocalTable simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QGlued simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWriteTarget simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QPackageVar simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QReassigned simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QParameter simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QBoundValue simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QWrite simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QConverted simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]
+endpoint RunHandler.QField simulable=true responses 204[] 401[invalid_api_key] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout,transaction_conflict]

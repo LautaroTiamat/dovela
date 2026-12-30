@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -53,6 +52,13 @@ func (a *analysis) collectModels() {
 	for _, n := range a.modelList {
 		a.relationsOf(n, a.models[n])
 	}
+	// The links of the join tables that models declare need every relation
+	// of those models, so they come last.
+	for _, link := range a.joinLinks {
+		link()
+	}
+	a.joinLinks = nil
+	sort.Slice(a.joinTables, func(i, j int) bool { return a.joinTables[i].Name < a.joinTables[j].Name })
 	for _, p := range a.pkgs {
 		for _, f := range p.Syntax {
 			for _, imp := range f.Imports {
@@ -130,8 +136,7 @@ func (a *analysis) tableOf(n *types.Named) *model.Table {
 			if c.Type == "" {
 				c.Type = goSQLType(ft)
 			}
-			_, pk := tags["primarykey"]
-			c.PrimaryKey = pk || (f.Name() == "ID" && !hasPK(st))
+			c.PrimaryKey = primaryKeyTag(tags) || (f.Name() == "ID" && !hasPK(st))
 			if v, ok := tags["autoincrement"]; ok {
 				c.AutoIncrement = v != "false"
 			} else if c.PrimaryKey && isInteger(ft) {
@@ -163,11 +168,19 @@ func (a *analysis) tableOf(n *types.Named) *model.Table {
 
 func hasPK(st *types.Struct) bool {
 	for i := 0; i < st.NumFields(); i++ {
-		if _, ok := parseGormTag(st.Tag(i))["primarykey"]; ok {
+		if primaryKeyTag(parseGormTag(st.Tag(i))) {
 			return true
 		}
 	}
 	return false
+}
+
+// primaryKeyTag reports whether the tags of a field make it a part of the
+// primary key: primaryKey, or primary_key, which GORM reads too.
+func primaryKeyTag(tags map[string]string) bool {
+	_, pk := tags["primarykey"]
+	_, old := tags["primary_key"]
+	return pk || old
 }
 
 func firstNonEmpty(a, b string) string {
@@ -184,6 +197,16 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 		f := st.Field(i)
 		ft := f.Type()
 		tags := parseGormTag(st.Tag(i))
+		if f.Embedded() {
+			// Its columns are columns of this table (tableOf): it is not a
+			// relation. Its many2many fields are relations of this model.
+			if es, ok := ft.Underlying().(*types.Struct); ok && !isGormNamed(ft, "Model") {
+				if _, skip := tags["-"]; !skip && f.Exported() {
+					a.embeddedJoins(n, t, ft, es, 0)
+				}
+			}
+			continue
+		}
 		target, many := a.relationTarget(ft)
 		if target == nil {
 			continue
@@ -191,6 +214,15 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 		other := a.models[target]
 		if other == nil {
 			continue
+		}
+		if join := tags["many2many"]; many && join != "" {
+			// The two tables are linked through a third one, and the other
+			// table has no foreign key to this one.
+			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
+			if a.joinTable(join, n, t, f, a.fieldDocs(n)[f.Name()], tags, target, other) {
+				continue
+			}
+			// The join table is not known: the link that v1.2.0 drew stays.
 		}
 		if many {
 			fk := tags["foreignkey"]
@@ -211,6 +243,239 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 			t.Relations = append(t.Relations, model.Relation{Kind: model.RelHasOne, Table: other.Name, Field: f.Name(), ForeignKey: snake(fk), References: "id"})
 		}
 	}
+}
+
+// embeddedJoins adds the join tables of the many2many fields of a struct
+// that the model owner, whose table is t, embeds: for GORM they are
+// relations of the model, with the keys of the model.
+func (a *analysis) embeddedJoins(owner *types.Named, t *model.Table, typ types.Type, st *types.Struct, depth int) {
+	var docs map[string]string
+	if n, ok := types.Unalias(typ).(*types.Named); ok {
+		docs = a.fieldDocs(n)
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		ft := f.Type()
+		tags := parseGormTag(st.Tag(i))
+		if _, skip := tags["-"]; skip || !f.Exported() {
+			continue
+		}
+		if f.Embedded() {
+			if es, ok := ft.Underlying().(*types.Struct); ok && !isGormNamed(ft, "Model") && depth < 8 {
+				a.embeddedJoins(owner, t, ft, es, depth+1)
+			}
+			continue
+		}
+		join := tags["many2many"]
+		target, many := a.relationTarget(ft)
+		if join == "" || !many || target == nil || a.models[target] == nil {
+			continue
+		}
+		other := a.models[target]
+		if a.joinTable(join, owner, t, f, docs[f.Name()], tags, target, other) {
+			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
+		}
+	}
+}
+
+// joinColumn is one column of a join table: the name of its field, the key
+// of a model that it points at, the table of that model, and the name of
+// the relation to it.
+type joinColumn struct {
+	field, table, side string
+	key                *model.Column
+}
+
+// joinTable adds the join table of a many2many relation: the field f of
+// the model owner, whose table is t, to the model target, whose table is
+// other. tag is the value of the many2many tag and doc the comment of the
+// field. A join table that a model declares is the table of that model,
+// and one that both sides name is added once.
+//
+// The table has the name and the columns that GORM gives it with its
+// default naming: the name of the tag when it is in lower case, or else its
+// plural in snake case, and one column for each key of each side, a foreign
+// key to that side, all of them its primary key. The keys of a side are its
+// primary key, or the fields that foreignKey (this side) and references
+// (the other) name. GORM names each column after the type and the key field
+// ("user_id"), or as joinForeignKey and joinReferences say; when the two
+// sides would have the same name, as in a relation of a model to itself,
+// the other side takes the singular of the name of the field ("friend_id"
+// for Friends, "child_id" for Children).
+//
+// It reports whether the manifest has the join table with its two links.
+// It does not when the analyzer is not sure of the name or of the columns:
+// a key that is not a column of the model, a name that is not a plain one,
+// or an application that may set its own naming (customNaming).
+func (a *analysis) joinTable(tag string, owner *types.Named, t *model.Table, f *types.Var, doc string, tags map[string]string, target *types.Named, other *model.Table) bool {
+	name, ok := gormJoinTableName(tag)
+	ownName, otherName := upperFirst(owner.Obj().Name()), upperFirst(target.Obj().Name())
+	if !ok || a.customNaming() {
+		return false
+	}
+	ownKeys, otherKeys := keyColumns(t, tags["foreignkey"]), keyColumns(other, tags["references"])
+	if len(ownKeys) == 0 || len(otherKeys) == 0 {
+		return false // a key that is not a column of the model: the columns are not known
+	}
+	var cols []joinColumn
+	taken := map[string]bool{}
+	named := tagList(tags["joinforeignkey"])
+	for i, key := range ownKeys {
+		field := ownName + key.Field
+		if i < len(named) {
+			field = upperFirst(named[i])
+		}
+		if taken[field] {
+			return false // two columns with one name
+		}
+		taken[field] = true
+		cols = append(cols, joinColumn{field, t.Name, ownName, key})
+	}
+	seen := map[string]bool{}
+	named = tagList(tags["joinreferences"])
+	for i, key := range otherKeys {
+		side := otherName
+		field := side + key.Field
+		if taken[field] {
+			if f.Name() != otherName {
+				side = gormSingular(f.Name())
+				field = side + key.Field
+			} else {
+				field += "Reference"
+			}
+		}
+		if i < len(named) {
+			field = upperFirst(named[i])
+		}
+		// GORM adds a column once: a model with a field that has the plural
+		// of its own name, as People in Person, gets one column for both
+		// sides.
+		if taken[field] || seen[field] {
+			continue
+		}
+		seen[field] = true
+		cols = append(cols, joinColumn{field, other.Name, side, key})
+	}
+	// The names of the columns come from the names of the types, of the keys
+	// and of the field, or from the tags: all of them must be names whose
+	// column the analyzer is sure of.
+	for _, c := range cols {
+		if !gormPlainName(c.field) {
+			return false
+		}
+	}
+	// A model declares the table: by the name that the analyzer gives to its
+	// table, or by the one that GORM gives it.
+	for _, m := range a.modelList {
+		declared := a.models[m].Name == name
+		if !declared && gormPlainName(m.Obj().Name()) {
+			method, _, _ := types.LookupFieldOrMethod(m, true, m.Obj().Pkg(), "TableName")
+			if _, ok := method.(*types.Func); !ok {
+				declared = gormPlural(gormDBName(m.Obj().Name())) == name
+			}
+		}
+		if declared {
+			return a.joinModel(a.models[m], cols)
+		}
+	}
+	for i := range a.joinTables {
+		if a.joinTables[i].Name == name {
+			return true
+		}
+	}
+	join := model.Table{
+		Name: name, Model: t.Model + "." + f.Name(), Package: t.Package,
+		Doc: doc, Source: a.source(f.Pos()),
+	}
+	for _, c := range cols {
+		column := gormDBName(c.field)
+		join.Columns = append(join.Columns, model.Column{
+			Name: column, Field: c.field, Type: c.key.Type, GoType: c.key.GoType,
+			PrimaryKey: true, ForeignKey: c.table + "." + c.key.Name,
+		})
+		join.Relations = append(join.Relations, model.Relation{
+			Kind: model.RelBelongsTo, Table: c.table, Field: c.side, ForeignKey: column, References: c.key.Name,
+		})
+	}
+	a.joinTables = append(a.joinTables, join)
+	return true
+}
+
+// joinModel links the table of a model that declares a join table to the
+// two sides of the relation, through the columns that GORM uses, cols. It
+// reports whether the model has all of them. The links are added after the
+// relations of every model (collectModels), and only where the model does
+// not declare one for the column.
+func (a *analysis) joinModel(join *model.Table, cols []joinColumn) bool {
+	found := make([]*model.Column, len(cols))
+	for i, c := range cols {
+		name := gormDBName(c.field)
+		for j := range join.Columns {
+			if join.Columns[j].Name == name {
+				found[i] = &join.Columns[j]
+			}
+		}
+		if found[i] == nil {
+			return false
+		}
+	}
+	a.joinLinks = append(a.joinLinks, func() {
+		for i, c := range cols {
+			related := false
+			for _, r := range join.Relations {
+				related = related || r.ForeignKey == found[i].Name
+			}
+			if related {
+				continue
+			}
+			if found[i].ForeignKey == "" {
+				found[i].ForeignKey = c.table + "." + c.key.Name
+			}
+			join.Relations = append(join.Relations, model.Relation{
+				Kind: model.RelBelongsTo, Table: c.table, Field: c.side, ForeignKey: found[i].Name, References: c.key.Name,
+			})
+		}
+	})
+	return true
+}
+
+// keyColumns returns the columns of t for the fields that a tag names, as
+// in foreignKey:TenantID,Code, or the primary key of t when the tag names
+// none. It returns nil when a name is not a column of t.
+func keyColumns(t *model.Table, fields string) []*model.Column {
+	var out []*model.Column
+	names := tagList(fields)
+	for _, name := range names {
+		found := false
+		for i := range t.Columns {
+			if t.Columns[i].Field == name || t.Columns[i].Name == name {
+				out, found = append(out, &t.Columns[i]), true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	if len(names) == 0 {
+		for i := range t.Columns {
+			if t.Columns[i].PrimaryKey {
+				out = append(out, &t.Columns[i])
+			}
+		}
+	}
+	return out
+}
+
+// tagList splits the value of a tag that holds names separated by commas.
+func tagList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func findColumnByField(t *model.Table, field string) *model.Column {
@@ -267,8 +532,10 @@ func (a *analysis) fieldDocs(n *types.Named) map[string]string {
 	return out
 }
 
-// tableName follows TableName() when it returns a literal, else GORM's default
-// naming (snake_case, pluralized).
+// tableName follows TableName() when it returns a constant, or text that
+// can only be one constant: a local variable that holds one, or a
+// package-level variable that nothing can change (constGlobal). Otherwise
+// it is GORM's default naming (snake_case, pluralized).
 func (a *analysis) tableName(n *types.Named) string {
 	obj, _, _ := types.LookupFieldOrMethod(n, true, n.Obj().Pkg(), "TableName")
 	if fn, ok := obj.(*types.Func); ok {
@@ -279,6 +546,11 @@ func (a *analysis) tableName(n *types.Named) string {
 						return v
 					}
 				}
+			}
+			// No constant: what the method returns, when all its return
+			// statements can only give one text.
+			if texts := a.sqlReturned(fn); len(texts) == 1 && texts[0] != "" && !strings.ContainsRune(texts[0], sqlUnknown) {
+				return texts[0]
 			}
 		}
 	}
@@ -394,9 +666,6 @@ var gormOps = map[string]string{
 	"Delete": "DELETE",
 }
 
-var sqlTableRe = regexp.MustCompile(`(?i)\b(from|join|into|update)\s+["\x60\[]?([A-Za-z_][A-Za-z0-9_]*)`)
-var sqlOpRe = regexp.MustCompile(`(?i)^\s*(select|insert|update|delete|with)`)
-
 // tableAccess infers the tables an outbound method touches and how.
 func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 	if fn == nil {
@@ -427,7 +696,7 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 				a.noteModel(v.Type(), models)
 			}
 		case *ast.CallExpr:
-			raw = mergeAccess(raw, a.sqlStatementAccess(info, x))
+			raw = mergeAccess(raw, a.sqlStatementAccess(fn, info, x))
 			if helper := gormDovelaFunc(info, x); helper == "FindPage" || helper == "FindPageByKeys" || helper == "FindAfter" || helper == "Get" {
 				// Reads: the destination (FindPage, FindPageByKeys, FindAfter) or the type argument (Get[M])
 				// names the model.
@@ -473,7 +742,12 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 			case "Raw", "Exec":
 				if len(x.Args) > 0 {
 					if s, ok := constString(info, x.Args[0]); ok {
-						raw = mergeAccess(raw, sqlAccess(s))
+						raw = mergeAccess(raw, readSQL(s, true).tables)
+					} else {
+						// Text built at run time: its constant parts.
+						for _, s := range a.sqlTextsOf(fn, x.Args[0]) {
+							raw = mergeAccess(raw, readSQL(s, true).tables)
+						}
 					}
 				}
 			}
@@ -495,6 +769,11 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 			out = append(out, model.TableAccess{Table: t.Name, Operations: tOps})
 		}
 		for _, rel := range t.Relations {
+			if related[rel.Field] {
+				out = append(out, model.TableAccess{Table: rel.Table, Operations: []string{"SELECT"}})
+			}
+		}
+		for _, rel := range a.manyToMany[t] {
 			if related[rel.Field] {
 				out = append(out, model.TableAccess{Table: rel.Table, Operations: []string{"SELECT"}})
 			}
@@ -535,21 +814,6 @@ func (a *analysis) noteModel(t types.Type, into map[*types.Named]bool) {
 	}
 }
 
-func sqlAccess(sql string) []model.TableAccess {
-	op := "SQL"
-	if m := sqlOpRe.FindStringSubmatch(sql); m != nil {
-		op = strings.ToUpper(m[1])
-		if op == "WITH" {
-			op = "SELECT"
-		}
-	}
-	var out []model.TableAccess
-	for _, m := range sqlTableRe.FindAllStringSubmatch(sql, -1) {
-		out = mergeAccess(out, []model.TableAccess{{Table: m[2], Operations: []string{op}}})
-	}
-	return out
-}
-
 // mergeAccess unions table accesses.
 func mergeAccess(dst, src []model.TableAccess) []model.TableAccess {
 	for _, s := range src {
@@ -583,15 +847,17 @@ func contains(list []string, s string) bool {
 
 // checkUnitOfWork verifies that outbound adapters reach the database only
 // through gormdovela.Conn(ctx, db), so transactions (and simulations) cover
-// every statement.
+// every statement (DOV500). The same access in a function of another layer
+// is a warning (DOV501), which leaves simulations on.
 func (a *analysis) checkUnitOfWork() {
 	if a.cfg.Simulation.Disabled || !a.usesGorm {
 		return
 	}
 	for fn, fd := range a.funcs {
-		if a.layer(fn) != model.LayerOutbound || fd.decl.Body == nil {
+		if fd.decl.Body == nil {
 			continue
 		}
+		outbound := a.layer(fn) == model.LayerOutbound
 		info := fd.pkg.TypesInfo
 		track := &handles{safe: map[*types.Var]bool{}}
 		safeVars := track.safe
@@ -615,8 +881,16 @@ func (a *analysis) checkUnitOfWork() {
 			return true
 		})
 		// Parameters of non-method helpers (db *gorm.DB) are the caller's
-		// responsibility: every call that passes a *gorm.DB is checked below.
-		if fd.decl.Recv == nil {
+		// responsibility: every call that passes a *gorm.DB, to a function
+		// or to a method, is checked below. So is the parameter of a GORM
+		// hook (BeforeCreate, AfterFind...): GORM passes it the handle of
+		// the statement that runs the hook, and that statement is checked
+		// where it starts. Outside the outbound layer the parameter of every
+		// method is the caller's as well: a scope (func (f Filter) Scope(db
+		// *gorm.DB) *gorm.DB), a GormValue, a method that a hook hands its
+		// handle to. In an outbound adapter a method starts its queries from
+		// gormdovela.Conn, as release v1.2.0 required.
+		if fd.decl.Recv == nil || !outbound || gormHook(fn) {
 			for _, f := range fd.decl.Type.Params.List {
 				for _, name := range f.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok && isGormDB(v.Type()) {
@@ -626,10 +900,17 @@ func (a *analysis) checkUnitOfWork() {
 			}
 		}
 		reported := map[token.Pos]bool{}
-		unsafeAt := func(at ast.Node, hint string) {
+		// report gives DOV500 with hint in an outbound adapter, and DOV501
+		// with the hint outside in any other layer.
+		report := func(at ast.Node, hint, outside string) {
+			if !outbound {
+				a.outsideLayer(at.Pos(), fn, outside)
+				return
+			}
 			a.d.errorf(at.Pos(), "DOV500", hint, "%s queries the database without the request context's transaction", fn.FullName())
 			a.unsafeDB = append(a.unsafeDB, a.source(at.Pos())+" "+fn.Name())
 		}
+		unsafeAt := func(at ast.Node, hint string) { report(at, hint, outsideLayerHint) }
 		ast.Inspect(fd.decl.Body, func(n ast.Node) bool {
 			track.visit(n)
 			safeVars := track.safe
@@ -681,7 +962,8 @@ func (a *analysis) checkUnitOfWork() {
 			case *ast.CallExpr:
 				callee := calleeOf(info, x)
 				if pickTx(callee, gormDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) {
-					unsafeAt(x, "pass the request's ctx (or a context derived from it) to gormdovela."+callee.Name()+": the context picks the transaction, so context.Background() leaves it")
+					hint := "pass the request's ctx (or a context derived from it) to gormdovela." + callee.Name() + ": the context picks the transaction, so context.Background() leaves it"
+					report(x, hint, hint)
 				}
 				// A *gorm.DB passed to a function or method (a helper, a
 				// closure, gorm.G) must come from gormdovela.Conn too.
@@ -700,8 +982,7 @@ func (a *analysis) checkUnitOfWork() {
 					// FindPage, FindPageByKeys, FindAfter and Get run the query they receive: that query is the access.
 					if root := chainRoot(x.Args[0]); !reported[root.Pos()] && !a.safeChain(info, x.Args[0], safeVars) {
 						reported[root.Pos()] = true
-						a.d.errorf(x.Pos(), "DOV500", "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
-						a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+						unsafeAt(x, "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work")
 					}
 					return true
 				}
@@ -712,17 +993,73 @@ func (a *analysis) checkUnitOfWork() {
 				if sel.Sel.Name == "WithContext" || sel.Sel.Name == "Session" {
 					return true // building a handle is not an access; its use is checked
 				}
+				if !outbound && sel.Sel.Name == "DB" && (a.usesSQL || !runsStatementOn(info, fd.decl.Body, x)) {
+					// DB() runs nothing: a health check takes the *sql.DB
+					// to ping it. The statements on that *sql.DB are those
+					// of the database/sql check, which runs in a module
+					// that uses sqldovela; in any other, a statement that
+					// this function runs on it is reported here.
+					return true
+				}
 				root := chainRoot(sel.X)
 				if reported[root.Pos()] || a.safeChain(info, sel.X, safeVars) {
 					return true
 				}
 				reported[root.Pos()] = true
-				a.d.errorf(x.Pos(), "DOV500", "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
-				a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+				unsafeAt(x, "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work")
 			}
 			return true
 		})
 	}
+}
+
+// runsStatementOn reports whether body runs a statement on the *sql.DB that
+// call, a call of (*gorm.DB).DB, returns: a variable gets the result, and the
+// body calls one of sqlRunners on that variable.
+func runsStatementOn(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
+	var v *types.Var
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Rhs) == 1 && ast.Unparen(x.Rhs[0]) == call {
+				v = assignedVar(info, x.Lhs[0])
+			}
+		case *ast.ValueSpec:
+			if len(x.Values) == 1 && ast.Unparen(x.Values[0]) == call {
+				v, _ = info.Defs[x.Names[0]].(*types.Var)
+			}
+		}
+		return v == nil
+	})
+	if v == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && !found {
+			if sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && sqlRunners[sel.Sel.Name] {
+				id, _ := ast.Unparen(sel.X).(*ast.Ident)
+				found = id != nil && info.Uses[id] == v
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// gormHooks are the names of the methods that GORM calls on a model around a
+// statement.
+var gormHooks = map[string]bool{
+	"BeforeSave": true, "AfterSave": true, "BeforeCreate": true, "AfterCreate": true,
+	"BeforeUpdate": true, "AfterUpdate": true, "BeforeDelete": true, "AfterDelete": true, "AfterFind": true,
+}
+
+// gormHook reports whether fn is a hook of a GORM model: a method with one of
+// the names of gormHooks and the form func(*gorm.DB) error.
+func gormHook(fn *types.Func) bool {
+	sig := fn.Type().(*types.Signature)
+	return sig.Recv() != nil && gormHooks[fn.Name()] && sig.Params().Len() == 1 && isGormDB(sig.Params().At(0).Type()) &&
+		sig.Results().Len() == 1 && isError(sig.Results().At(0).Type())
 }
 
 // singleCall returns the call of an assignment with one call on the right.

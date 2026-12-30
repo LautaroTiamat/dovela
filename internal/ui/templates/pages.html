@@ -43,6 +43,8 @@
     <h2>{{.T "ov.sim.title"}} {{if .Simulable}}<span class="pill pill-ok">{{.Icon "check"}}{{.T "ov.sim.enabled"}}</span>{{else}}<span class="pill">{{.T "ov.sim.disabled"}}</span>{{end}}</h2>
     {{if .Simulable}}
     <p>{{.T "ov.sim.on.text"}}</p>
+    {{if .M.Simulation.Warnings}}<p>{{.T "ov.sim.outside"}}</p>
+    <ul class="reasons">{{range .M.Simulation.Warnings}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{else if not .M.Simulation.Safe}}
     <p>{{.T "ov.sim.unsafe"}}</p>
     <ul class="reasons">{{range .M.Simulation.Reasons}}<li>{{$.Phrase .}}</li>{{end}}</ul>
@@ -321,10 +323,12 @@
         {{end}}
         <div class="console-actions">
           <button type="submit" class="btn btn-primary" data-action="send"{{if not $.CanSend}} disabled data-denied aria-describedby="try-denied-send"{{end}}>{{$.Icon "send"}}{{$.T "try.send"}}</button>
-          {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
+          {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim{{if .SimulationWarnings}} try-sim-outside{{end}}"{{else if .SimulationWarnings}} aria-describedby="try-sim-outside"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
           {{if not .Message}}<button type="button" class="btn btn-ghost" data-action="curl" data-js>{{$.Icon "terminal"}}{{$.T "try.curl"}}</button>{{end}}
           {{if $.CanSend}}<span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>{{end}}
         </div>
+        {{if and .Simulable $.Simulable}}{{if .SimulationWarnings}}<div class="hint console-note" id="try-sim-outside">{{$.Icon "flask"}}<div><span>{{$.T "try.sim.outside"}}</span>
+          <ul class="reasons">{{range .SimulationWarnings}}<li>{{.}}</li>{{end}}</ul></div></div>{{else if $.M.Simulation.Warnings}}<p class="hint console-note">{{$.Icon "flask"}}<span>{{$.T "try.sim.outsideOther"}}</span></p>{{end}}{{end}}
         {{if not $.CanSend}}<p class="hint console-denied" id="try-denied-send">{{$.Icon "lock"}}<span>{{$.T "try.denied.send" $.SendRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
         {{if and .Simulable $.Simulable (not $.CanSimulate)}}<p class="hint console-denied" id="try-denied-sim">{{$.Icon "lock"}}<span>{{$.T "try.denied.simulate" $.SimulateRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
       </form>

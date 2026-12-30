@@ -1,0 +1,38 @@
+simulation safe=true reasons=[]
+table audits model=memory.Audit package=internal/memory soft_delete=false source=internal/memory/models.go:100 doc="Audit has a name that other packages can change."
+table audits column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table drafts model=memory.Draft package=internal/memory soft_delete=false source=internal/memory/models.go:88 doc="Draft has a name that the package changes."
+table drafts column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table app_roles model=memory.Entry package=internal/memory soft_delete=false source=internal/memory/models.go:111 doc="Entry embeds a model of the application."
+table app_roles column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table app_roles column {"name":"text","field":"Text","type":"text","go_type":"string"}
+table app_roles relation {"kind":"has_one","table":"app_roles","field":"Role","foreign_key":"role_id","references":"id"}
+table items model=memory.Item package=internal/memory soft_delete=false source=internal/memory/models.go:66 doc="Item is an item."
+table items column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table langs model=memory.Language package=internal/memory soft_delete=false source=internal/memory/models.go:28 doc="Language is declared on both sides of its relation."
+table langs column {"name":"code","field":"Code","type":"text","go_type":"string","primary_key":true}
+table langs relation {"kind":"has_many","table":"app_users","field":"Users","foreign_key":"language_id","references":"id"}
+table order_items model=memory.OrderItem package=internal/memory soft_delete=false source=internal/memory/models.go:76 doc="OrderItem is the model of a join table."
+table order_items column {"name":"user_id","field":"UserID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table order_items column {"name":"item_id","field":"ItemID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table profile_rows model=memory.Profile package=internal/memory soft_delete=false source=internal/memory/models.go:47 doc="Profile has a key that is not its primary key."
+table profile_rows column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table profile_rows column {"name":"user_refer","field":"UserRefer","type":"bigint","go_type":"uint","index":",unique"}
+table app_roles model=memory.Role package=internal/memory soft_delete=false source=internal/memory/models.go:39 doc="Role is a role."
+table app_roles column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table stampses model=memory.Stamps package=internal/memory soft_delete=false source=internal/memory/models.go:6 doc="Stamps are the columns that several models share."
+table stampses column {"name":"created_at","field":"CreatedAt","type":"datetime","go_type":"time.Time","index":"idx_stampses_created_at"}
+table app_users model=memory.User package=internal/memory soft_delete=false source=internal/memory/models.go:11 doc="User has every kind of many-to-many relation."
+table app_users column {"name":"created_at","field":"CreatedAt","type":"datetime","go_type":"time.Time","index":"idx_app_users_created_at"}
+table app_users column {"name":"id","field":"ID","type":"bigint","go_type":"uint","primary_key":true,"auto_increment":true}
+table app_users column {"name":"refer","field":"Refer","type":"bigint","go_type":"uint","index":",unique"}
+table app_users column {"name":"things","field":"Things","type":"[]memory.Thing","go_type":"[]memory.Thing"}
+table app_users relation {"kind":"has_one","table":"stampses","field":"Stamps","foreign_key":"stamps_id","references":"id"}
+table app_users relation {"kind":"has_many","table":"langs","field":"Languages","foreign_key":"user_id","references":"id"}
+table app_users relation {"kind":"has_many","table":"app_roles","field":"Roles","foreign_key":"user_id","references":"id"}
+table app_users relation {"kind":"has_many","table":"app_users","field":"Friends","foreign_key":"user_id","references":"id"}
+table app_users relation {"kind":"has_many","table":"profile_rows","field":"Profiles","foreign_key":"refer","references":"id"}
+table app_users relation {"kind":"has_many","table":"items","field":"Items","foreign_key":"user_id","references":"id"}
+port ports.NoteStore.Find tables -
+port ports.Notes.Note tables -
+endpoint NoteHandler.GetNote simulable=true responses 200[] 400[invalid_input] 401[invalid_api_key] 404[note_not_found] 429[rate_limited] 500[internal_error] 503[timeout]

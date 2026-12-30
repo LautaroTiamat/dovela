@@ -39,7 +39,7 @@ El archivo `dovela.json` se ubica en la raíz del módulo. Este es un ejemplo:
 | `security.default` | Seguridad de los endpoints que no tienen la directiva `//dovela:security`. Los valores son `apikey` (el valor por defecto), `bearer`, `apikey bearer` (cualquiera de los dos) y `none`. Consulta [AUTHENTICATION.md](AUTHENTICATION.md). |
 | `security.apiKeyHeader` | Cabecera que lleva las claves de API. El valor por defecto es `X-API-Key`. |
 | `rules.allowUndocumented` | Informa como advertencias, en lugar de errores, los comentarios de documentación que faltan en endpoints, puertos y métodos de puertos (DOV108). |
-| `simulation.disabled` | Desactiva las simulaciones. También desactiva la comprobación de la unidad de trabajo que mantiene seguras las simulaciones (DOV500). |
+| `simulation.disabled` | Desactiva las simulaciones. También desactiva las comprobaciones de la unidad de trabajo que mantienen seguras las simulaciones (DOV500, DOV501 y DOV502). |
 | `database.outages` | Documenta `503 database_unavailable` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `Open` o `Setup` de `gormdovela` o `sqldovela`, porque estas funciones devuelven esa respuesta (consulta [CONFIGURATION.md](CONFIGURATION.md)). Desactivado por defecto. |
 | `database.conflicts` | Documenta `503 transaction_conflict` en cada endpoint que llega a la base de datos. Actívalo cuando abras la base de datos con `gormdovela` o `sqldovela` y un paquete de dialecto. Estos paquetes devuelven esa respuesta cuando el servidor de base de datos aborta una transacción por un conflicto con otra transacción (consulta [DATABASES.md](DATABASES.md#conflictos)). Desactivado por defecto. |
 | `resilience.breakers` | Genera un circuit breaker alrededor de cada llamada a un puerto de salida. También documenta `503 dependency_unavailable` en los endpoints que llaman a un puerto de salida. Consulta [RESILIENCE.md](RESILIENCE.md). Desactivado por defecto. Cuando está desactivado, el código generado no cambia. |
@@ -147,7 +147,7 @@ Se aplican estas reglas:
 - Una extensión no cambia la identidad del error. `errors.Is` sigue comparando códigos, y el endpoint documenta el código de la variable.
 - Un documento sin extensiones no tiene el miembro `extensions`.
 
-Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
+Las extensiones se muestran a los clientes. Son un canal que controla la aplicación, igual que el detalle. Nunca pongas en ellas secretos, `err.Error()` ni el texto de un driver de base de datos. `dovela check` advierte cuando el texto de un error entra en una extensión, un detalle, un mensaje de campo o el mensaje de un error fault (DOV706). Los streams de eventos, los WebSockets y las repeticiones idempotentes envían el mismo documento. `dovela.Problem.Extensions` entrega los miembros a los transportes, y `grpcdovela` los agrega a `ErrorInfo` como `ext_<name>` ([transportes](TRANSPORTS.md#llamadas)). El esquema `DovelaProblem` de OpenAPI describe el objeto `extensions`.
 
 Con `schemas.errorExamples` en `dovela.json`, el catálogo de errores de la documentación enumera los nombres de las extensiones de cada error, y el ejemplo del error en OpenAPI los nombra. El analizador encuentra un nombre cuando es una constante y `WithExtension` se llama sobre una variable de error o sobre un constructor de `fault`, también después de otros métodos como `WithDetail`. No encuentra un nombre que se fija sobre una variable local o sobre el parámetro de una función auxiliar. Los valores nunca se registran, tampoco cuando son constantes. El manifiesto y el documento OpenAPI llegan a todos los lectores de la documentación, y un valor puede ser una dirección interna u otro detalle que solo deberían ver quienes llaman al endpoint.
 
@@ -198,7 +198,7 @@ type UnitOfWork struct{ *gormdovela.TxManager }
 func NewUnitOfWork(db *gorm.DB) *UnitOfWork { return &UnitOfWork{gormdovela.NewTxManager(db)} }
 ```
 
-**Los adaptadores de salida deben acceder a la base de datos a través del contexto de la solicitud**, con `gormdovela.Conn(ctx, r.db)`. Así, cada consulta se une a la transacción en curso. Esto incluye la transacción de una simulación, que siempre se revierte. Si un adaptador usa `r.db` directamente, el build falla con DOV500, porque una simulación escribiría datos reales.
+**Los adaptadores de salida deben acceder a la base de datos a través del contexto de la solicitud**, con `gormdovela.Conn(ctx, r.db)`. Así, cada consulta se une a la transacción en curso. Esto incluye la transacción de una simulación, que siempre se revierte. Si un adaptador usa `r.db` directamente, el build falla con DOV500, porque una simulación escribiría datos reales. El mismo acceso en el código de otra capa es una advertencia (DOV501), y también lo es una sentencia en un handle de sqlx o de pgx (DOV502). Estas advertencias no desactivan las simulaciones. La consola de la documentación nombra los lugares que una simulación no revierte.
 
 La misma regla se aplica a `database/sql`, con `sqldovela.Conn(ctx, r.db)`. Usa `sqldovela.WithinTx` o `sqldovela.TxManager` para implementar la unidad de trabajo. Consulta [Bases de datos](DATABASES.md).
 
@@ -303,16 +303,17 @@ Una directiva es una línea de comentario que empieza con `//dovela:`, sin espac
 | `//dovela:primary` | Se usa en un constructor. Elige este constructor cuando varios constructores encajan. |
 | `//dovela:step Text` | Se usa en una sentencia de un caso de uso. Agrega un paso con etiqueta al diagrama de flujo. Sin esta directiva, la etiqueta es la primera oración de un comentario común ubicado justo encima de la sentencia. |
 | `//dovela:shared` | Se usa en un handler. Declara que cualquier llamador autenticado puede acceder a cualquier recurso que el handler direcciona. Silencia DOV700. |
+| `//dovela:csrfsafe [reason]` | Se usa en un handler. Declara que una solicitud desde una página de otro sitio es aceptable en este endpoint, o que la aplicación la rechaza por otros medios. No cambia CORS ni el tratamiento de la solicitud. Silencia DOV705. |
 | `//dovela:trustedsql reason` | Se usa en una sentencia o una función. Declara que el texto SQL se construye solo con partes de confianza, como una columna de una lista permitida. Silencia DOV701. |
-| `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. |
-| `//dovela:logsafe reason` | Se usa en una sentencia o una función. Declara que el valor registrado en el log no es un secreto. Silencia DOV703. |
+| `//dovela:public` | Se usa en un campo de struct. Declara que el cliente debe recibir este valor, aunque parezca un secreto. Silencia DOV702. Se usa en una sentencia o una función, con un motivo opcional. Declara que el texto del error que hay en ella está escrito para el cliente. Silencia DOV706. |
+| `//dovela:logsafe reason` | Se usa en una sentencia, una función o un campo de struct. Declara que el valor registrado en el log no es un secreto. En un campo, declara que el campo no es un secreto cuando se registra un valor de su struct. Silencia DOV703. |
 | `//dovela:returns code...` | Se usa en una sentencia o una función. Indica los errores que devuelve una llamada que el analizador no puede seguir. Los endpoints que alcanzan la sentencia los documentan. Silencia DOV403. |
 | `//dovela:unreached reason` | Se usa en una variable de error. Declara que ningún endpoint devuelve este error, a propósito. Silencia DOV404. |
 | `//dovela:schema string format=decimal` | Se usa en la declaración de un tipo. Declara el tipo JSON que escribe un tipo con `MarshalJSON` o `MarshalText`. Consulta [Tipos que se codifican a sí mismos](#tipos-que-se-codifican-a-sí-mismos). |
 | `//dovela:enum [value...]` | Se usa en la declaración de un tipo. Enumera los valores del tipo en la documentación. Sin valores, los valores son sus constantes exportadas. Consulta [Enumeraciones](#enumeraciones). |
 | `//dovela:noenum` | Se usa en la declaración de un tipo. Declara que las constantes del tipo no son una lista cerrada de valores. |
 
-Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`, `//dovela:anyscope`, `//dovela:deprecation`, `//dovela:sunset`, `//dovela:produces`, `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función. En un tipo, una versión anterior solo advierte e ignora `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`.
+Las directivas desconocidas en el comentario de documentación de una función son errores (DOV100). Así, una errata se detecta en el build. En una sentencia, un campo o un tipo, las directivas desconocidas son advertencias. La versión v1.1.0 agregó `//dovela:file`, `//dovela:noidempotency`, `//dovela:returns` y `//dovela:unreached`. La versión v1.2.0 agregó `//dovela:accepts`. La versión v1.3.0 agregó `//dovela:timeout`, `//dovela:maxbody`, `//dovela:ratelimit`, `//dovela:anyscope`, `//dovela:csrfsafe`, `//dovela:deprecation`, `//dovela:sunset`, `//dovela:produces`, `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`. Una versión anterior las informa como directivas desconocidas, lo que es un error en el comentario de documentación de una función. En un tipo, una versión anterior solo advierte e ignora `//dovela:schema`, `//dovela:enum` y `//dovela:noenum`.
 
 ### Entrada
 
@@ -1028,7 +1029,7 @@ func constraintError(err error) error {
 }
 ```
 
-`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando y, con `database.outages`, sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas de las sentencias constantes (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
+`Wrap` conserva el error del driver como causa. El cliente nunca lo recibe. El SQL armado en tiempo de ejecución y marcado con `//dovela:trustedsql` sigue funcionando y, con `database.outages`, sus endpoints documentan las caídas de la base de datos. Sin embargo, la página del endpoint lista solo las tablas cuyo nombre es constante por completo en el texto (consulta [Qué comprueba el analizador](DATABASES.md#qué-comprueba-el-analizador)).
 
 ## Paquete generado
 

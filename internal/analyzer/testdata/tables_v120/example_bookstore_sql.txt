@@ -1,0 +1,41 @@
+simulation safe=true reasons=[]
+port ports.BookRepository.CountSales tables sales: SELECT
+port ports.BookRepository.Delete tables books: DELETE
+port ports.BookRepository.FindByID tables books: SELECT
+port ports.BookRepository.ISBNExists tables books: SELECT
+port ports.BookRepository.List tables books: SELECT
+port ports.BookRepository.RecordSale tables sales: INSERT
+port ports.BookRepository.Save tables books: INSERT
+port ports.BookRepository.UpdateStock tables books: UPDATE
+port ports.Catalog.AddBook tables -
+port ports.Catalog.Book tables -
+port ports.Catalog.Books tables -
+port ports.Catalog.RemoveBook tables -
+port ports.Catalog.SellBook tables -
+port ports.Events.BookSold tables -
+port ports.UnitOfWork.WithinTx tables -
+usecase Catalog.AddBook step 0 call BookRepository.ISBNExists tables books: SELECT
+usecase Catalog.AddBook step 3 call BookRepository.Save tables books: INSERT
+usecase Catalog.Book step 0 call BookRepository.FindByID tables books: SELECT
+usecase Catalog.Books step 0 call BookRepository.List tables books: SELECT
+usecase Catalog.RemoveBook step 1 call BookRepository.FindByID tables books: SELECT
+usecase Catalog.RemoveBook step 2 call BookRepository.CountSales tables sales: SELECT
+usecase Catalog.RemoveBook step 4 call BookRepository.Delete tables books: DELETE
+usecase Catalog.SellBook step 1 call BookRepository.FindByID tables books: SELECT
+usecase Catalog.SellBook step 3 call BookRepository.UpdateStock tables books: UPDATE
+usecase Catalog.SellBook step 4 call BookRepository.RecordSale tables sales: INSERT
+endpoint BookHandler.CreateBook simulable=true responses 201[] 400[body_required,body_timeout,invalid_input,invalid_json,unsupported_media_type] 401[invalid_api_key] 409[duplicate_isbn] 413[body_too_large] 422[invalid_price] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout]
+endpoint BookHandler.CreateBook step 2 call BookRepository.ISBNExists tables books: SELECT
+endpoint BookHandler.CreateBook step 5 call BookRepository.Save tables books: INSERT
+endpoint BookHandler.GetBook simulable=true responses 200[] 400[invalid_input] 404[book_not_found] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout]
+endpoint BookHandler.GetBook step 2 call BookRepository.FindByID tables books: SELECT
+endpoint BookHandler.ListBooks simulable=true responses 200[] 400[invalid_cursor,invalid_input] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout]
+endpoint BookHandler.ListBooks step 2 call BookRepository.List tables books: SELECT
+endpoint BookHandler.SellBook simulable=true responses 200[] 400[body_required,body_timeout,invalid_input,invalid_json,unsupported_media_type] 401[invalid_api_key] 404[book_not_found] 409[out_of_stock] 413[body_too_large] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout]
+endpoint BookHandler.SellBook step 3 call BookRepository.FindByID tables books: SELECT
+endpoint BookHandler.SellBook step 5 call BookRepository.UpdateStock tables books: UPDATE
+endpoint BookHandler.SellBook step 6 call BookRepository.RecordSale tables sales: INSERT
+endpoint BookHandler.DeleteBook simulable=true responses 204[] 400[invalid_input] 401[invalid_api_key] 404[book_not_found] 409[book_has_sales] 429[rate_limited] 500[internal_error] 503[database_unavailable,timeout]
+endpoint BookHandler.DeleteBook step 3 call BookRepository.FindByID tables books: SELECT
+endpoint BookHandler.DeleteBook step 4 call BookRepository.CountSales tables sales: SELECT
+endpoint BookHandler.DeleteBook step 6 call BookRepository.Delete tables books: DELETE

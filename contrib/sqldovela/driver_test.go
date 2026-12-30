@@ -534,6 +534,81 @@ func TestOutagesBecomeUnavailable(t *testing.T) {
 	}
 }
 
+// queriesThatWrite are statements that trace.DescribeSQL reads as a SELECT
+// although they may write, and readsOnly are reads that look like them.
+var queriesThatWrite = []string{
+	// Queries that write although they start as a read.
+	"WITH n AS (INSERT INTO t (a) VALUES (1) RETURNING id) SELECT id FROM n",
+	"WITH n AS (UPDATE t SET a = 1 RETURNING id) SELECT id FROM n",
+	"with n as (delete from t returning id) select id from n",
+	"WITH n AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 RETURNING t.id) SELECT id FROM n",
+	"WITH a AS (SELECT 1), n AS (\n\tDELETE FROM t RETURNING id\n) SELECT id FROM n",
+	"SELECT id, a INTO backup FROM t",
+	"SELECT id FROM t; DELETE FROM t",
+	"SELECT id FROM t -- all\n; UPDATE t SET a = 1",
+	"SELECT 1; EXEC purge",
+	"(SELECT id INTO backup FROM t)",
+	// Text that this reading does not follow to its end is in doubt.
+	"SELECT 'it\\'s'; DELETE FROM t; SELECT 'x'",
+	"SELECT $$a'b$$; DELETE FROM t",
+	"SELECT $tag$ x $tag$",
+	"SELECT 'open; DELETE FROM t",
+	"SELECT 1 /* open; DELETE FROM t",
+}
+
+var readsOnly = []string{
+	"SELECT id FROM t WHERE name = 'insert into' OR name = 'delete'",
+	"SELECT id FROM t WHERE name = 'it''s; DELETE FROM t'",
+	"SELECT \"update\", [delete], `into` FROM t",
+	"SELECT id FROM t -- delete the old ones\n WHERE a = 1",
+	"SELECT id /* insert into */ FROM t",
+	"SELECT id FROM t FOR UPDATE",
+	"SELECT id FROM t FOR NO KEY UPDATE SKIP LOCKED",
+	"SELECT updated_at, deleted, inserts FROM t;",
+	"WITH n AS (SELECT id FROM t) SELECT id FROM n",
+	"SELECT 1; SELECT 2",
+	"VALUES (1)",
+	"SHOW TABLES",
+}
+
+// A query that may write is not an outage when it fails outside a
+// transaction after it was sent: a retry could apply it twice.
+func TestQueriesThatWriteAreInDoubt(t *testing.T) {
+	ctx := context.Background()
+	starting := errors.New("57P03 the database system is starting up")
+	f := &fake{valid: true}
+	db, _ := openFake(t, f, newModern, Source{Unavailable: func(err error) bool { return errors.Is(err, starting) }})
+	for _, query := range queriesThatWrite {
+		f.execErr = starting
+		if _, err := db.QueryContext(ctx, query); errors.Is(err, ErrUnavailable) || !errors.Is(err, starting) {
+			t.Errorf("%q may have been applied, so it is not an outage: %v", query, err)
+		}
+		// Never sent: an outage.
+		f.execErr = driver.ErrBadConn
+		if _, err := db.QueryContext(ctx, query); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q was never sent: %v", query, err)
+		}
+		// In a transaction the server rolls it back: an outage.
+		f.execErr = nil
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.execErr = starting
+		if _, err := tx.QueryContext(ctx, query); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q in a transaction is rolled back, so it is an outage: %v", query, err)
+		}
+		f.execErr = nil
+		_ = tx.Rollback()
+	}
+	f.execErr = starting
+	for _, query := range readsOnly {
+		if _, err := db.QueryContext(ctx, query); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%q is a read, so its failure is an outage: %v", query, err)
+		}
+	}
+}
+
 func TestOutagesThroughTheDriver(t *testing.T) {
 	ctx := context.Background()
 	f := &fake{valid: true, connectErr: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
