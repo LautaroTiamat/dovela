@@ -2,14 +2,20 @@ package codegen_test
 
 import (
 	"bytes"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/LautaroTiamat/dovela"
 	"github.com/LautaroTiamat/dovela/internal/analyzer"
 	"github.com/LautaroTiamat/dovela/internal/codegen"
+	"github.com/LautaroTiamat/dovela/internal/model"
 	"github.com/LautaroTiamat/dovela/internal/testmod"
 )
 
@@ -280,6 +286,60 @@ func TestGeneratedBreakersRun(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go vet in the generated module failed: %v\n%s", err, out)
+	}
+}
+
+// The server knows, from the manifest, the names that generated code gives to
+// the breakers: BREAKER_PORTS with them causes no warning. Two outbound ports
+// have the same name here, in packages of the same name too.
+func TestBreakerPortNames(t *testing.T) {
+	t.Parallel()
+	f := testmod.Base()
+	f.Replace(t, "dovela.json", `"security":`, "\"resilience\": {\"breakers\": true},\n  \"security\":")
+	f.Replace(t, "dovela.json", `["internal/ports"]`, `["internal/ports", "internal/audit/ports"]`)
+	f["internal/audit/ports/ports.go"] = "// Package ports has the boundaries of the audit.\npackage ports\n\nimport \"context\"\n\n" +
+		"// NoteStore records what was read.\ntype NoteStore interface {\n\t// Record records it.\n\tRecord(ctx context.Context, id int64) error\n}\n\n" +
+		"// Clock tells the time.\ntype Clock interface {\n\t// Now is the time.\n\tNow(ctx context.Context) (int64, error)\n}\n"
+	f["internal/memory/audit.go"] = "package memory\n\nimport \"context\"\n\n" +
+		"// Audit records in memory.\ntype Audit struct{}\n\n// NewAudit returns it.\nfunc NewAudit() *Audit { return &Audit{} }\n\n" +
+		"// Record records it.\nfunc (*Audit) Record(ctx context.Context, id int64) error { return nil }\n\n" +
+		"// Now is the time.\nfunc (*Audit) Now(ctx context.Context) (int64, error) { return 0, nil }\n"
+	f.Replace(t, "internal/app/service.go", "	store ports.NoteStore\n}", "	store ports.NoteStore\n	audit audit.NoteStore\n	clock audit.Clock\n}")
+	f.Replace(t, "internal/app/service.go", "NewService(store ports.NoteStore)", "NewService(store ports.NoteStore, a audit.NoteStore, c audit.Clock)")
+	f.Replace(t, "internal/app/service.go", "store: store}", "store: store, audit: a, clock: c}")
+	f.Replace(t, "internal/app/service.go", "\"example.com/notes/internal/domain\"\n", "audit \"example.com/notes/internal/audit/ports\"\n	\"example.com/notes/internal/domain\"\n")
+	var app dovela.App
+	var names []string
+	for _, file := range generate(t, testmod.Write(t, f)).Files {
+		switch file.Name {
+		case "zz_dovela_trace.go":
+			for _, m := range regexp.MustCompile(`CircuitStart\(ctx, "([^"]+)"\)`).FindAllSubmatch(file.Data, -1) {
+				names = append(names, string(m[1]))
+			}
+		case "dovela.manifest.json":
+			app.Manifest = file.Data
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"Clock", "internal.audit.ports.NoteStore", "internal.ports.NoteStore"}; !slices.Equal(names, want) {
+		t.Fatalf("generated code names %q, want %q", names, want)
+	}
+	m, err := model.Decode(app.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range m.Endpoints {
+		app.Routes = append(app.Routes, dovela.Route{ID: ep.ID, Method: ep.Method, Path: ep.Path, Security: ep.Security, Handle: func(http.ResponseWriter, *http.Request) error { return nil }})
+	}
+	s, off := dovela.DefaultSettings(), false
+	s.APIKeys, s.Docs.Enabled = []string{"test-key-0123456789-0123456789-0123456789"}, &off
+	s.Breakers.Ports = strings.Join(names, " min_calls=2, ") + " min_calls=2, NoteStore min_calls=2, ports.Clock min_calls=2"
+	var log bytes.Buffer
+	if _, err := dovela.New(app, append(s.Options(), dovela.WithLogger(slog.New(slog.NewTextHandler(&log, nil))))...); err != nil {
+		t.Fatal(err)
+	}
+	if out := log.String(); strings.Count(out, "BREAKER_PORTS names") != 2 || !strings.Contains(out, "port=NoteStore ") || !strings.Contains(out, "port=ports.Clock ") {
+		t.Error(out)
 	}
 }
 

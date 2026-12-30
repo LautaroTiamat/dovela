@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/LautaroTiamat/dovela/fault"
 	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/membody"
+	"github.com/LautaroTiamat/dovela/internal/respond"
 	"github.com/LautaroTiamat/dovela/internal/secretname"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/rt"
@@ -105,6 +107,12 @@ var (
 	// errIdempotencyKeyReused: the key was used for a different request (another
 	// body, path or query).
 	errIdempotencyKeyReused = fault.Unprocessable("idempotency_key_reused", "This Idempotency-Key was already used for a different request.")
+	// errIdempotencyResponseUnavailable: the operation of the key ran, the
+	// server refused to send its response (HTTP_MAX_RESPONSE_BYTES,
+	// HTTP_RESPONSE_BUDGET) and the response is too large to store. The key
+	// keeps this error in its place, so that a retry does not run the
+	// operation again.
+	errIdempotencyResponseUnavailable = fault.Conflict("idempotency_response_unavailable", "The request with this Idempotency-Key was completed, but its response could not be sent and is too large to keep. The request was not run again.")
 )
 
 // WithIdempotency turns on Idempotency-Key support for POST and PATCH
@@ -157,7 +165,7 @@ var replayedHeaders = []string{"Content-Type", "Content-Language", "Content-Enco
 
 // idempotentHandle wraps the handler of a POST or PATCH route with
 // idempotency keys, or returns nil when they do not apply.
-func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Request) error {
+func (s *Server) idempotentHandle(r Route, opts *routeOptions) func(http.ResponseWriter, *http.Request) error {
 	cfg := s.settings.idempotency
 	if cfg == nil || (r.Method != http.MethodPost && r.Method != http.MethodPatch) {
 		return nil
@@ -198,8 +206,10 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 		}
 	}
 	// Claims expire on their own when a replica dies mid-request; no request
-	// outlives the write timeout.
-	lock := min(s.settings.timeouts.Write, cfg.ttl)
+	// outlives the write timeout, or the one of its endpoint. A claim never
+	// ends before the time that the handler has, whatever the ttl: a retry
+	// would run the handler again while the first request still runs.
+	lock := max(min(s.writeBound(opts), cfg.ttl), s.handlerTimeout(opts))
 	next := r.Handle
 	return func(w http.ResponseWriter, req *http.Request) error {
 		vals := req.Header.Values("Idempotency-Key")
@@ -231,7 +241,11 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			return rt.ErrBodyRequired
 		}
 		req = req.WithContext(req.Context())
-		req.Body = membody.New(body)
+		again := membody.New(body)
+		req.Body = again
+		if ri := info(req.Context()); ri != nil && ri.body != nil {
+			ri.body.again = again // the room of the body stands for these bytes now
+		}
 
 		ctx := req.Context()
 		key := idempotencyKey(ctx, r, vals[0], cookieInputs(req, cookies, wholeCookie), credentialInputs(req, credentials))
@@ -256,11 +270,11 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			case existing.Response == nil:
 				return errIdempotencyInProgress
 			}
-			replay(w, existing.Response)
-			return nil
+			return replay(w, existing.Response)
 		}
 
-		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep}
+		rec := &idempotencyRecorder{ResponseWriter: w, keep: keep, srv: s, share: s.shareOf(ctx)}
+		defer rec.release()
 		finished := false
 		defer func() {
 			if !finished { // a panic: the client may retry
@@ -274,6 +288,9 @@ func (s *Server) idempotentHandle(r Route) func(http.ResponseWriter, *http.Reque
 			err = nil
 		}
 		finished = true
+		if rec.kept && rec.overflow && rec.status < 300 {
+			s.recordUnsent(req, r.ID, rec)
+		}
 		s.endIdempotent(ctx, cfg, key, claim, rec)
 		return err
 	}
@@ -316,16 +333,55 @@ func (s *Server) endIdempotent(ctx context.Context, cfg *idempotencyConfig, key 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var err error
-	if rec == nil || !rec.wrote || rec.overflow || rec.status >= 500 || rec.status == http.StatusTooManyRequests ||
-		(rec.status >= 300 && rec.body.Len() > maxIdempotentErrorBytes) {
+	if rec == nil || (!rec.wrote && !rec.kept) || rec.unstorable() || rec.status >= 500 || rec.status == http.StatusTooManyRequests {
 		err = cfg.store.Release(ctx, key, claim.Owner)
 	} else {
-		claim.Response = &IdempotentResponse{Status: rec.status, Header: rec.header, Body: bytes.Clone(rec.body.Bytes())}
+		claim.Response = &IdempotentResponse{Status: rec.status, Header: rec.header, Body: rec.stored()}
 		err = cfg.store.Complete(ctx, key, claim, cfg.ttl)
 	}
 	if err != nil {
 		s.settings.logger.WarnContext(ctx, "dovela: the idempotency store failed to record a response", "error", err, "request_id", RequestID(ctx))
 	}
+}
+
+// stored returns the body of the response for the store, which keeps it
+// after the request ends: a copy of its own. A body that was kept after a
+// refusal (KeepRefused) is the recorder's alone already, and is stored as it
+// is, since a copy would need memory where the server has just found none.
+// The exception is a body in a buffer much larger than itself, which the
+// store would hold without counting it: at most 128 KiB, since larger bodies
+// get a buffer of their size.
+func (rw *idempotencyRecorder) stored() []byte {
+	body := rw.body.Bytes()
+	if !rw.kept || cap(body)-len(body) > len(body)/8 {
+		return bytes.Clone(body)
+	}
+	return body
+}
+
+// unstorable reports whether the response is too large to be stored: over
+// HTTP_IDEMPOTENCY_MAX_BYTES, or over 64 KiB when it is not a success.
+func (rw *idempotencyRecorder) unstorable() bool {
+	return rw.overflow || (rw.status >= 300 && rw.body.Len() > maxIdempotentErrorBytes)
+}
+
+// recordUnsent replaces a 2xx response that the server refused to send, and
+// that is too large to store, by a small one that says so: 409
+// idempotency_response_unavailable. The operation ran, and the client was
+// told 500 or 503; without a stored result its retry would run the operation
+// a second time. A response that is not a success is not replaced: over 64
+// KiB it is not stored, sent or not, and the retry runs.
+func (s *Server) recordUnsent(req *http.Request, route string, rec *idempotencyRecorder) {
+	p, _ := s.describe(req, errIdempotencyResponseUnavailable)
+	body, err := json.Marshal(p)
+	if err != nil {
+		return // the key is released, as for any response that is not stored
+	}
+	rec.status, rec.overflow = p.Status, false
+	rec.header = http.Header{"Content-Type": {problemType}}
+	rec.body = *bytes.NewBuffer(append(body, '\n'))
+	s.settings.logger.WarnContext(req.Context(), "dovela: a response was refused and is too large to store under its Idempotency-Key: retries get 409 idempotency_response_unavailable, and the operation is not run again",
+		"route", route, "request_id", RequestID(req.Context()))
 }
 
 // validIdempotencyKey: 1 to 255 printable ASCII characters.
@@ -413,6 +469,9 @@ func idempotencyKey(ctx context.Context, r Route, clientKey string, cookies, cre
 			h.Write([]byte(v))
 			h.Write([]byte{0})
 		}
+	}
+	if !authenticated {
+		certKeyPart(ctx, h)
 	}
 	scope := sha256.Sum256([]byte(caller))
 	return hex.EncodeToString(scope[:8]) + ":" + hex.EncodeToString(h.Sum(nil))[:47]
@@ -530,8 +589,17 @@ func requestFingerprint(req *http.Request, body []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// replay writes a stored response.
-func replay(w http.ResponseWriter, resp *IdempotentResponse) {
+// replay writes a stored response. A JSON body is announced to the server
+// like the one of any response, which may refuse it (response.go): nothing
+// is written then, and the error is the refusal.
+func replay(w http.ResponseWriter, resp *IdempotentResponse) error {
+	free, err := respond.Announce(w, resp.Status, replayType(resp.Header), resp.Body)
+	if err != nil {
+		return err
+	}
+	if free != nil {
+		defer free()
+	}
 	h := w.Header()
 	for k, vs := range resp.Header {
 		h[k] = slices.Clone(vs)
@@ -539,10 +607,12 @@ func replay(w http.ResponseWriter, resp *IdempotentResponse) {
 	h.Set("Idempotent-Replayed", "true")
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
+	return nil
 }
 
 // idempotencyRecorder passes the response through and keeps a copy of its
-// status, replayable headers and body (up to 1 MiB).
+// status, replayable headers and body (up to HTTP_IDEMPOTENCY_MAX_BYTES,
+// 1 MiB by default).
 type idempotencyRecorder struct {
 	http.ResponseWriter
 	keep     []string
@@ -551,11 +621,28 @@ type idempotencyRecorder struct {
 	header   http.Header
 	body     bytes.Buffer
 	overflow bool
+	// srv gives the cap of the copy and the body budget, where a copy over
+	// 1 MiB takes room; held is the room taken (idempotency_cap.go).
+	// On a route with extended limits, the room also counts in share, up to
+	// the whole share: heldShare is that part.
+	srv       *Server
+	held      int64
+	share     *bodyBudget
+	heldShare int64
+	// kept is set when the server refused the body of the response
+	// (KeepRefused, response.go): status, header and body are the ones of
+	// that response, and what is written afterwards is not recorded.
+	kept bool
 }
 
 func (rw *idempotencyRecorder) WriteHeader(code int) {
 	if rw.wrote || code < 200 {
 		rw.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if rw.kept {
+		rw.ResponseWriter.WriteHeader(code)
+		rw.wrote = true
 		return
 	}
 	h := rw.Header()
@@ -575,10 +662,11 @@ func (rw *idempotencyRecorder) Write(b []byte) (int, error) {
 	if !rw.wrote {
 		rw.WriteHeader(http.StatusOK)
 	}
-	if !rw.overflow {
-		if rw.body.Len()+len(b) > maxIdempotentResponseBytes {
+	if !rw.overflow && !rw.kept {
+		if !rw.room(len(b)) {
 			rw.overflow = true
 			rw.body = bytes.Buffer{}
+			rw.release()
 		} else {
 			rw.body.Write(b)
 		}

@@ -31,7 +31,7 @@ The command `go tool dovela generate` (`cmd/dovela`) runs these steps:
    - Stray directives on statements, fields and types (DOV100).
    - `fault` error declarations (DOV4xx).
    - Ports, their implementations and their direction (DOV2xx).
-   - GORM models, which become the tables of the data model, and the unit-of-work checks for GORM and `database/sql` (DOV500).
+   - GORM models, which become the tables of the data model, and the unit-of-work checks for GORM and `database/sql` (DOV500 in the outbound adapters, DOV501 in the other layers), and for sqlx and pgx handles (DOV502).
    - Handlers, inputs, validation rules, outputs and the doc comments of endpoints (DOV1xx).
    - Use cases.
    - **Flows**. The analyzer goes through each handler and each use case. It records the port calls, the guards (`if cond { return ErrX }`), the domain calls, the transactions and the tables that each adapter uses. It also follows calls transitively to find every error that an endpoint can return.
@@ -47,7 +47,7 @@ The command `go tool dovela generate` (`cmd/dovela`) runs these steps:
 
    Generation runs only when there are no errors. Every run produces the same output. The generator rewrites only the files that changed and removes generated files that are no longer needed. It never changes files in the output directory that it does not own. The command `dovela check` runs the same steps in memory and compares the bytes, ignoring line endings. [CONVENTIONS.md](CONVENTIONS.md#generated-package) describes the generated package from the point of view of the application.
 
-The commands `dovela openapi` and `dovela diagram` run the same analysis. Instead of writing the package, they print the OpenAPI document or a diagram. The command `dovela new` creates a project from the template in `internal/scaffold`.
+The commands `dovela openapi`, `dovela asyncapi` and `dovela diagram` run the same analysis. Instead of writing the package, they print the OpenAPI document, the AsyncAPI document or a diagram. The command `dovela new` creates a project from the template in `internal/scaffold`.
 
 ## Run time
 
@@ -71,7 +71,7 @@ Every request goes through the middleware chain in this order:
 7. Memory guard and load shedding (`HTTP_MAX_IN_FLIGHT`, `503 overloaded`).
 8. Checks of `Content-Encoding` and of the body size.
 
-After that, the route runs. Authentication, the rate limit per caller, the handler timeout, conditional `GET` requests and idempotency keys run around the generated adapter. Panic recovery, the access log and the audit log wrap the whole request. Health checks have no rate limit and are not logged. Observers do not see health checks or the docs, and load shedding does not count them.
+After that, the route runs. The rate limit of the endpoint by address, authentication, the rate limits per caller, the handler timeout, conditional `GET` requests and idempotency keys run around the generated adapter. Panic recovery, the access log and the audit log wrap the whole request. Health checks have no rate limit and are not logged. Observers do not see health checks or the docs, and load shedding does not count them.
 
 Errors become RFC 9457 problem documents (`application/problem+json`). A problem document contains `type`, `title`, `status`, `detail`, `instance`, a stable `code` and the `request_id`. For invalid input, it also contains `errors`, with one entry per field. An error with [extensions](CONVENTIONS.md#error-extensions) also contains `extensions`, an object of string values that the application sets. The framework writes its own titles and messages in the language set by `APP_LANGUAGE`. A handler that runs out of time answers `503 timeout`. Errors that are not `fault` errors become `500 internal_error` and are logged. No internal details reach the client.
 
@@ -87,6 +87,7 @@ The docs UI (`internal/ui`) renders the manifest with `html/template`, in Englis
 | `/architecture` | The architecture map: layers, ports and adapters. |
 | `/errors` | The error catalog. |
 | `/openapi.json`, `/manifest.json` | The OpenAPI document and the manifest. |
+| `/asyncapi.json` | The AsyncAPI document of the event streams and the WebSockets, when the application has any (see [REALTIME.md](REALTIME.md#logs-metrics-and-tools)). |
 | `/diagrams/{name}` | A diagram in SVG or Mermaid format, for download. |
 | `/dead-letters`, `/tasks` | Dead letters and scheduled tasks, when the server has them (`WithDeadLetters`, `WithTasks`). |
 
@@ -106,7 +107,7 @@ A simulation (`internal/sim`) works in these steps:
 
 The docs UI offers simulations only when all of these conditions are met:
 
-- The analyzer found no database access outside the transaction of the request context.
+- The analyzer found no database access outside the transaction of the request context in an outbound adapter (DOV500). Such access in another layer, or on a sqlx or pgx handle, leaves simulations on (DOV501 and DOV502), and the page of the endpoint names the places.
 - The server has a `Simulator`.
 - `DOCS_SIMULATION` allows simulations. They are off in production.
 - The endpoint is not marked with `//dovela:nosimulate`.
@@ -120,7 +121,7 @@ A send is a real request. It goes through the complete middleware chain, as if i
 | Path | Contents |
 |---|---|
 | `dovela.go`, `options.go`, `middleware.go`, `hardening.go` | Runtime: the server, the options, the middleware and the protocol checks |
-| `ratelimit.go`, `resilience.go`, `memory.go` | Rate limits, load shedding and circuit breakers, and the memory guard |
+| `ratelimit.go`, `endpointrates.go`, `resilience.go`, `memory.go` | Rate limits, load shedding and circuit breakers, and the memory guard |
 | `hosts.go`, `listener.go`, `tls.go` | Allowed hosts, the connection limit, and HTTPS with certificates reloaded from files |
 | `auth.go`, `apikeys.go`, `apikeys_rotation.go` | Authentication: API keys (named, loaded from files, revoked), bearer tokens, the caller and its scopes |
 | `idempotency.go` | Idempotency keys |
@@ -138,7 +139,8 @@ A send is a real request. It goes through the complete middleware chain, as if i
 | `rt/` | Helpers that the generated code calls: parsing, validation, JSON, the generation checks and the calls to the circuit breakers (public) |
 | `trace/` | Spans and SQL records (public) |
 | `messaging/` | Transactional outbox, relay, consumer and inbox, for any broker (separate module) |
-| `cmd/dovela/` | The CLI, and the `Dockerfile` of its container image |
+| `cmd/dovela/` | The CLI |
+| `build/` | The `Dockerfile` of the container image of the CLI, outside the package directories that `go mod vendor` copies |
 | `internal/config/` | `dovela.json` |
 | `internal/analyzer/` | Rules and model extraction |
 | `internal/codegen/` | Code generation |

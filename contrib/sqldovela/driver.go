@@ -156,8 +156,9 @@ func (s statement) translate(err error) error {
 
 // inDoubt reports whether a failure of the statement can leave its outcome
 // unknown: it runs outside a transaction (autocommit) and may write, which is
-// any Exec and any query other than a read, such as INSERT … RETURNING. It is
-// called only on failures, so the SQL is read only then.
+// any Exec and any query other than a read (readOnly), such as INSERT …
+// RETURNING or a WITH that holds an INSERT. It is called only on failures, so
+// the SQL is read only then.
 func (s statement) inDoubt() bool {
 	if s.inTx {
 		return false
@@ -165,8 +166,7 @@ func (s statement) inDoubt() bool {
 	if s.write {
 		return true
 	}
-	op, _ := trace.DescribeSQL(s.sql)
-	return op != "select" && op != "show" && op != "values"
+	return !readOnly(s.sql)
 }
 
 // sample reports whether the rows a statement returns are kept: only for the

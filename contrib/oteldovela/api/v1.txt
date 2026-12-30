@@ -1,11 +1,14 @@
 # Exported API of Dovela. Lines may be added, never removed or changed.
 # Regenerate after an addition with: go test -run TestAPICompatibility -update
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.MeterProvider go.opentelemetry.io/otel/metric.MeterProvider
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.OmitURLPath bool
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.Propagator go.opentelemetry.io/otel/propagation.TextMapPropagator
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.SQLText bool
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Config.TracerProvider go.opentelemetry.io/otel/trace.TracerProvider
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.ExtraPropagators []go.opentelemetry.io/otel/propagation.TextMapPropagator
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Metrics string
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.MetricsProtocol string
+github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.OmitURLPath bool
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.PrometheusHost string
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.PrometheusPort int
 github.com/LautaroTiamat/dovela/contrib/oteldovela: field Settings.Propagators []string

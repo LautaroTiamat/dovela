@@ -65,6 +65,20 @@ const (
 	TypeFloat    = "type.float"
 	TypeBool     = "type.bool"
 	TypeTime     = "type.time"
+	TypeText     = "type.text"
+	TypeDate     = "type.date"
+	GtNumber     = "gt.number"
+	LtNumber     = "lt.number"
+	UUID         = "uuid"
+	Date         = "date"
+	IP           = "ip"
+	IPv4         = "ipv4"
+	IPv6         = "ipv6"
+	Hostname     = "hostname"
+	Alpha        = "alpha"
+	Alnum        = "alnum"
+	Unique       = "unique"
+	MaxUTF16     = "max.utf16"
 	JSONType     = "json.type"
 	JSONUnknown  = "json.unknown"
 	JSONSyntax   = "json.syntax"
@@ -99,6 +113,20 @@ var messages = map[string]map[string]string{
 		TypeFloat:     "must be a number",
 		TypeBool:      "must be true or false",
 		TypeTime:      "must be an RFC 3339 date-time (2006-01-02T15:04:05Z)",
+		TypeText:      "is not a valid value",
+		TypeDate:      "must be an RFC 3339 date (2006-01-02)",
+		GtNumber:      "must be greater than %v",
+		LtNumber:      "must be less than %v",
+		UUID:          "must be a UUID",
+		Date:          "must be a date (2006-01-02)",
+		IP:            "must be an IP address",
+		IPv4:          "must be an IPv4 address",
+		IPv6:          "must be an IPv6 address",
+		Hostname:      "must be a host name",
+		Alpha:         "must contain only letters (A-Z, a-z)",
+		Alnum:         "must contain only letters and digits (A-Z, a-z, 0-9)",
+		Unique:        "must not contain repeated items",
+		MaxUTF16:      "must be at most %d characters long, counting each character outside the Basic Multilingual Plane (such as an emoji) as two",
 		JSONType:      "must be of type %s",
 		JSONUnknown:   "is not a known field",
 		JSONSyntax:    "syntax error at byte %d",
@@ -127,6 +155,20 @@ var messages = map[string]map[string]string{
 		TypeFloat:     "debe ser un número",
 		TypeBool:      "debe ser true o false",
 		TypeTime:      "debe ser una fecha y hora RFC 3339 (2006-01-02T15:04:05Z)",
+		TypeText:      "no es un valor válido",
+		TypeDate:      "debe ser una fecha RFC 3339 (2006-01-02)",
+		GtNumber:      "debe ser mayor que %v",
+		LtNumber:      "debe ser menor que %v",
+		UUID:          "debe ser un UUID",
+		Date:          "debe ser una fecha (2006-01-02)",
+		IP:            "debe ser una dirección IP",
+		IPv4:          "debe ser una dirección IPv4",
+		IPv6:          "debe ser una dirección IPv6",
+		Hostname:      "debe ser un nombre de host",
+		Alpha:         "debe contener solo letras (A-Z, a-z)",
+		Alnum:         "debe contener solo letras y dígitos (A-Z, a-z, 0-9)",
+		Unique:        "no debe contener elementos repetidos",
+		MaxUTF16:      "debe tener como máximo %d caracteres, contando como dos cada carácter fuera del plano multilingüe básico (como un emoji)",
 		JSONType:      "debe ser de tipo %s",
 		JSONUnknown:   "no es un campo conocido",
 		JSONSyntax:    "error de sintaxis en el byte %d",
@@ -183,10 +225,18 @@ var builtin = map[string]map[string]string{
 
 	// Protocol checks of the middleware (HTTP_ALLOWED_HOSTS, compressed bodies).
 	"misdirected_request":          {English: "This server does not answer requests for this host.", Spanish: "Este servidor no atiende solicitudes para este host."},
+	"headers_too_large":            {English: "The headers and the parameters of the request are too large.", Spanish: "Los encabezados y los parámetros de la solicitud son demasiado grandes."},
 	"unsupported_content_encoding": {English: "Compressed request bodies are not accepted: send the body without Content-Encoding.", Spanish: "No se aceptan cuerpos de solicitud comprimidos: enviar el cuerpo sin Content-Encoding."},
 
 	// Uploads (dovela.Upload) whose Content-Type //dovela:accepts does not list.
 	"unsupported_upload_type": {English: "The request body must be a file of a type that this operation accepts.", Spanish: "El cuerpo de la solicitud debe ser un archivo de un tipo que esta operación acepte."},
+
+	// Client certificates (HTTP_TLS_CLIENT_CA_FILE).
+	"client_certificate_required": {English: "A client certificate is required.", Spanish: "Se requiere un certificado de cliente."},
+
+	// A response that was refused (HTTP_MAX_RESPONSE_BYTES, HTTP_RESPONSE_BUDGET)
+	// and is too large to store under its Idempotency-Key.
+	"idempotency_response_unavailable": {English: "The request with this Idempotency-Key was completed, but its response could not be sent and is too large to keep. The request was not run again.", Spanish: "La solicitud con esta Idempotency-Key se completó, pero su respuesta no se pudo enviar y es demasiado grande para guardarla. La solicitud no se ejecutó de nuevo."},
 }
 
 // Builtin returns the message of one of Dovela's own errors in language tag.
@@ -237,23 +287,24 @@ func BuiltinEnglish() []string {
 
 var titles = map[string]map[int]string{
 	Spanish: {
-		http.StatusBadRequest:            "Solicitud incorrecta",
-		http.StatusUnauthorized:          "No autenticado",
-		http.StatusForbidden:             "Prohibido",
-		http.StatusNotFound:              "No encontrado",
-		http.StatusMethodNotAllowed:      "Método no permitido",
-		http.StatusConflict:              "Conflicto",
-		http.StatusMisdirectedRequest:    "Solicitud mal dirigida",
-		http.StatusPreconditionFailed:    "Falló la precondición",
-		http.StatusRequestEntityTooLarge: "Contenido demasiado grande",
-		http.StatusUnsupportedMediaType:  "Tipo de contenido no soportado",
-		http.StatusUnprocessableEntity:   "Entidad no procesable",
-		http.StatusUpgradeRequired:       "Cambio de protocolo requerido",
-		http.StatusPreconditionRequired:  "Precondición requerida",
-		http.StatusTooManyRequests:       "Demasiadas solicitudes",
-		http.StatusInternalServerError:   "Error interno del servidor",
-		http.StatusNotImplemented:        "No implementado",
-		http.StatusServiceUnavailable:    "Servicio no disponible",
+		http.StatusBadRequest:                  "Solicitud incorrecta",
+		http.StatusUnauthorized:                "No autenticado",
+		http.StatusForbidden:                   "Prohibido",
+		http.StatusNotFound:                    "No encontrado",
+		http.StatusMethodNotAllowed:            "Método no permitido",
+		http.StatusConflict:                    "Conflicto",
+		http.StatusMisdirectedRequest:          "Solicitud mal dirigida",
+		http.StatusPreconditionFailed:          "Falló la precondición",
+		http.StatusRequestEntityTooLarge:       "Contenido demasiado grande",
+		http.StatusUnsupportedMediaType:        "Tipo de contenido no soportado",
+		http.StatusUnprocessableEntity:         "Entidad no procesable",
+		http.StatusUpgradeRequired:             "Cambio de protocolo requerido",
+		http.StatusPreconditionRequired:        "Precondición requerida",
+		http.StatusRequestHeaderFieldsTooLarge: "Encabezados demasiado grandes",
+		http.StatusTooManyRequests:             "Demasiadas solicitudes",
+		http.StatusInternalServerError:         "Error interno del servidor",
+		http.StatusNotImplemented:              "No implementado",
+		http.StatusServiceUnavailable:          "Servicio no disponible",
 	},
 }
 

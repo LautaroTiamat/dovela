@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {"name": "Depot", "version": "2.1.0", "description": "The stock of a depot, as it changes.", "module": "example.com/depot"},
+  "security": {"api_key_header": "X-Depot-Key"},
+  "endpoints": [
+    {
+      "id": "stock.list", "method": "GET", "path": "/stock", "summary": "Lists the stock.", "tag": "Stock", "security": "apikey", "status": 200,
+      "output": {"name": "StockPage", "go_type": "rest.StockPage"},
+      "responses": [{"status": 200, "description": "Success.", "body": {"name": "StockPage", "go_type": "rest.StockPage"}}]
+    },
+    {
+      "id": "stock.watch", "method": "GET", "path": "/stock/{shelf}/events", "summary": "Sends the stock of a shelf as it changes.",
+      "description": "Each event is called \"stock\". An event \"dovela.reset\" means that some were missed.",
+      "tag": "Stock", "security": "none", "status": 200, "stream": true,
+      "params": [
+        {"name": "shelf", "in": "path", "field": "Shelf", "schema": {"type": "integer", "format": "int64", "minimum": 1}, "required": true, "description": "Shelf is the number of the shelf."},
+        {"name": "since", "in": "query", "field": "Since", "schema": {"type": "string", "format": "date-time"}, "description": "Since leaves out older changes."},
+        {"name": "kind", "in": "query", "field": "Kind", "schema": {"ref": "Kind"}, "required": true},
+        {"name": "Last-Event-ID", "in": "header", "field": "LastEventID", "schema": {"type": "string", "max_length": 100}, "description": "LastEventID is the last event received."}
+      ],
+      "output": {"name": "StockChange", "go_type": "rest.StockChange"},
+      "responses": [
+        {"status": 200, "description": "Success: sends the stock of a shelf as it changes.", "body": {"name": "StockChange", "go_type": "rest.StockChange"}},
+        {"status": 400, "description": "The request input is not valid.", "codes": ["invalid_input"], "problem": true}
+      ]
+    },
+    {
+      "id": "files.follow", "method": "POST", "path": "/files/{path...}", "summary": "Follows the files below a folder.",
+      "tag": "Files", "security": "apikey bearer", "scopes": ["files:read", "files:follow"], "status": 200, "stream": true,
+      "params": [
+        {"name": "path", "in": "path", "field": "Path", "schema": {"type": "string"}, "required": true, "description": "Path is the folder."},
+        {"name": "depth", "in": "query", "field": "Depth", "schema": {"type": "integer", "format": "int32", "minimum": 0, "maximum": 8, "default": 1}},
+        {"name": "visitor", "in": "cookie", "field": "Visitor", "schema": {"type": "string", "min_length": 16}, "required": true, "description": "Visitor is the session of the browser."}
+      ],
+      "body": {"name": "FollowRequest", "go_type": "rest.FollowRequest"},
+      "output": {"go_type": "[]rest.Entry", "schema": {"type": "array", "items": {"ref": "Entry"}, "max_items": 100}},
+      "responses": [
+        {"status": 200, "description": "Success.", "body": {"go_type": "[]rest.Entry", "schema": {"type": "array", "items": {"ref": "Entry"}, "max_items": 100}}}
+      ]
+    },
+    {
+      "id": "clock.ticks", "method": "GET", "path": "/clock/{$}", "summary": "Ticks once a second.",
+      "description": "Use the time of the events of the stock instead.", "deprecated": true,
+      "tag": "Clock", "security": "bearer", "status": 200, "stream": true,
+      "responses": [{"status": 200, "description": "Success."}]
+    }
+  ],
+  "schemas": [
+    {"name": "Kind", "type": "string", "description": "Kind tells what changed.", "enum": ["sale", "delivery"]},
+    {"name": "StockPage", "type": "object", "properties": [
+      {"name": "items", "schema": {"type": "array", "items": {"ref": "StockChange"}}},
+      {"name": "owner", "schema": {"ref": "Owner"}}
+    ], "required": ["items"]},
+    {"name": "Owner", "type": "object", "properties": [{"name": "name", "schema": {"type": "string"}}]},
+    {"name": "StockChange", "type": "object", "description": "StockChange is the stock of a book after a change.", "properties": [
+      {"name": "book_id", "schema": {"type": "integer", "format": "int64", "example": 42}},
+      {"name": "stock", "schema": {"type": "integer", "format": "uint64", "minimum": 0}},
+      {"name": "kind", "schema": {"ref": "Kind", "description": "Why it changed."}},
+      {"name": "note", "schema": {"type": "string", "nullable": true, "max_length": 200}},
+      {"name": "previous", "schema": {"ref": "StockChange", "nullable": true}}
+    ], "required": ["book_id", "stock", "kind"]},
+    {"name": "FollowRequest", "type": "object", "properties": [{"name": "pattern", "schema": {"type": "string"}}]},
+    {"name": "Entry", "type": "object", "properties": [
+      {"name": "name", "schema": {"type": "string", "min_length": 1, "pattern": "^[^/]+$"}},
+      {"name": "children", "schema": {"type": "array", "items": {"ref": "Entry"}}},
+      {"name": "labels", "schema": {"type": "object", "additional_properties": {"ref": "Label"}}}
+    ], "required": ["name"]},
+    {"name": "Label", "type": "object", "properties": [{"name": "color", "schema": {"type": "string", "enum": ["red", "green"], "nullable": true}}]}
+  ]
+}

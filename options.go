@@ -68,6 +68,10 @@ type docsConfig struct {
 	// enforces it with 403.
 	SendRoles     []string
 	SimulateRoles []string
+	// SimulateAsRoles lists the roles allowed to choose the caller that a
+	// simulation runs as (DOCS_SIMULATE_AS_ROLES): empty allows nobody, "*"
+	// every single sign-on reader who may simulate. See simulate_as.go.
+	SimulateAsRoles []string
 	// DeadLetterRoles lists the roles allowed to see and manage the dead
 	// letters of WithDeadLetters, as SendRoles do for sending.
 	DeadLetterRoles []string
@@ -124,6 +128,7 @@ type settings struct {
 	callerRate    float64
 	callerBurst   int
 	breakers      breakerConfig
+	breakerPorts  breakerPorts // of the ports with values of their own (breaker_ports.go)
 	transports    []Transport
 	// Hardening (hardening.go, apikeys.go, audit.go): named API keys and
 	// the positions (from 1) of easy-to-guess keys of withAPIKeys, the audit
@@ -152,6 +157,50 @@ type settings struct {
 	// Memory (memory.go): MEMORY_*, HTTP_BODY_MEMORY and HTTP_SOCKET_BUFFER.
 	memory memoryConfig
 	errs   []error
+	// Origin patterns, the age of preflights and Private Network Access
+	// (cors_patterns.go).
+	corsPatterns       []originPattern
+	corsMaxAge         string // Access-Control-Max-Age, in seconds
+	corsPrivateNetwork bool
+	// HTTP/2: the streams of one connection, and HTTP/2 without TLS
+	// (settings_runtime.go).
+	h2Streams int
+	h2c       bool
+	// clientIPHeader is the header of the trusted proxies that names the
+	// client, in canonical form (clientip.go).
+	clientIPHeader string
+	// Client certificates (tls.go, mtls.go): the file of authorities, whether
+	// a request without a certificate is let through, how often the file is
+	// checked, and whether HTTP_TLS_CLIENT_CA_RELOAD is set without a file.
+	clientCA             string
+	clientAuthOptional   bool
+	clientCAReload       time.Duration
+	clientCAReloadUnused bool
+	// idemMaxBytes is HTTP_IDEMPOTENCY_MAX_BYTES as given; New reads it when
+	// idempotency is on (idempotencyCap).
+	idemMaxBytes int64
+	// Readiness (settings_runtime.go): 0 keeps the defaults.
+	readyTimeout time.Duration
+	readyCache   time.Duration
+	// drainAt is HTTP_CONNECTIONS_DRAIN_AT, a percentage of the cap on
+	// connections; 0 never drains (drain.go).
+	drainAt int
+	// Responses (response.go): the largest JSON body sent (0: any), whether
+	// large ones take room in the body budget, and compression with the
+	// smallest body that it applies to.
+	maxResponseBytes int64
+	responseBudget   bool
+	responseWait     time.Duration
+	compression      bool
+	compressionMin   int
+	// HTTP_MAX_IN_FLIGHT_PER_CLIENT (clientlimits.go).
+	maxInFlightPerClient int
+	// Rate limits (clientlimits.go, endpointrates.go):
+	// HTTP_RATE_LIMIT_IPV6_PREFIX (0: 64), HTTP_ENDPOINT_RATE_LIMITS=false
+	// and WithCallerRateLimits.
+	clientPrefix     int
+	endpointRatesOff bool
+	callerLimits     func(context.Context, Principal) (RateLimit, bool)
 }
 
 func defaultSettings() settings {
@@ -161,7 +210,10 @@ func defaultSettings() settings {
 		rateBurst:      40,
 		maxBodyBytes:   1 << 20,
 		maxFileBytes:   defaultMaxFileBytes,
-		maxHeaderBytes: 32 << 10,
+		maxHeaderBytes: defaultMaxHeaderBytes,
+		corsMaxAge:     defaultCORSMaxAge,
+		h2Streams:      defaultH2Streams,
+		clientIPHeader: headerForwardedFor,
 		timeouts: requestTimeouts{
 			ReadHeader: 5 * time.Second,
 			Read:       15 * time.Second,

@@ -339,6 +339,7 @@ func TestPhrasesBuiltinErrors(t *testing.T) {
 	}
 	for code, en := range map[string]string{
 		"unsupported_upload_type":      "The request body must be a file of a type that this operation accepts.",
+		"headers_too_large":            "The headers and the parameters of the request are too large.",
 		"misdirected_request":          "This server does not answer requests for this host.",
 		"unsupported_content_encoding": "Compressed request bodies are not accepted: send the body without Content-Encoding.",
 	} {

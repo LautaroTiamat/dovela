@@ -1,10 +1,13 @@
 # The dovela CLI in a container, for projects that do not install Go tools.
 #
-#   docker build -f cmd/dovela/Dockerfile -t dovela .
+#   docker build -f build/Dockerfile -t dovela .
 #   docker run --rm -v "$PWD:/src" -w /src dovela check
 #
 # The image contains the Go toolchain, because the analyzer type-checks the
 # project with it. Releases publish it as ghcr.io/lautarotiamat/dovela.
+#
+# It is not next to the command: "go mod vendor" copies every file of a package
+# directory, and scanners would report this image in projects that vendor Dovela.
 #
 # The base images are pinned by digest; Dependabot keeps them current. The
 # command is built on the machine that builds the image, for the platform of

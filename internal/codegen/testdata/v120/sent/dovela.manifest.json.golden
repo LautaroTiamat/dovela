@@ -1,0 +1,1349 @@
+{
+  "schema": 1,
+  "generator": "dovela test",
+  "app": {
+    "name": "Notes",
+    "version": "0.1.0",
+    "description": "Notes for tests.",
+    "module": "example.com/notes"
+  },
+  "security": {
+    "api_key_header": "X-API-Key"
+  },
+  "endpoints": [
+    {
+      "id": "notes.get",
+      "method": "GET",
+      "path": "/notes/{id}",
+      "summary": "Returns one note.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.GetNote",
+      "package": "internal/rest",
+      "source": "internal/rest/notes.go:37",
+      "status": 200,
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "field": "ID",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "go_type": "int64"
+          },
+          "required": true,
+          "description": "ID of the note."
+        }
+      ],
+      "output": {
+        "name": "Note",
+        "go_type": "rest.Note"
+      },
+      "use_cases": [
+        "Notes.Note"
+      ],
+      "errors": [
+        "note_not_found"
+      ],
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: returns one note.",
+          "body": {
+            "name": "Note",
+            "go_type": "rest.Note"
+          }
+        },
+        {
+          "status": 400,
+          "description": "The request input is not valid.",
+          "codes": [
+            "invalid_input"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 404,
+          "description": "The note does not exist.",
+          "codes": [
+            "note_not_found"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "The request took too long to complete.",
+          "codes": [
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "NoteHandler.GetNote",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input"
+          ],
+          "source": "internal/rest/notes.go:37"
+        },
+        {
+          "kind": "use_case",
+          "text": "Returns one note.",
+          "target": "Notes.Note",
+          "layer": "application",
+          "impl": "*app.Service.Note",
+          "source": "internal/rest/notes.go:38"
+        },
+        {
+          "kind": "call",
+          "text": "Loads a note or fails with ErrNoteNotFound.",
+          "target": "NoteStore.Find",
+          "layer": "outbound",
+          "impl": "*memory.Store.Find",
+          "errors": [
+            "note_not_found"
+          ],
+          "depth": 1,
+          "source": "internal/app/service.go:23"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    },
+    {
+      "id": "notes.put_sent",
+      "method": "POST",
+      "path": "/sent",
+      "summary": "Reads one type and sends another.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.PutSent",
+      "package": "internal/rest",
+      "source": "internal/rest/sent.go:115",
+      "status": 200,
+      "body": {
+        "name": "SentRead",
+        "go_type": "rest.SentRead"
+      },
+      "output": {
+        "name": "SentOutput",
+        "go_type": "rest.SentOutput"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: reads one type and sends another.",
+          "body": {
+            "name": "SentOutput",
+            "go_type": "rest.SentOutput"
+          }
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "body_timeout",
+            "invalid_input",
+            "invalid_json",
+            "unsupported_media_type"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 413,
+          "description": "The request body is too large.",
+          "codes": [
+            "body_too_large"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "The request took too long to complete.",
+          "codes": [
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "NoteHandler.PutSent",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "source": "internal/rest/sent.go:115"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    },
+    {
+      "id": "notes.put_sent_page",
+      "method": "POST",
+      "path": "/sent/page",
+      "summary": "Reads a generic type.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.PutSentPage",
+      "package": "internal/rest",
+      "source": "internal/rest/sent.go:128",
+      "status": 204,
+      "body": {
+        "name": "SentPageOfSentMark",
+        "go_type": "rest.SentPage[rest.SentMark]"
+      },
+      "responses": [
+        {
+          "status": 204,
+          "description": "Done; no content."
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "body_timeout",
+            "invalid_input",
+            "invalid_json",
+            "unsupported_media_type"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 413,
+          "description": "The request body is too large.",
+          "codes": [
+            "body_too_large"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "The request took too long to complete.",
+          "codes": [
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "NoteHandler.PutSentPage",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "source": "internal/rest/sent.go:128"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 204 No Content",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    },
+    {
+      "id": "notes.sent_events",
+      "method": "GET",
+      "path": "/sent/events",
+      "summary": "Sends events.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.SentEvents",
+      "package": "internal/rest",
+      "source": "internal/rest/sent.go:141",
+      "status": 200,
+      "output": {
+        "name": "SentEvent",
+        "go_type": "rest.SentEvent"
+      },
+      "stream": true,
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: sends events.",
+          "body": {
+            "name": "SentEvent",
+            "go_type": "rest.SentEvent"
+          }
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too Many Requests: the code tells which problem occurred.",
+          "codes": [
+            "rate_limited",
+            "too_many_streams"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "Service Unavailable: the code tells which problem occurred.",
+          "codes": [
+            "overloaded",
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind the request",
+          "target": "NoteHandler.SentEvents",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key"
+          ],
+          "source": "internal/rest/sent.go:141"
+        },
+        {
+          "kind": "return",
+          "text": "Send the events as they come",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    },
+    {
+      "id": "notes.put_both",
+      "method": "POST",
+      "path": "/both",
+      "summary": "Answers its body.",
+      "tag": "Notes",
+      "security": "apikey",
+      "handler": "NoteHandler.PutBoth",
+      "package": "internal/rest",
+      "source": "internal/rest/sent.go:173",
+      "status": 200,
+      "body": {
+        "name": "OldBoth",
+        "go_type": "rest.OldBoth"
+      },
+      "output": {
+        "name": "OldBoth",
+        "go_type": "rest.OldBoth"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "description": "Success: answers its body.",
+          "body": {
+            "name": "OldBoth",
+            "go_type": "rest.OldBoth"
+          }
+        },
+        {
+          "status": 400,
+          "description": "Bad Request: the code tells which problem occurred.",
+          "codes": [
+            "body_required",
+            "body_timeout",
+            "invalid_input",
+            "invalid_json",
+            "unsupported_media_type"
+          ],
+          "problem": true
+        },
+        {
+          "status": 401,
+          "description": "The API key is missing or invalid.",
+          "codes": [
+            "invalid_api_key"
+          ],
+          "problem": true
+        },
+        {
+          "status": 413,
+          "description": "The request body is too large.",
+          "codes": [
+            "body_too_large"
+          ],
+          "problem": true
+        },
+        {
+          "status": 429,
+          "description": "Too many requests. Retry later.",
+          "codes": [
+            "rate_limited"
+          ],
+          "problem": true
+        },
+        {
+          "status": 500,
+          "description": "An unexpected error occurred.",
+          "codes": [
+            "internal_error"
+          ],
+          "problem": true
+        },
+        {
+          "status": 503,
+          "description": "The request took too long to complete.",
+          "codes": [
+            "timeout"
+          ],
+          "problem": true
+        }
+      ],
+      "flow": [
+        {
+          "kind": "handler",
+          "text": "Bind and validate the input",
+          "target": "NoteHandler.PutBoth",
+          "layer": "inbound",
+          "errors": [
+            "invalid_api_key",
+            "invalid_input",
+            "invalid_json"
+          ],
+          "source": "internal/rest/sent.go:173"
+        },
+        {
+          "kind": "return",
+          "text": "Respond 200 OK",
+          "layer": "inbound"
+        }
+      ],
+      "simulable": false
+    }
+  ],
+  "use_cases": [
+    {
+      "id": "Notes.Note",
+      "port": "ports.Notes",
+      "method": "Note",
+      "summary": "Returns one note.",
+      "impl": "*app.Service.Note",
+      "package": "internal/app",
+      "source": "internal/app/service.go:22",
+      "steps": [
+        {
+          "kind": "call",
+          "text": "Loads a note or fails with ErrNoteNotFound.",
+          "target": "NoteStore.Find",
+          "layer": "outbound",
+          "impl": "*memory.Store.Find",
+          "errors": [
+            "note_not_found"
+          ],
+          "source": "internal/app/service.go:23"
+        }
+      ],
+      "errors": [
+        "note_not_found"
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "name": "ports.NoteStore",
+      "package": "internal/ports",
+      "direction": "outbound",
+      "doc": "NoteStore stores notes.",
+      "methods": [
+        {
+          "name": "Find",
+          "signature": "(ctx context.Context, id int64) (*domain.Note, error)",
+          "doc": "Find loads a note or fails with ErrNoteNotFound.",
+          "errors": [
+            "note_not_found"
+          ]
+        }
+      ],
+      "impls": [
+        "*memory.Store"
+      ],
+      "source": "internal/ports/ports.go:17"
+    },
+    {
+      "name": "ports.Notes",
+      "package": "internal/ports",
+      "direction": "inbound",
+      "doc": "Notes manages notes.",
+      "methods": [
+        {
+          "name": "Note",
+          "signature": "(ctx context.Context, id int64) (*domain.Note, error)",
+          "doc": "Note returns one note.",
+          "errors": [
+            "note_not_found"
+          ]
+        }
+      ],
+      "impls": [
+        "*app.Service"
+      ],
+      "source": "internal/ports/ports.go:11"
+    }
+  ],
+  "errors": [
+    {
+      "code": "note_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "The note does not exist.",
+      "var": "domain.ErrNoteNotFound",
+      "package": "internal/domain",
+      "source": "internal/domain/note.go:7"
+    },
+    {
+      "code": "invalid_input",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request input is not valid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_json",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is not valid JSON for this operation.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_required",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body is required.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "unsupported_media_type",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body must be sent as application/json.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_too_large",
+      "kind": "too_large",
+      "status": 413,
+      "message": "The request body is too large.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "body_timeout",
+      "kind": "invalid",
+      "status": 400,
+      "message": "The request body did not arrive in time.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "invalid_api_key",
+      "kind": "unauthenticated",
+      "status": 401,
+      "message": "The API key is missing or invalid.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "rate_limited",
+      "kind": "rate_limited",
+      "status": 429,
+      "message": "Too many requests. Retry later.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "internal_error",
+      "kind": "internal",
+      "status": 500,
+      "message": "An unexpected error occurred.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "timeout",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The request took too long to complete.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "route_not_found",
+      "kind": "not_found",
+      "status": 404,
+      "message": "No route matches the request.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "method_not_allowed",
+      "kind": "invalid",
+      "status": 405,
+      "message": "The method is not allowed for this resource.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "cors_origin_not_allowed",
+      "kind": "forbidden",
+      "status": 403,
+      "message": "This origin may not call the API from a browser.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "overloaded",
+      "kind": "unavailable",
+      "status": 503,
+      "message": "The server is busy. Retry in a few seconds.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    },
+    {
+      "code": "too_many_streams",
+      "kind": "rate_limited",
+      "status": 429,
+      "message": "Too many event streams are open. Close some of them and retry.",
+      "var": "",
+      "package": "",
+      "builtin": true
+    }
+  ],
+  "tables": null,
+  "schemas": [
+    {
+      "name": "Note",
+      "type": "object",
+      "description": "Is a note as the API returns it.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID identifies the note.",
+            "example": 1,
+            "go_type": "int64"
+          }
+        },
+        {
+          "name": "text",
+          "schema": {
+            "type": "string",
+            "description": "Text of the note.",
+            "example": "hello",
+            "go_type": "string"
+          }
+        }
+      ],
+      "go_type": "rest.Note"
+    },
+    {
+      "name": "OldBoth",
+      "type": "object",
+      "description": "Is read and sent.",
+      "properties": [
+        {
+          "name": "a",
+          "schema": {
+            "type": "string",
+            "description": "A has a pattern with commas and the word each.",
+            "pattern": "^a,each,max=3$",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "b",
+          "schema": {
+            "type": "string",
+            "description": "B is one of two words.",
+            "enum": [
+              "each",
+              "other"
+            ],
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "c",
+          "schema": {
+            "type": "string",
+            "description": "C has a pattern with an equals sign and a comma.",
+            "max_length": 20,
+            "pattern": "^a=b,c$",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "d",
+          "schema": {
+            "type": "string",
+            "description": "D is one of two words, one with an equals sign.",
+            "enum": [
+              "a=b",
+              "c"
+            ],
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "e",
+          "schema": {
+            "type": "array",
+            "description": "E is a list with a rule of its own.",
+            "items": {
+              "type": "string",
+              "go_type": "string"
+            },
+            "max_items": 2,
+            "go_type": "[]string"
+          }
+        },
+        {
+          "name": "f",
+          "schema": {
+            "type": "string",
+            "description": "F has a pattern with the names of rules of v1.3.0.",
+            "pattern": "^(each|uuid),gt=1$",
+            "go_type": "string"
+          }
+        }
+      ],
+      "required": [
+        "f"
+      ],
+      "go_type": "rest.OldBoth"
+    },
+    {
+      "name": "SentEvent",
+      "type": "object",
+      "description": "Is the data of an event.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string",
+            "description": "ID of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "tags",
+          "schema": {
+            "type": "array",
+            "description": "Tags of it.",
+            "items": {
+              "type": "string",
+              "go_type": "string"
+            },
+            "go_type": "[]string"
+          }
+        }
+      ],
+      "go_type": "rest.SentEvent"
+    },
+    {
+      "name": "SentMark",
+      "type": "object",
+      "description": "Is only a type argument of a body.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string",
+            "description": "ID of it.",
+            "go_type": "string"
+          }
+        }
+      ],
+      "go_type": "rest.SentMark"
+    },
+    {
+      "name": "SentOutput",
+      "type": "object",
+      "description": "Is only sent, and embeds a type that is read.",
+      "properties": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string",
+            "description": "Text of it.",
+            "max_length": 10,
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "part",
+          "schema": {
+            "description": "Part of it.",
+            "ref": "SentPart"
+          }
+        },
+        {
+          "name": "parts",
+          "schema": {
+            "type": "array",
+            "description": "Parts of it.",
+            "items": {
+              "ref": "SentPart",
+              "go_type": "rest.SentPart"
+            },
+            "go_type": "[]rest.SentPart"
+          }
+        },
+        {
+          "name": "shadow",
+          "schema": {
+            "description": "Shadow of it.",
+            "ref": "SentShadow"
+          }
+        },
+        {
+          "name": "mark",
+          "schema": {
+            "description": "Mark of it.",
+            "ref": "SentMark"
+          }
+        },
+        {
+          "name": "anon",
+          "schema": {
+            "type": "object",
+            "description": "Anon is an anonymous struct.",
+            "properties": [
+              {
+                "name": "ids",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "go_type": "string"
+                  },
+                  "go_type": "[]string"
+                }
+              }
+            ],
+            "go_type": "struct{IDs []string \"json:\\\"ids\\\" validate:\\\"required,each,uuid\\\"\"}"
+          }
+        }
+      ],
+      "required": [
+        "text",
+        "part"
+      ],
+      "go_type": "rest.SentOutput"
+    },
+    {
+      "name": "SentPageOfSentMark",
+      "type": "object",
+      "description": "Is a generic type whose argument is not the type of a field.",
+      "properties": [
+        {
+          "name": "n",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "N of it.",
+            "minimum": 1,
+            "go_type": "int"
+          }
+        }
+      ],
+      "go_type": "rest.SentPage[rest.SentMark]"
+    },
+    {
+      "name": "SentPart",
+      "type": "object",
+      "description": "Is only sent.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string",
+            "description": "ID of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "qty",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Qty of it.",
+            "go_type": "int"
+          }
+        },
+        {
+          "name": "ratio",
+          "schema": {
+            "type": "number",
+            "format": "double",
+            "description": "Ratio of it.",
+            "go_type": "float64"
+          }
+        },
+        {
+          "name": "day",
+          "schema": {
+            "type": "string",
+            "description": "Day of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "addr",
+          "schema": {
+            "type": "string",
+            "description": "Addr of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "v4",
+          "schema": {
+            "type": "string",
+            "description": "V4 of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "v6",
+          "schema": {
+            "type": "string",
+            "description": "V6 of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "host",
+          "schema": {
+            "type": "string",
+            "description": "Host of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "word",
+          "schema": {
+            "type": "string",
+            "description": "Word of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "code",
+          "schema": {
+            "type": "string",
+            "description": "Code of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "schema": {
+            "type": "string",
+            "description": "Name of it.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "tags",
+          "schema": {
+            "type": "array",
+            "description": "Tags of it.",
+            "items": {
+              "type": "string",
+              "go_type": "string"
+            },
+            "go_type": "[]string"
+          }
+        },
+        {
+          "name": "free",
+          "schema": {
+            "type": "array",
+            "description": "Free has a rule that needs a bound where a request reads it.",
+            "items": {
+              "type": "string",
+              "go_type": "string"
+            },
+            "go_type": "[]string"
+          }
+        },
+        {
+          "name": "named",
+          "schema": {
+            "type": "array",
+            "description": "Named of it.",
+            "items": {
+              "type": "string",
+              "go_type": "string"
+            },
+            "go_type": "rest.SentTags"
+          }
+        },
+        {
+          "name": "by_key",
+          "schema": {
+            "type": "object",
+            "description": "ByKey of it.",
+            "additional_properties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "go_type": "string"
+              },
+              "go_type": "[]string"
+            },
+            "go_type": "map[string][]string"
+          }
+        },
+        {
+          "name": "odd",
+          "schema": {
+            "type": "boolean",
+            "description": "Odd has rules that do not fit it, which nothing checked.",
+            "go_type": "bool"
+          }
+        },
+        {
+          "name": "loose",
+          "schema": {
+            "type": "string",
+            "description": "Loose has a tag that is not one of Dovela in any release.",
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "title",
+          "schema": {
+            "type": "string",
+            "description": "Title has rules of v1.2.0, which count as they did.",
+            "max_length": 5,
+            "go_type": "string"
+          }
+        },
+        {
+          "name": "inner",
+          "schema": {
+            "type": "object",
+            "description": "Inner is an anonymous struct.",
+            "properties": [
+              {
+                "name": "host",
+                "schema": {
+                  "type": "string",
+                  "go_type": "string"
+                }
+              },
+              {
+                "name": "old",
+                "schema": {
+                  "type": "string",
+                  "max_length": 3,
+                  "go_type": "string"
+                }
+              }
+            ],
+            "required": [
+              "old"
+            ],
+            "go_type": "struct{Host string \"json:\\\"host\\\" validate:\\\"required,hostname\\\"\"; Old string \"json:\\\"old\\\" validate:\\\"required,max=3\\\"\"}"
+          }
+        }
+      ],
+      "required": [
+        "title"
+      ],
+      "go_type": "rest.SentPart"
+    },
+    {
+      "name": "SentRead",
+      "type": "object",
+      "description": "Is read from a request.",
+      "properties": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string",
+            "description": "Text of it.",
+            "max_length": 10,
+            "go_type": "string"
+          }
+        }
+      ],
+      "required": [
+        "text"
+      ],
+      "go_type": "rest.SentRead"
+    },
+    {
+      "name": "SentShadow",
+      "type": "object",
+      "description": "Is the type of a field that is not exported.",
+      "properties": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string",
+            "description": "ID of it.",
+            "go_type": "string"
+          }
+        }
+      ],
+      "go_type": "rest.SentShadow"
+    }
+  ],
+  "architecture": {
+    "layers": [
+      {
+        "name": "domain",
+        "packages": [
+          "internal/domain"
+        ],
+        "components": [
+          {
+            "name": "Note",
+            "kind": "entity",
+            "package": "internal/domain",
+            "doc": "Is a short text."
+          }
+        ]
+      },
+      {
+        "name": "ports",
+        "packages": [
+          "internal/ports"
+        ],
+        "components": [
+          {
+            "name": "NoteStore",
+            "kind": "outbound port",
+            "package": "internal/ports",
+            "doc": "Stores notes."
+          },
+          {
+            "name": "Notes",
+            "kind": "inbound port",
+            "package": "internal/ports",
+            "doc": "Manages notes."
+          }
+        ]
+      },
+      {
+        "name": "application",
+        "packages": [
+          "internal/app"
+        ],
+        "components": [
+          {
+            "name": "Service",
+            "kind": "use case",
+            "package": "internal/app",
+            "doc": "Implements the Notes use cases."
+          }
+        ]
+      },
+      {
+        "name": "inbound",
+        "packages": [
+          "internal/rest"
+        ],
+        "components": [
+          {
+            "name": "NoteHandler",
+            "kind": "handler",
+            "package": "internal/rest",
+            "doc": "Serves the note endpoints."
+          }
+        ]
+      },
+      {
+        "name": "outbound",
+        "packages": [
+          "internal/memory"
+        ],
+        "components": [
+          {
+            "name": "Store",
+            "kind": "adapter",
+            "package": "internal/memory",
+            "doc": "Keeps notes in a map."
+          }
+        ]
+      }
+    ],
+    "rules": [
+      "domain imports no other layer.",
+      "ports import only the domain.",
+      "application (use cases) imports only ports and the domain.",
+      "inbound adapters import only ports and the domain.",
+      "outbound adapters import only ports and the domain.",
+      "No layer imports the generated package; only the composition root does.",
+      "Outbound adapters reach the database through the request's unit of work."
+    ],
+    "edges": [
+      {
+        "from": "application",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "application",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "inbound",
+        "to": "ports",
+        "count": 1
+      },
+      {
+        "from": "outbound",
+        "to": "domain",
+        "count": 1
+      },
+      {
+        "from": "ports",
+        "to": "domain",
+        "count": 1
+      }
+    ]
+  },
+  "simulation": {
+    "safe": false,
+    "reasons": [
+      "No supported database integration was found (contrib/gormdovela or sqldovela)."
+    ]
+  },
+  "source_digest": "sha256:d9708cf347fd0be2e4e6405a5ac9a0a420332cd190042dc153441dd1474fcb3d"
+}

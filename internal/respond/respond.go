@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 // maxPooled is the largest buffer kept for reuse, so that a rare large
@@ -35,6 +36,9 @@ const autoLength = 2048
 
 var buffers = sync.Pool{New: func() any { return new(Body) }}
 
+// admission is set by EnableAdmission (admit.go).
+var admission atomic.Bool
+
 // JSON writes status and v as JSON, followed by a newline. If v cannot be
 // encoded, nothing is written and the error says so; otherwise the error is
 // the one of the writer.
@@ -47,9 +51,18 @@ func JSON(w http.ResponseWriter, status int, contentType string, v any) error {
 }
 
 // Body is an encoded JSON body, to be written once.
-type Body struct{ buf bytes.Buffer }
+type Body struct {
+	buf bytes.Buffer
+	// admitted is set once an Admitter took the body, and free gives back
+	// what it took (admit.go).
+	admitted bool
+	free     func()
+}
 
 func (b *Body) release() {
+	if b.admitted {
+		b.unadmit()
+	}
 	if b.buf.Cap() <= maxPooled {
 		buffers.Put(b)
 	}
@@ -70,6 +83,11 @@ func Encode(v any) (*Body, error) {
 // Write writes a response with b as its body.
 func (b *Body) Write(w http.ResponseWriter, status int, contentType string) error {
 	defer b.release()
+	if admission.Load() && !b.admitted {
+		if err := b.admit(w, status, contentType, nil); err != nil {
+			return err
+		}
+	}
 	buf := &b.buf
 	h := w.Header()
 	if buf.Len() <= autoLength {

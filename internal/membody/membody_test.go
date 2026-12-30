@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 // parts hands out at most n bytes per Read, as a network connection does.
@@ -77,6 +79,9 @@ func TestReader(t *testing.T) {
 	if n, err := r.Read(p); n != 0 || err != io.EOF || r.Close() != nil {
 		t.Errorf("after the end: %d %v", n, err)
 	}
+	if r.Len() != 0 || len(r.Take()) != 0 {
+		t.Error("something is left after Take")
+	}
 
 	b, ok, err := Of(New([]byte("x")))
 	if !ok || err != nil || string(b) != "x" {
@@ -84,5 +89,55 @@ func TestReader(t *testing.T) {
 	}
 	if _, ok, err := Of(bytes.NewReader(nil)); ok || err != nil {
 		t.Error("a bytes.Reader is taken for a body in memory")
+	}
+}
+
+// A Reader lets go of the body once it was read to its end or taken: the
+// bytes are then the memory of whoever read them, and of nobody when that
+// one is done, even while the request keeps its Reader.
+func TestReaderLetsGo(t *testing.T) {
+	for name, use := range map[string]func(*Reader){
+		"taken": func(r *Reader) { r.Take() },
+		"read": func(r *Reader) {
+			if _, err := io.ReadAll(r); err != nil {
+				t.Error(err)
+			}
+		},
+		"read, then taken": func(r *Reader) {
+			if _, err := r.Read(make([]byte, 10)); err != nil {
+				t.Error(err)
+			}
+			r.Take()
+		},
+	} {
+		freed := make(chan struct{})
+		r := func() *Reader {
+			body := make([]byte, 1<<20)
+			runtime.SetFinalizer(&body[0], func(*byte) { close(freed) })
+			return New(body)
+		}()
+		use(r)
+		if r.Len() != 0 {
+			t.Errorf("%s: %d bytes left", name, r.Len())
+		}
+		deadline := time.After(10 * time.Second)
+	wait:
+		for {
+			runtime.GC()
+			select {
+			case <-freed:
+				break wait
+			case <-deadline:
+				t.Errorf("%s: the Reader still holds the body", name)
+				break wait
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		runtime.KeepAlive(r)
+	}
+	// A Reader that still has bytes to give keeps them.
+	r := New([]byte("some body"))
+	if _, err := r.Read(make([]byte, 4)); err != nil || r.Len() != 5 || string(r.Take()) != " body" {
+		t.Error("a body read in part lost bytes")
 	}
 }

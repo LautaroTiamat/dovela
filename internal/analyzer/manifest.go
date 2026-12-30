@@ -114,6 +114,9 @@ func (a *analysis) dovelaCode(code string) bool {
 
 // manifest assembles the manifest from the collected information.
 func (a *analysis) manifest() *model.Manifest {
+	a.schemas.settleRules()
+	a.schemas.finish()
+	a.collectExtensions()
 	m := &model.Manifest{
 		Schema:    model.SchemaVersion,
 		Generator: "dovela " + a.opts.Version,
@@ -177,7 +180,11 @@ func (a *analysis) manifest() *model.Manifest {
 	for _, n := range a.modelList {
 		m.Tables = append(m.Tables, *a.models[n])
 	}
+	m.Tables = append(m.Tables, a.joinTables...)
 	m.Simulation = a.simulation()
+	if m.Simulation.Safe {
+		m.Simulation.Warnings = a.outsideWarnings()
+	}
 	own, builtin := map[string]model.ErrorDef{}, map[string]model.ErrorDef{}
 	for _, e := range m.Errors {
 		if !e.Builtin {
@@ -231,10 +238,14 @@ func (a *analysis) manifest() *model.Manifest {
 		ep.IdempotencyKey = a.acceptsIdempotencyKey(ep)
 		ep.Responses = a.responses(r, own, builtin)
 		ep.Simulable = ep.Simulable && m.Simulation.Safe
+		if ep.Simulable {
+			ep.SimulationWarnings = a.outsideFor(r)
+		}
 		m.Endpoints = append(m.Endpoints, *ep)
 	}
 	m.Schemas = a.schemas.list()
 	m.Architecture = a.architecture()
+	m.ErrorExamples = a.cfg.Schemas.ErrorExamples
 	m.SourceDigest = a.digest()
 	// Routes keep pointers into the manifest for the generator.
 	for i := range a.routes {
@@ -302,7 +313,7 @@ func (a *analysis) responses(r *Route, own, builtin map[string]model.ErrorDef) [
 	if model.HasScheme(ep.Security, model.SecurityBearer) {
 		codes["invalid_token"], codes["auth_unavailable"] = true, true
 	}
-	if len(ep.Scopes) > 0 {
+	if len(ep.Scopes) > 0 || len(ep.AnyScopes) > 0 {
 		codes["insufficient_scope"] = true
 	}
 	codes["rate_limited"], codes["internal_error"], codes["timeout"] = true, true, true
@@ -550,7 +561,7 @@ func (a *analysis) usesBearer() bool {
 // usesScopes reports whether some endpoint requires scopes.
 func (a *analysis) usesScopes() bool {
 	for _, r := range a.routes {
-		if len(r.Endpoint.Scopes) > 0 {
+		if len(r.Endpoint.Scopes) > 0 || len(r.Endpoint.AnyScopes) > 0 {
 			return true
 		}
 	}

@@ -93,7 +93,7 @@ gh attestation verify dovela_v1.0.0_linux_amd64.tar.gz --repo LautaroTiamat/dove
   --predicate-type https://cyclonedx.org/bom
 ```
 
-Al mismo tiempo, el job `image` construye `cmd/dovela/Dockerfile` para linux/amd64 y linux/arm64 y lo publica en `ghcr.io/lautarotiamat/dovela`, con la versión sin la `v` inicial (`1.0.0`) y `latest` como etiquetas. Firma la procedencia de la compilación de la imagen, que se guarda en el registro junto a ella. Los usuarios verifican la imagen con:
+Al mismo tiempo, el job `image` construye `build/Dockerfile` para linux/amd64 y linux/arm64 y lo publica en `ghcr.io/lautarotiamat/dovela`, con la versión sin la `v` inicial (`1.0.0`) y `latest` como etiquetas. Firma la procedencia de la compilación de la imagen, que se guarda en el registro junto a ella. Los usuarios verifican la imagen con:
 
 ```sh
 gh attestation verify oci://ghcr.io/lautarotiamat/dovela:1.0.0 --repo LautaroTiamat/dovela

@@ -50,6 +50,8 @@ One record is written for each request when its response ends. The record has th
 | `request_id` | The `X-Request-ID` of the request, if it has up to 64 characters and they are letters, digits, `-`, `_` or `.`. Otherwise, a new ID of 24 hexadecimal digits. The response returns it in `X-Request-ID`, and problem documents include it in `request_id`. |
 | `auth`, `subject` | How the caller authenticated (`apikey`, `bearer`) and who the caller is. They are absent for anonymous requests. |
 | `auth_error` | The reason the credentials were rejected (`expired API key apikey:billing`, `missing scope orders:write`…). It never contains the credential itself. |
+| `client_cert` | The subject of the client certificate that the connection presented and the server verified, such as `CN=billing,O=Example`. It appears only with [client certificates](CONFIGURATION.md#client-certificates). It is an identity, like `subject`, and it is cut to 256 bytes. |
+| `limit` | The limit that refused the request with `429`, when the server uses `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, `//dovela:ratelimit` or `dovela.WithCallerRateLimits`: `ip` and `caller` for the limits of the server, `endpoint_ip` and `endpoint_caller` for those of the endpoint, and `in_flight` for `HTTP_MAX_IN_FLIGHT_PER_CLIENT`. |
 | `transport` | `grpc`, `messaging` or `websocket` for calls that did not arrive as an HTTP request ([Transports](TRANSPORTS.md), [WebSockets](REALTIME.md#websockets)). It is absent for HTTP. |
 | `events`, `stream_end`, `messages` | For [event streams and WebSockets](REALTIME.md#logs-metrics-and-tools): the events sent, the reason the stream ended and the messages received. |
 
@@ -60,6 +62,29 @@ The level of the record shows how the request ended:
 - `ERROR`: any other `5xx`, including a `501` that a handler writes itself.
 
 With `LOG_LEVEL=warn`, successful requests are not logged. Health checks (`/healthz`, `/readyz`) and simulations from the docs are never logged.
+
+**Your own fields.** `dovela.LogAttrs` adds fields to the record of the current request. They come after the fields of the table:
+
+```go
+// ListOrders lists the orders of a tenant.
+func (h *OrderHandler) ListOrders(ctx context.Context, in ListOrdersInput) ([]Order, error) {
+	orders, err := h.orders.List(ctx, in.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	dovela.LogAttrs(ctx, slog.String("tenant", in.Tenant), slog.Int("orders", len(orders)))
+	return orders, nil
+}
+```
+
+The record of that request ends with `"tenant":"acme","orders":42`. These rules apply:
+
+- A request keeps at most 16 fields, in the order in which their keys were first added. The same key again, in any letter case, replaces its value.
+- A key has 1 to 64 characters, which are letters, digits, `_`, `.` or `-`. It cannot be a field that Dovela, `log/slog` or `Settings.Logger` write: the fields of the table, `time`, `level`, `msg`, `source`, `error`, `code`, `limit`, `trace_id`, `span_id`, `service`, `version` and `env`. It cannot be `timestamp`, `severity` or `message` either, which are the names that log collectors give to the time, the level and the message. These names are refused in every spelling that log stores treat as the same field: in any letter case, and with or without `_`, `-` and `.` (`requestId`, `Request-ID`, `request.id`). A key that starts with one of these names and a dot (`status.code`) is refused too. A handler therefore cannot change what the record says about the status, the caller or the address.
+- A value is a string, a number, a boolean, a duration or a time. A string is cut to 256 bytes. A `slog.LogValuer` is resolved first. Groups and other values are left out.
+- A field that breaks a rule is left out. The first time this happens in a process, a `DEBUG` record names the key and the reason, never the value.
+
+The function does nothing outside a request, and it is safe to call from several goroutines of a request. Each message of a WebSocket is a request of its own, with its own fields. The fields reach the access log only. Observers, traces, metrics and the audit log do not receive them. Do not add credentials, or personal data that your logs may not keep.
 
 ### Other records
 
@@ -88,7 +113,8 @@ Every server answers two probes. They are handled before the application's route
 
 - The probes need no credentials and answer any `Host`, even when `HTTP_ALLOWED_HOSTS` is set. They are not rate limited, and neither `HTTP_MAX_IN_FLIGHT` nor the memory guard holds them back. This prevents the orchestrator from restarting a service that is busy but healthy. The probes are not logged, traced or audited.
 - `/readyz` reports the names of the checks that failed, but never their errors. The errors are written to the log.
-- The checks run at the same time, and each one has up to 3 seconds. A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second. Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database.
+- The checks run at the same time, and each one has up to 3 seconds (`HTTP_READY_TIMEOUT`). This time must be shorter than `HTTP_WRITE_TIMEOUT`, because the answer of `/readyz` cannot be written after it. A check fails if it panics or if it has not returned within that time. This can happen, for example, with a driver that waits for a server that stopped responding. The server does not wait for that check and does not start it again until it returns. The results are reused for 1 second (`HTTP_READY_CACHE`). Requests that arrive while the checks run wait for that run. As a result, frequent probes cannot overload a database. The probes need no credentials, so this time cannot be set under 100 ms.
+- With [client certificates](CONFIGURATION.md#client-certificates), `GET` and `HEAD` on both probes are answered without a certificate.
 - `Server.Ready(ctx)` runs the same checks for a transport that has its own health protocol, such as the [gRPC health service](TRANSPORTS.md). It shares a run that is in progress, but it never reuses an older result.
 
 Add a check with `dovela.WithHealthCheck(name, fn)`. `gormdovela.Setup` and `sqldovela.Setup` add a `database` check. `oidcdovela` adds an `oidc` check, which fails until the provider's keys are loaded. The following example adds a check of your own:
@@ -170,7 +196,7 @@ When both exporters are set to `none` (the default), `Setup` does nothing. It re
 - It starts the exporters, with the service name, version and environment as resource attributes, and logs `oteldovela: telemetry on`.
 - It registers an observer for every request (`dovela.WithObserver`).
 - It adds `trace_id` and `span_id` to `svc.Logger` while traces are on.
-- It sets the global OpenTelemetry providers and propagator. Libraries that use them, such as an instrumented HTTP client, then join the traces.
+- It sets the global OpenTelemetry providers and propagator. Libraries that use them, such as an instrumented HTTP client, then join the traces. The propagator writes the formats of `OTEL_PROPAGATORS` (see [other trace formats](#other-trace-formats)).
 - It flushes pending data when the service stops, within 5 seconds.
 
 To measure messaging, scheduled tasks and connection pools, pass them to the `*Telemetry` that `Setup` returns. Use `tel.RelayHooks()`, `tel.ConsumerHooks()`, `tel.ObserveOutbox`, `tel.ObserveQueue`, `tel.ObserveDeadLetters`, `tel.ScheduleHooks()`, `tel.ObserveTasks` and `tel.ObservePool`. The pages on [Transports](TRANSPORTS.md#metrics), [background jobs](JOBS.md#metrics) and [scheduled tasks](SCHEDULING.md#logs-traces-and-metrics) show where each one is used.
@@ -193,18 +219,45 @@ GET /api/v1/books/{id}            server   http.route, http.response.status_code
 
 | Span | Kind | Name | Attributes |
 |---|---|---|---|
-| Request | server | The method and the route (`GET /api/v1/books/{id}`). Only the method when no route matched. | `http.request.method` (`_OTHER` for unknown methods), `url.path`, `url.scheme`, `http.route`, `http.response.status_code`, `dovela.endpoint`, `dovela.request_id`, `dovela.error.code`, `error.type` (with `5xx`), `dovela.transport`. Streams also have `dovela.stream.end`, `dovela.stream.events` and `dovela.stream.messages`. |
+| Request | server | The method and the route (`GET /api/v1/books/{id}`). Only the method when no route matched. | `http.request.method` (`_OTHER` for unknown methods), `url.path` (unless `OTEL_DOVELA_OMIT_URL_PATH=true`), `url.scheme`, `http.route`, `http.response.status_code`, `dovela.endpoint`, `dovela.request_id`, `dovela.error.code`, `error.type` (with `5xx`), `dovela.transport`. Streams also have `dovela.stream.end`, `dovela.stream.events` and `dovela.stream.messages`. |
 | Handler or port call | internal | The component (`BookRepository.Get`) | `dovela.layer`, `code.function.name`, `dovela.error.code`, `error.type`, and the attributes set with `Span.Set` |
 | SQL statement | client | The operation and the tables (`SELECT books`) | `db.system.name` (`microsoft.sql_server`, `postgresql`, `mysql`, `sqlite`, `other_sql`), `db.operation.name`, `db.collection.name` (the first table), `db.query.text`, `db.response.returned_rows` (for `SELECT`), `error.type=database_error` |
 | Consumed message, with `ConsumerHooks` | consumer | `process <topic>` | `messaging.destination.name`, `messaging.operation.type=process`, `messaging.message.id`, `dovela.messaging.attempt`, `outcome` |
 | Run of a scheduled task, with `ScheduleHooks` | internal | `schedule <task>`, in a separate trace | `dovela.task`, `dovela.task.trigger`, `dovela.task.run_id`, `dovela.task.attempt`, `outcome` |
 
-- The server span continues the caller's trace when the request has a W3C `traceparent` header. A consumed message continues the trace given in its `traceparent` header.
+- The server span continues the caller's trace when the request has a trace header in a format listed in `OTEL_PROPAGATORS` (by default, the W3C `traceparent` header). A consumed message continues the trace given in its `traceparent` header.
 - A domain error (`book_not_found`) is an expected outcome. The span receives `dovela.error.code` but is not marked as failed. Unexpected errors, timeouts and `5xx` faults are marked as failed, with `error.type`. A `501` marks the request span as failed, as the HTTP conventions require, but not the handler and port spans. If a feature is off on purpose, leave `http.response.status_code=501` out of the alerts on failed requests. A consumed message is marked as failed unless it was acknowledged. A task run is marked as failed unless it succeeded.
 - When a circuit breaker changes state, it adds the event `circuit_breaker.state_change` to the span of the call that caused the change.
 - To create your own spans, call `ctx, span := trace.Start(ctx, trace.LayerDomain, "Pricing.Quote")` from the package `github.com/LautaroTiamat/dovela/trace`. Then call `span.Set(key, value)` to add an attribute, and `span.End(err)` to end the span. Attribute values are formatted with `fmt` and cut to 512 bytes. When nothing records the spans, each one costs a single context lookup.
 - Health checks, the docs and simulations are not traced.
 - Calls from another transport, such as gRPC or messaging, are traced and measured like HTTP requests (see [Transports](TRANSPORTS.md)). The same applies to the messages of a [WebSocket](REALTIME.md#websockets). They carry the attribute `dovela.transport` (`grpc`, `messaging`, `websocket`). HTTP requests do not have this attribute, so their series do not change.
+
+### Other trace formats
+
+`OTEL_PROPAGATORS` lists the formats in which the server span reads the trace of the caller. The default, `tracecontext`, is the W3C `traceparent` header. Two more values read the B3 headers of Zipkin, which some proxies and service meshes send:
+
+| Value | Reads | Writes |
+|---|---|---|
+| `b3` | The `b3` header and the `X-B3-*` headers | The `b3` header |
+| `b3multi` | The same headers | `X-B3-TraceId`, `X-B3-SpanId` and `X-B3-Sampled` |
+
+The server span reads the headers of the listed formats on every request. The global propagator that `Setup` sets writes them: an instrumented client uses it for the calls that your code makes.
+
+- **Several formats.** When a request has valid headers of more than one listed format, the last format in the list wins. With `tracecontext,b3` the B3 headers decide, and with `b3,tracecontext` the `traceparent` header decides. Headers that are missing or not valid leave the earlier format in place. Every listed format is written, and all of them carry the same trace ID, span ID and sampling decision. `tracestate` belongs to the W3C context, so it is not kept when the B3 context wins.
+- **What is read from B3.** Only the trace ID, the span ID and whether the trace is sampled. A trace ID of 64 bits is filled with zeros to 128 bits. Headers that do not hold a valid trace ID and span ID are ignored, and the request starts a new trace.
+- **Sampling.** B3 gives a caller the same say over sampling as `traceparent`, and no more. The debug flag (`b3: …-d`, `X-B3-Flags: 1`) is read as sampled, and it is not sent on as debug. A context without a sampling decision is read as not sampled. With traces on, what goes to the next service is always the decision of the sampler of this service. A caller therefore cannot make the services behind this one record a trace that this one dropped. With only metrics on, this service has no sampler: the IDs and the sampling decision of the caller pass through, as they do with `traceparent`. Without a trace, no B3 header is written.
+- **Other transports.** B3 headers that arrive as gRPC metadata are read in the same way. The trace of a message is always read from its W3C `traceparent` header, whatever `OTEL_PROPAGATORS` says. With traces on, a function route (`Route.Handle`) of a consumer with `ConsumerHooks` therefore continues the trace of its message, whatever the list holds. A route to an operation continues it only when `tracecontext` is in the list, because the operation reads the header as any request does. With `OTEL_PROPAGATORS=b3` alone, such an operation starts a new trace.
+- **Browsers.** A page on another origin cannot send `traceparent` or the B3 headers, because Dovela does not list them among the headers that CORS allows.
+
+For any other format, such as AWS X-Ray, Jaeger or OpenTracing, add a propagator in code. `Settings.ExtraPropagators` takes any `propagation.TextMapPropagator` of OpenTelemetry: one of another module, or one that you wrote. No environment variable fills this field.
+
+```go
+// own is the propagator of the other format.
+c.Telemetry.ExtraPropagators = append(c.Telemetry.ExtraPropagators, own)
+tel, err := oteldovela.Setup(svc, c.Telemetry)
+```
+
+The extra propagators come after those of `OTEL_PROPAGATORS`. They therefore win over them, and they also apply with `OTEL_PROPAGATORS=none`. Nil entries and nil pointers are ignored. A panic in an extra propagator does not stop the request. The call continues without that format, and an error in the log names the type of the propagator, at most once a minute. The error never includes header values. Dovela does not check what an extra propagator reads or writes. Treat it with the same care as `baggage`: a propagator that forwards data of the caller (`uberctx-*`, `ot-baggage-*`) sends that data to every service that your code calls.
 
 ### Metrics
 
@@ -264,10 +317,12 @@ The resource includes `service.name` (`APP_NAME`), `service.version` (`APP_VERSI
 ## What is never exported
 
 - The values of SQL arguments and the rows that a statement returned. Statements keep their placeholders (`@p1`, `$1`, `?`). Set `OTEL_DOVELA_SQL_TEXT=false` to remove the statement text as well.
-- Request and response bodies, headers, API keys and client addresses. The span of a request does include its path (`url.path`, cut to 512 bytes), together with any identifiers in it. Metrics include only the route pattern.
+- Request and response bodies, headers, API keys and client addresses. The span of a request does include its path (`url.path`, cut to 512 bytes), together with any identifiers in it. Set `OTEL_DOVELA_OMIT_URL_PATH=true` to leave it out. Metrics include only the route pattern.
 - Error messages. A failed span includes the error code (`dovela.error.code`, `error.type`). Its status description is also a code. It is the error code, `internal` for an error without a code, or `database_error` for a SQL statement. The reason is that messages can repeat data, such as the key of a duplicate. The logs include the message, with the same `trace_id`.
 
 The core guarantees the first point. The hooks that an exporter receives (`trace.Hooks`) never get arguments or rows, regardless of what the exporter does. They do receive errors. `gormdovela` and `sqldovela` pass a statement's error with the same text they use in their logs. That text leaves out the values that SQL Server, PostgreSQL and MySQL repeat in their messages. However, the errors of spans come from the application itself. For this reason, an exporter of your own should treat error messages as data, as `oteldovela` does.
+
+**The path of a request.** `url.path` is the only place where `oteldovela` exports the path that the client sent. It is an attribute of the request span, for HTTP requests and for the calls of other transports, whose path holds the path parameters. With `OTEL_DOVELA_OMIT_URL_PATH=true`, the attribute is not set, and a sampler of your own does not receive it either. Everything else stays. The name of the span and `http.route` hold the route pattern (`/api/v1/books/{id}`), never the values. The method, the scheme, the status, the endpoint and the request ID do not change. A request that matched no route then has no path in its span, only its method and its status. The names of the other spans, the events, the status descriptions and the metrics never held the path, with the option or without it. The option does not change the attributes that your code adds with `Span.Set`, nor the access log, which records the path next to the `trace_id`. It also does not change the spans of libraries that use the global tracer provider, such as an instrumented HTTP client. Those spans can hold the URL of the calls they make.
 
 ## Variables
 
@@ -279,12 +334,13 @@ The core guarantees the first point. The hooks that an exporter receives (`trace
 | `OTEL_METRICS_EXPORTER` | `Metrics` | `none` | `none`, `otlp`, `prometheus` or `console`. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `Protocol` | `http/protobuf` | `http/protobuf` (port 4318) or `grpc` (port 4317). |
 | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` | `TracesProtocol`, `MetricsProtocol` | empty | They override `OTEL_EXPORTER_OTLP_PROTOCOL` for a single signal. |
-| `OTEL_PROPAGATORS` | `Propagators` | `tracecontext` | A comma-separated list of `tracecontext` and `baggage`, or `none` to start a new trace on every request. Accept `baggage` only from callers you trust. Any other value, or `none` combined with other values, stops the startup. |
+| `OTEL_PROPAGATORS` | `Propagators` | `tracecontext` | A comma-separated list of `tracecontext`, `baggage`, `b3` and `b3multi`, or `none` to start a new trace on every request. When a request carries several formats, the last one listed wins (see [other trace formats](#other-trace-formats)). Accept `baggage` only from callers you trust. Any other value, or `none` combined with other values, stops the startup. |
 | `OTEL_EXPORTER_PROMETHEUS_HOST` | `PrometheusHost` | every interface | The address of `/metrics` when the exporter is `prometheus`. |
 | `OTEL_EXPORTER_PROMETHEUS_PORT` | `PrometheusPort` | `9464` | From 1 to 65535. It must differ from `HTTP_PORT`, or the startup stops. Only the scraper should be able to reach it. |
 | `OTEL_DOVELA_SQL_TEXT` | `SQLText` | `true` | Adds the statement text (with placeholders) to SQL spans. |
+| `OTEL_DOVELA_OMIT_URL_PATH` | `OmitURLPath` | `false` | Leaves the path of the request (`url.path`) out of its span. The route pattern (`http.route`) stays. See [what is never exported](#what-is-never-exported). |
 
-Settings built in code receive these defaults in their empty fields. The exception is `SQLText`, which stays off unless you set it.
+Settings built in code receive these defaults in their empty fields. The exception is `SQLText`, which stays off unless you set it. `OmitURLPath` is also off unless you set it. `ExtraPropagators` has no variable: set it in code before you call `Setup`.
 
 The OpenTelemetry SDK reads the rest of its standard variables itself:
 - The OTLP endpoint, headers, timeout, compression and certificates: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`…
@@ -317,7 +373,7 @@ Export failures, such as a collector that does not respond, never cause requests
 
 Both are structs of optional functions, like `net/http/httptrace.ClientTrace`. New fields can therefore be added without breaking your code. You can pass `WithObserver` more than once. The observers are called in the order in which they were added, and in reverse order at the end. Health checks, the docs and simulations are not observed.
 
-An application that already configures OpenTelemetry can use `oteldovela.NewObserver(oteldovela.Config{TracerProvider: tp, MeterProvider: mp, Propagator: p})` instead of calling `Setup`. Register it with `svc.Use(dovela.WithObserver(obs))`. A nil provider turns that signal off. This observer provides the spans and the metrics of requests, operations, statements, circuit breakers and streams. `dovela.memory.*`, the Go runtime metrics and the `*Telemetry` methods are available only with `Setup`.
+An application that already configures OpenTelemetry can use `oteldovela.NewObserver(oteldovela.Config{TracerProvider: tp, MeterProvider: mp, Propagator: p})` instead of calling `Setup`. Register it with `svc.Use(dovela.WithObserver(obs))`. A nil provider turns that signal off. This observer provides the spans and the metrics of requests, operations, statements, circuit breakers and streams. `dovela.memory.*`, the Go runtime metrics and the `*Telemetry` methods are available only with `Setup`. `Config.Propagator` takes any propagator, such as `oteldovela.Propagator("tracecontext", "b3")` or the one your application already uses. This propagator must not panic: it reads each request before the server can recover a panic, and only the extra propagators of `Setup` are guarded. `Config.OmitURLPath` leaves `url.path` out of the request spans. `NewObserver` does not set the global propagator.
 
 ## Audit log
 
@@ -343,10 +399,11 @@ In the logger, the audit record is an Info record with the message `audit`. Its 
 | `request_id`, `ip` (`RequestID`, `ClientIP`) | The same as in the access log. The IP takes `HTTP_TRUSTED_PROXIES` into account. |
 | `duration_ms` (`Duration`) | The time the request took. |
 | `transport` (`Transport`) | The transport of a `Server.Invoke` call (`grpc`, `messaging`), or `websocket`. It is absent for HTTP. |
-| `reason` (`Reason`) | The reason a docs sign-in failed: `invalid_key`, `sso_failed` or `no_read_role`. It is absent otherwise. |
+| `reason` (`Reason`) | The reason a docs sign-in failed: `invalid_key`, `sso_failed` or `no_read_role`. In a `docs.simulate` record, `no_simulate_as_role` means that the docs refused the caller that the reader chose (see `simulated_as`). It is absent otherwise. |
 | `topic`, `ids`, `count` (`Topic`, `IDs`, `Count`) | For dead letters requeued or discarded from the docs: the topic, the requested IDs (at most 50) and the number of dead letters requeued or discarded. They are absent otherwise. Refused or failed attempts are also recorded, with their `status` (`400`, `403`, `404`, `503`) and the count reached, which is usually `0`. |
 | `task` (`Task`) | For a scheduled task that was run, paused or resumed from the docs (status `303`): the task name. It is absent otherwise. Refused or failed attempts are also recorded, with their `status`, such as `409` for a task that was already running. |
 | `user_agent` (`UserAgent`) | The client's `User-Agent`, as [`dovela.UserAgent`](#your-own-audit-records) returns it. It is present only with `AUDIT_USER_AGENT=true`, and empty otherwise. For docs actions, it is the reader's browser. |
+| `simulated_as` (`SimulatedAs`) | The subject that a docs reader chose as the caller of a simulation (`DOCS_SIMULATE_AS_ROLES`), in `docs.simulate` records. `actor` is still the reader. Without a `reason`, the simulation ran as that caller and `status` is the answer of the endpoint. A `403` is then the answer of the application, and `500` is also the status of a handler that panicked or did not return. With the reason `no_simulate_as_role`, the docs refused the choice with `403` and nothing ran. It is absent otherwise, also when the docs answered without running the simulation for another cause. The scopes and the claims that the reader chose are never recorded. |
 | (`Time`) | The time the request arrived. It is the record's `time`. |
 
 The audit log never contains request or response bodies, headers, the query string, tokens or API keys. The one exception is the `User-Agent`, and only with `AUDIT_USER_AGENT=true`. The audit log records the route pattern instead of the path, so identifiers in URLs are also kept out of it.

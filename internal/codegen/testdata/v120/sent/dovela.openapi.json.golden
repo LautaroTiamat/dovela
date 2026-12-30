@@ -1,0 +1,948 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Notes",
+    "version": "0.1.0",
+    "description": "Notes for tests."
+  },
+  "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+  "tags": [
+    {
+      "name": "Notes"
+    }
+  ],
+  "paths": {
+    "/notes/{id}": {
+      "get": {
+        "operationId": "notes.get",
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Returns one note.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID of the note.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success: returns one note.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request input is not valid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_input"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "404": {
+            "description": "The note does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "note_not_found"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "The request took too long to complete.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-dovela-errors": [
+          "note_not_found"
+        ]
+      }
+    },
+    "/sent": {
+      "post": {
+        "operationId": "notes.put_sent",
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Reads one type and sends another.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SentRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success: reads one type and sends another.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentOutput"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_input",
+              "invalid_json",
+              "unsupported_media_type"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "The request took too long to complete.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ]
+      }
+    },
+    "/sent/page": {
+      "post": {
+        "operationId": "notes.put_sent_page",
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Reads a generic type.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SentPageOfSentMark"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Done; no content."
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_input",
+              "invalid_json",
+              "unsupported_media_type"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "The request took too long to complete.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ]
+      }
+    },
+    "/sent/events": {
+      "get": {
+        "operationId": "notes.sent_events",
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Sends events.",
+        "responses": {
+          "200": {
+            "description": "Success: sends events.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "Server-sent events. The data of each is JSON, of the type in x-dovela-event-data."
+                },
+                "x-dovela-event-data": {
+                  "$ref": "#/components/schemas/SentEvent"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "429": {
+            "description": "Too Many Requests: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited",
+              "too_many_streams"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "overloaded",
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ]
+      }
+    },
+    "/both": {
+      "post": {
+        "operationId": "notes.put_both",
+        "tags": [
+          "Notes"
+        ],
+        "summary": "Answers its body.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OldBoth"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success: answers its body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OldBoth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: the code tells which problem occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_required",
+              "body_timeout",
+              "invalid_input",
+              "invalid_json",
+              "unsupported_media_type"
+            ]
+          },
+          "401": {
+            "description": "The API key is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "invalid_api_key"
+            ]
+          },
+          "413": {
+            "description": "The request body is too large.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "body_too_large"
+            ]
+          },
+          "429": {
+            "description": "Too many requests. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "rate_limited"
+            ]
+          },
+          "500": {
+            "description": "An unexpected error occurred.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "description": "The request took too long to complete.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DovelaProblem"
+                }
+              }
+            },
+            "x-dovela-codes": [
+              "timeout"
+            ]
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Note": {
+        "type": "object",
+        "description": "Is a note as the API returns it.",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID identifies the note.",
+            "examples": [
+              1
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "Text of the note.",
+            "examples": [
+              "hello"
+            ]
+          }
+        }
+      },
+      "OldBoth": {
+        "type": "object",
+        "description": "Is read and sent.",
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "A has a pattern with commas and the word each.",
+            "pattern": "^a,each,max=3$"
+          },
+          "b": {
+            "type": "string",
+            "description": "B is one of two words.",
+            "enum": [
+              "each",
+              "other"
+            ]
+          },
+          "c": {
+            "type": "string",
+            "description": "C has a pattern with an equals sign and a comma.",
+            "maxLength": 20,
+            "pattern": "^a=b,c$"
+          },
+          "d": {
+            "type": "string",
+            "description": "D is one of two words, one with an equals sign.",
+            "enum": [
+              "a=b",
+              "c"
+            ]
+          },
+          "e": {
+            "type": "array",
+            "description": "E is a list with a rule of its own.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2
+          },
+          "f": {
+            "type": "string",
+            "description": "F has a pattern with the names of rules of v1.3.0.",
+            "pattern": "^(each|uuid),gt=1$"
+          }
+        },
+        "required": [
+          "f"
+        ]
+      },
+      "SentEvent": {
+        "type": "object",
+        "description": "Is the data of an event.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID of it."
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags of it.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SentMark": {
+        "type": "object",
+        "description": "Is only a type argument of a body.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID of it."
+          }
+        }
+      },
+      "SentOutput": {
+        "type": "object",
+        "description": "Is only sent, and embeds a type that is read.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text of it.",
+            "maxLength": 10
+          },
+          "part": {
+            "$ref": "#/components/schemas/SentPart",
+            "description": "Part of it."
+          },
+          "parts": {
+            "type": "array",
+            "description": "Parts of it.",
+            "items": {
+              "$ref": "#/components/schemas/SentPart"
+            }
+          },
+          "shadow": {
+            "$ref": "#/components/schemas/SentShadow",
+            "description": "Shadow of it."
+          },
+          "mark": {
+            "$ref": "#/components/schemas/SentMark",
+            "description": "Mark of it."
+          },
+          "anon": {
+            "type": "object",
+            "description": "Anon is an anonymous struct.",
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "text",
+          "part"
+        ]
+      },
+      "SentPageOfSentMark": {
+        "type": "object",
+        "description": "Is a generic type whose argument is not the type of a field.",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "format": "int64",
+            "description": "N of it.",
+            "minimum": 1
+          }
+        }
+      },
+      "SentPart": {
+        "type": "object",
+        "description": "Is only sent.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID of it."
+          },
+          "qty": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Qty of it."
+          },
+          "ratio": {
+            "type": "number",
+            "format": "double",
+            "description": "Ratio of it."
+          },
+          "day": {
+            "type": "string",
+            "description": "Day of it."
+          },
+          "addr": {
+            "type": "string",
+            "description": "Addr of it."
+          },
+          "v4": {
+            "type": "string",
+            "description": "V4 of it."
+          },
+          "v6": {
+            "type": "string",
+            "description": "V6 of it."
+          },
+          "host": {
+            "type": "string",
+            "description": "Host of it."
+          },
+          "word": {
+            "type": "string",
+            "description": "Word of it."
+          },
+          "code": {
+            "type": "string",
+            "description": "Code of it."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of it."
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags of it.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "free": {
+            "type": "array",
+            "description": "Free has a rule that needs a bound where a request reads it.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "named": {
+            "type": "array",
+            "description": "Named of it.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "by_key": {
+            "type": "object",
+            "description": "ByKey of it.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "odd": {
+            "type": "boolean",
+            "description": "Odd has rules that do not fit it, which nothing checked."
+          },
+          "loose": {
+            "type": "string",
+            "description": "Loose has a tag that is not one of Dovela in any release."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title has rules of v1.2.0, which count as they did.",
+            "maxLength": 5
+          },
+          "inner": {
+            "type": "object",
+            "description": "Inner is an anonymous struct.",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "old": {
+                "type": "string",
+                "maxLength": 3
+              }
+            },
+            "required": [
+              "old"
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "SentRead": {
+        "type": "object",
+        "description": "Is read from a request.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text of it.",
+            "maxLength": 10
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "SentShadow": {
+        "type": "object",
+        "description": "Is the type of a field that is not exported.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID of it."
+          }
+        }
+      },
+      "DovelaProblem": {
+        "type": "object",
+        "description": "An RFC 9457 problem detail.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Problem type URI."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short summary of the problem type."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of this occurrence."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable, machine-readable error code."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Request identifier, also sent in the X-Request-ID header."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Path of the offending field."
+                },
+                "rule": {
+                  "type": "string",
+                  "description": "Rule that failed."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Human-readable explanation."
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ]
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "Extension members of this error, which the application sets: snake_case names with string values.",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxProperties": 16
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  }
+}

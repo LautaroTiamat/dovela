@@ -117,10 +117,24 @@ type HTTPSettings struct {
 	// authenticated caller, whatever their IP (0 turns it off).
 	CallerRateLimitRPS   float64 `env:"HTTP_CALLER_RATE_LIMIT_RPS" default:"0" min:"0"`
 	CallerRateLimitBurst int     `env:"HTTP_CALLER_RATE_LIMIT_BURST" default:"0" min:"0"`
+	// RateLimitIPv6Prefix is the size, in bits, of the IPv6 block that the
+	// limits by address count as one client. Lower it to 56 or 48 where
+	// providers give such blocks to each subscriber. 0, in Settings built by
+	// hand, is the default.
+	RateLimitIPv6Prefix int `env:"HTTP_RATE_LIMIT_IPV6_PREFIX" default:"64" min:"48" max:"64"`
+	// EndpointRateLimits turns the limits that endpoints declare with
+	// //dovela:ratelimit on (nil or true) or off, for test environments.
+	EndpointRateLimits *bool `env:"HTTP_ENDPOINT_RATE_LIMITS"`
 	// MaxInFlight caps the API requests handled at once (0 turns it off); a
 	// request over the cap waits up to QueueTimeout, then gets 503 overloaded.
 	MaxInFlight  int           `env:"HTTP_MAX_IN_FLIGHT" default:"0" min:"0"`
 	QueueTimeout time.Duration `env:"HTTP_QUEUE_TIMEOUT" default:"100ms" min:"0s"`
+	// MaxInFlightPerClient caps the API requests of one client handled at
+	// once, on each replica (0 turns it off). A client is the authenticated
+	// caller, or the client address without one. A request over the cap gets
+	// 429 rate_limited at once, without a queue. Event streams and
+	// WebSockets are not counted: they have MaxStreamsPerClient.
+	MaxInFlightPerClient int `env:"HTTP_MAX_IN_FLIGHT_PER_CLIENT" default:"0" min:"0"`
 	// MaxStreams caps the event streams open at once, and MaxStreamsPerClient
 	// those of each authenticated caller, or client IP without one (0 turns
 	// them off). Over them a client gets 503 overloaded or 429
@@ -163,6 +177,118 @@ type HTTPSettings struct {
 	// guard and a memory limit, 64 KiB; otherwise the system's, which grow
 	// to several MiB per connection. At least 4096.
 	SocketBuffer int `env:"HTTP_SOCKET_BUFFER" default:"0" min:"0"`
+	// CORSOriginPatterns allow the browser origins of every direct subdomain
+	// of a domain, comma separated: "https://*.example.com" allows
+	// https://app.example.com, and not https://example.com,
+	// https://a.b.example.com or another scheme or port. Each entry is
+	// scheme://*.domain, with an optional port. Every subdomain is trusted,
+	// so a pattern never grants what needs an origin listed by name in
+	// CORSOrigins (see docs/SECURITY.md).
+	CORSOriginPatterns []string `env:"HTTP_CORS_ORIGIN_PATTERNS"`
+	// CORSMaxAge is how long browsers may reuse the answer to a preflight
+	// (Access-Control-Max-Age), from 1s to 24h. It is read only with
+	// CORSOrigins or CORSOriginPatterns. 0, in Settings built by hand, is
+	// the default.
+	CORSMaxAge time.Duration `env:"HTTP_CORS_MAX_AGE" default:"10m"`
+	// CORSPrivateNetwork answers the preflights of Private Network Access
+	// (Access-Control-Request-Private-Network) with
+	// Access-Control-Allow-Private-Network, for origins that CORSOrigins
+	// lists by name only.
+	CORSPrivateNetwork bool `env:"HTTP_CORS_PRIVATE_NETWORK"`
+	// MaxHeaderBytes is the largest size of the headers of a request, from
+	// 4096 to 262144. A value over the default lowers the automatic cap on
+	// connections, and needs a cap on them (see docs/RESILIENCE.md). 0, in
+	// Settings built by hand, is the default.
+	MaxHeaderBytes int `env:"HTTP_MAX_HEADER_BYTES" default:"32768" min:"4096" max:"262144"`
+	// H2MaxConcurrentStreams is how many requests one HTTP/2 connection
+	// carries at once, from 1 to 250. A value over the default needs a cap
+	// on connections, like MaxHeaderBytes. 0, in Settings built by hand, is
+	// the default.
+	H2MaxConcurrentStreams int `env:"HTTP_H2_MAX_CONCURRENT_STREAMS" default:"100" min:"1" max:"250"`
+	// H2C serves HTTP/2 without TLS (prior knowledge) next to HTTP/1.1, for
+	// a proxy in front that speaks it. It has no effect with TLSCertFile.
+	H2C bool `env:"HTTP_H2C"`
+	// ClientIPHeader is the header of the trusted proxies that names the
+	// client: X-Forwarded-For (the default), X-Real-IP or Forwarded
+	// (RFC 7239). The other two are then ignored. It is read only with
+	// TrustedProxies.
+	ClientIPHeader string `env:"HTTP_CLIENT_IP_HEADER" default:"X-Forwarded-For"`
+	// TLSClientCAFile is a PEM file with the authorities of client
+	// certificates. With it the server asks clients for a certificate and
+	// verifies the one they present. It needs TLSCertFile and TLSKeyFile.
+	TLSClientCAFile string `env:"HTTP_TLS_CLIENT_CA_FILE"`
+	// TLSClientAuth is "required" (also when empty): every request but the
+	// health checks needs a verified client certificate; or "optional": the
+	// application decides with ClientCertificate. It is read only with
+	// TLSClientCAFile.
+	TLSClientAuth string `env:"HTTP_TLS_CLIENT_AUTH"`
+	// TLSClientCAReload applies changes to the file of TLSClientCAFile
+	// without a restart: it is checked at most this often. 0, the default,
+	// reads it once at startup; otherwise at least 1s. It is read only with
+	// TLSClientCAFile.
+	TLSClientCAReload time.Duration `env:"HTTP_TLS_CLIENT_CA_RELOAD"`
+	// IdempotencyMaxBytes is the largest response body stored for the
+	// retries of an Idempotency-Key, from 1024 to 16777216. A larger
+	// response is sent and not stored. A value over the default needs a
+	// body budget (BodyMemory) of twice its size. It is read only with
+	// idempotency on. 0, in Settings built by hand, is the default.
+	IdempotencyMaxBytes int64 `env:"HTTP_IDEMPOTENCY_MAX_BYTES" default:"1048576"`
+	// ReadyTimeout bounds the readiness checks of one run, and ReadyCache is
+	// how long /readyz reuses their results. 0, in Settings built by hand,
+	// are the defaults.
+	ReadyTimeout time.Duration `env:"HTTP_READY_TIMEOUT" default:"3s" min:"100ms" max:"5m"`
+	ReadyCache   time.Duration `env:"HTTP_READY_CACHE" default:"1s" min:"100ms" max:"1m"`
+	// ConnectionsDrainAt is a percentage of the cap on connections
+	// (MaxConnections, or the automatic one), from 50 to 99. From that many
+	// open connections on, the server closes the ones that nobody has used
+	// for over a second and, if that is not enough, ends HTTP/1.1
+	// connections after a response (Connection: close), so that the cap,
+	// where a connection is closed whatever its client is about to do, is
+	// reached less often. HTTP/2 connections are never told to end, and
+	// connections that carry event streams or WebSockets are not counted.
+	// 0, the default, turns it off.
+	ConnectionsDrainAt int `env:"HTTP_CONNECTIONS_DRAIN_AT" default:"0" min:"0" max:"99"`
+	// MaxResponseBytes caps the JSON body of a response, at least 65536. A
+	// larger one is not sent: the client gets 500 internal_error, after the
+	// handler ran, and the log says why. Files have MaxFileBytes; event
+	// streams and what a handler writes by itself are not capped. 0, the
+	// default, is no cap.
+	MaxResponseBytes int64 `env:"HTTP_MAX_RESPONSE_BYTES" default:"0" min:"0"`
+	// ResponseBudget makes a JSON body over 64 KiB take room in the budget of
+	// BodyMemory while it is written: with no room within QueueTimeout
+	// (which applies here also without MaxInFlight) the client gets 503
+	// overloaded, after the handler ran. Without a body budget it has no
+	// effect.
+	ResponseBudget bool `env:"HTTP_RESPONSE_BUDGET"`
+	// Compression sends JSON bodies and problem documents compressed with
+	// gzip to the clients that accept it, except in answer to requests with
+	// a credential that a browser attaches by itself (see docs/SECURITY.md).
+	// A response with a strong ETag, a digest of its bytes or Cache-Control:
+	// no-transform is sent as it is.
+	Compression bool `env:"HTTP_COMPRESSION"`
+	// CompressionMinBytes is the smallest body that is compressed, from 256
+	// to 1048576. It is read only with Compression. 0, in Settings built by
+	// hand, is the default.
+	CompressionMinBytes int `env:"HTTP_COMPRESSION_MIN_BYTES" default:"1024"`
+	// StreamRecheck is how often an open event stream or WebSocket checks its
+	// API key or token again, from 1s to 5m. One that stopped being valid ends
+	// its open streams within this time and a tenth, what the check takes, and
+	// one second more for a write in progress. The caches of what checks it come
+	// on top: OIDC_INTROSPECTION_CACHE, REDIS_APIKEY_REFRESH. With token
+	// introspection, each check of a token that is not in its cache is a call
+	// to the provider. 0, in Settings built by hand, is the default.
+	StreamRecheck time.Duration `env:"HTTP_STREAM_RECHECK" default:"30s" min:"1s" max:"5m"`
+	// StreamWriteTimeout is how long the client of an event stream or a
+	// WebSocket may take to read what is sent, or to answer a ping, before it
+	// is disconnected, from 1s to 2m. 0, in Settings built by hand, is the
+	// default.
+	StreamWriteTimeout time.Duration `env:"HTTP_STREAM_WRITE_TIMEOUT" default:"15s" min:"1s" max:"2m"`
+	// StreamPendingBytes is how much may wait for the client of an event
+	// stream or a WebSocket to read it before its events wait too, from 4096
+	// to 1048576. A larger event is still sent. A value over the default needs
+	// MaxStreams, and a memory limit that covers it (see docs/RESILIENCE.md).
+	// 0, in Settings built by hand, is the default.
+	StreamPendingBytes int `env:"HTTP_STREAM_PENDING_BYTES" default:"65536" min:"4096" max:"1048576"`
 }
 
 // MemorySettings keep the service within the memory it may use, so that a
@@ -189,6 +315,13 @@ type BreakerSettings struct {
 	Window        time.Duration `env:"BREAKER_WINDOW" default:"10s" min:"1s"`
 	OpenFor       time.Duration `env:"BREAKER_OPEN_FOR" default:"15s" min:"1s"`
 	HalfOpenCalls int           `env:"BREAKER_HALF_OPEN_CALLS" default:"3" min:"1"`
+	// Ports gives some ports values of their own: entries separated by commas,
+	// each the name of a port and what changes for it, as in
+	// "Payments failure_ratio=0.3 open_for=10s, Mailer enabled=false". The
+	// keys are enabled, failure_ratio, min_calls, window, open_for and
+	// half_open_calls, with the bounds of the variables above; one that is not
+	// given has their value. At most 64 entries.
+	Ports string `env:"BREAKER_PORTS"`
 }
 
 // DocsSettings configure the docs UI.
@@ -221,6 +354,13 @@ type DocsSettings struct {
 	// sessions opened with DOCS_ACCESS_KEY hold none.
 	SendRoles     []string `env:"DOCS_SEND_ROLES"`
 	SimulateRoles []string `env:"DOCS_SIMULATE_ROLES"`
+	// SimulateAsRoles list the roles allowed to choose the caller that a
+	// simulation runs as (its subject, scopes and claims), comma separated.
+	// Unset, nobody may, unlike SimulateRoles. * lets every single sign-on
+	// reader who may simulate. A session opened with DOCS_ACCESS_KEY never
+	// may. A reader who may can read the data of any subject through
+	// simulations: see docs/SECURITY.md.
+	SimulateAsRoles []string `env:"DOCS_SIMULATE_AS_ROLES"`
 	// DeadLetterRoles list the roles allowed to see and manage the dead
 	// letters (dovela.WithDeadLetters), comma separated. Unset, every
 	// signed-in reader may.
@@ -355,6 +495,7 @@ func (s Settings) Options() []Option {
 			Disabled: s.Breakers.Enabled != nil && !*s.Breakers.Enabled, FailureRatio: s.Breakers.FailureRatio,
 			MinCalls: s.Breakers.MinCalls, Window: s.Breakers.Window, OpenFor: s.Breakers.OpenFor, HalfOpenCalls: s.Breakers.HalfOpenCalls,
 		}),
+		withBreakerPorts(s.Breakers.Ports),
 	}
 	if h.MaxFileBytes > 0 { // 0: settings built by hand before the field existed
 		opts = append(opts, withMaxFileBytes(h.MaxFileBytes))
@@ -362,8 +503,17 @@ func (s Settings) Options() []Option {
 	if h.CallerRateLimitRPS > 0 {
 		opts = append(opts, withCallerRateLimit(h.CallerRateLimitRPS, h.CallerRateLimitBurst))
 	}
+	if h.RateLimitIPv6Prefix != 0 { // 0: settings built by hand
+		opts = append(opts, withClientPrefix(h.RateLimitIPv6Prefix))
+	}
+	if h.EndpointRateLimits != nil {
+		opts = append(opts, withEndpointRateLimits(*h.EndpointRateLimits))
+	}
 	if h.MaxInFlight > 0 {
 		opts = append(opts, withMaxInFlight(h.MaxInFlight, h.QueueTimeout))
+	}
+	if h.MaxInFlightPerClient > 0 {
+		opts = append(opts, withMaxInFlightPerClient(h.MaxInFlightPerClient))
 	}
 	if h.StreamHeartbeat > 0 { // else the settings were built without defaults
 		opts = append(opts, withStreams(h.MaxStreams, h.MaxStreamsPerClient, h.StreamMaxDuration, h.StreamHeartbeat))
@@ -409,6 +559,8 @@ func (s Settings) Options() []Option {
 	if len(h.CORSOrigins) > 0 {
 		opts = append(opts, withCORS(h.CORSOrigins...))
 	}
+	opts = append(opts, h.runtimeOptions()...)
+	opts = append(opts, h.responseOptions()...)
 	if s.DocsEnabled() {
 		language := s.Docs.Language
 		if language == "" {
@@ -417,7 +569,7 @@ func (s Settings) Options() []Option {
 		opts = append(opts, withDocs(docsConfig{
 			AccessKey: s.Docs.AccessKey, Prefix: s.Docs.Prefix, Title: s.Name, InsecureCookie: s.Docs.InsecureCookie, Language: language,
 			SendRoles: s.Docs.SendRoles, SimulateRoles: s.Docs.SimulateRoles, ReadRoles: s.Docs.ReadRoles,
-			DeadLetterRoles: s.Docs.DeadLetterRoles, TaskRoles: s.Docs.TaskRoles,
+			DeadLetterRoles: s.Docs.DeadLetterRoles, TaskRoles: s.Docs.TaskRoles, SimulateAsRoles: s.Docs.SimulateAsRoles,
 		}))
 	}
 	return opts
@@ -463,6 +615,9 @@ func (s Settings) check() error {
 		add("memoryLimit")
 	}
 	errs = append(errs, s.checkHardening()...)
+	errs = append(errs, s.checkRuntime()...)
+	errs = append(errs, s.checkResponses()...)
+	errs = append(errs, s.checkBreakerPorts()...)
 	if s.Production() {
 		if s.SimulationEnabled() {
 			add("prodSimulation")

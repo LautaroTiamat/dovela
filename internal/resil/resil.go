@@ -58,6 +58,13 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+// PortConfig is what the breaker of a port follows.
+type PortConfig struct {
+	Config
+	// Disabled admits every call, counts nothing and reports nothing.
+	Disabled bool
+}
+
 // State of a breaker.
 type State int
 
@@ -90,6 +97,9 @@ type Change struct {
 // Set holds one breaker per port, created on first use.
 type Set struct {
 	cfg      Config
+	disabled bool                  // the ports without values of their own have no breaker
+	ports    map[string]PortConfig // of the ports with values of their own
+	off      Breaker               // of the ports without one
 	onChange func(context.Context, Change)
 	now      func() time.Time
 
@@ -100,16 +110,28 @@ type Set struct {
 // NewSet returns breakers configured by cfg; onChange, if not nil, is called
 // on every transition (outside the breaker's lock).
 func NewSet(cfg Config, onChange func(context.Context, Change)) *Set {
-	return &Set{cfg: cfg.withDefaults(), onChange: onChange, now: time.Now, breakers: map[string]*Breaker{}}
+	return NewSetWith(PortConfig{Config: cfg}, nil, onChange)
+}
+
+// NewSetWith is NewSet with other values for some ports.
+func NewSetWith(cfg PortConfig, ports map[string]PortConfig, onChange func(context.Context, Change)) *Set {
+	return &Set{cfg: cfg.withDefaults(), disabled: cfg.Disabled, ports: ports, onChange: onChange, now: time.Now, breakers: map[string]*Breaker{}}
 }
 
 // Get returns the breaker of port.
 func (s *Set) Get(port string) *Breaker {
+	cfg, own := s.ports[port]
+	if !own {
+		cfg = PortConfig{s.cfg, s.disabled}
+	}
+	if cfg.Disabled {
+		return &s.off
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.breakers[port]
 	if b == nil {
-		b = &Breaker{set: s, port: port, buckets: make([]bucket, buckets)}
+		b = &Breaker{set: s, port: port, cfg: cfg.withDefaults(), buckets: make([]bucket, buckets)}
 		s.breakers[port] = b
 	}
 	return b
@@ -153,8 +175,9 @@ type bucket struct {
 
 // Breaker guards the calls to one port.
 type Breaker struct {
-	set  *Set
+	set  *Set // nil: every call is admitted
 	port string
+	cfg  Config
 
 	mu       sync.Mutex
 	state    State
@@ -176,6 +199,9 @@ type Ticket struct {
 // Allow admits a call, or returns ErrOpen (with the time left before the
 // breaker probes again as Retry-After).
 func (b *Breaker) Allow(ctx context.Context) (Ticket, error) {
+	if b.set == nil {
+		return Ticket{}, nil
+	}
 	b.mu.Lock()
 	now := b.set.now()
 	ch := b.advance(now)
@@ -183,10 +209,10 @@ func (b *Breaker) Allow(ctx context.Context) (Ticket, error) {
 	var err error
 	switch b.state {
 	case Open:
-		left := b.set.cfg.OpenFor - now.Sub(b.openedAt)
+		left := b.cfg.OpenFor - now.Sub(b.openedAt)
 		err = ErrOpen.WithRetryAfter(max(left, time.Second))
 	case HalfOpen:
-		if b.probes >= b.set.cfg.HalfOpenCalls {
+		if b.probes >= b.cfg.HalfOpenCalls {
 			err = ErrOpen.WithRetryAfter(time.Second)
 		} else {
 			b.probes++
@@ -220,7 +246,7 @@ func (t Ticket) Done(ctx context.Context, err error) {
 				if outcome == failure {
 					bk.failures++
 					calls, failures := b.totals(now)
-					if calls >= b.set.cfg.MinCalls && float64(failures) >= b.set.cfg.FailureRatio*float64(calls) {
+					if calls >= b.cfg.MinCalls && float64(failures) >= b.cfg.FailureRatio*float64(calls) {
 						ch = b.transition(Open, now)
 						ch.Calls, ch.Failures = calls, failures
 					}
@@ -236,7 +262,7 @@ func (t Ticket) Done(ctx context.Context, err error) {
 				ch.Reason = "a probe call failed"
 			case success:
 				b.successes++
-				if b.successes >= b.set.cfg.HalfOpenCalls {
+				if b.successes >= b.cfg.HalfOpenCalls {
 					ch = b.transition(Closed, now)
 				}
 			}
@@ -252,9 +278,9 @@ func (t Ticket) Done(ctx context.Context, err error) {
 // probe slot and keep the breaker refusing calls until the process restarts.
 func (b *Breaker) advance(now time.Time) *Change {
 	switch {
-	case b.state == Open && now.Sub(b.openedAt) >= b.set.cfg.OpenFor:
+	case b.state == Open && now.Sub(b.openedAt) >= b.cfg.OpenFor:
 		return b.transition(HalfOpen, now)
-	case b.state == HalfOpen && b.probes >= b.set.cfg.HalfOpenCalls && now.Sub(b.probingSince) >= b.set.cfg.OpenFor:
+	case b.state == HalfOpen && b.probes >= b.cfg.HalfOpenCalls && now.Sub(b.probingSince) >= b.cfg.OpenFor:
 		ch := b.transition(Open, now)
 		ch.Reason = "the probe calls did not report back"
 		return ch
@@ -285,7 +311,7 @@ func (b *Breaker) notify(ctx context.Context, ch *Change) {
 // bucket returns the bucket of now, resetting it if it belongs to an older
 // turn of the window.
 func (b *Breaker) bucket(now time.Time) *bucket {
-	width := b.set.cfg.Window / buckets
+	width := b.cfg.Window / buckets
 	slot := now.Truncate(width)
 	bk := &b.buckets[int(slot.UnixNano()/int64(width)%buckets)]
 	if !bk.start.Equal(slot) {
@@ -296,7 +322,7 @@ func (b *Breaker) bucket(now time.Time) *bucket {
 
 func (b *Breaker) totals(now time.Time) (calls, failures int) {
 	for _, bk := range b.buckets {
-		if now.Sub(bk.start) < b.set.cfg.Window {
+		if now.Sub(bk.start) < b.cfg.Window {
 			calls += bk.calls
 			failures += bk.failures
 		}

@@ -159,7 +159,15 @@ func (b *Broker) checkTopic(topic string) error {
 // dialTimeout bounds setting up a connection, handshake included.
 const dialTimeout = 10 * time.Second
 
+// errURL is the answer to a URL that the client cannot read. It never repeats
+// any part of the URL: what stands where the port or a parameter should be
+// may be a piece of the password.
+var errURL = errors.New("connect: RABBITMQ_URL cannot be read as amqp://user:password@host:port/vhost: check the host, the port and the parameters, and percent-encode the reserved characters of the password")
+
 func (b *Broker) dial(ctx context.Context) (*amqp.Connection, error) {
+	if _, err := amqp.ParseURI(b.s.URL); err != nil {
+		return nil, errURL
+	}
 	stop := func() bool { return true }
 	cfg := amqp.Config{Dial: func(network, addr string) (net.Conn, error) {
 		d := net.Dialer{Timeout: dialTimeout}

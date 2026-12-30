@@ -23,7 +23,7 @@ updates:
       go:
         patterns: ["*"]
   - package-ecosystem: docker
-    directories: ["/cmd/dovela", "/.clusterfuzzlite"]
+    directories: ["/build", "/.clusterfuzzlite"]
     schedule:
       interval: monthly
     groups:

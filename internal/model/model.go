@@ -35,7 +35,11 @@ type Manifest struct {
 	Schemas      []Schema     `json:"schemas"`
 	Architecture Architecture `json:"architecture"`
 	Simulation   Simulation   `json:"simulation"`
-	SourceDigest string       `json:"source_digest,omitempty"`
+	// ErrorExamples says that the documentation shows an example of every
+	// error code and the names of the extension members of each error
+	// (schemas.errorExamples of dovela.json).
+	ErrorExamples bool   `json:"error_examples,omitempty"`
+	SourceDigest  string `json:"source_digest,omitempty"`
 }
 
 // AppInfo is the application identity from dovela.json.
@@ -122,14 +126,18 @@ type Endpoint struct {
 	Security    string `json:"security"`
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them.
-	Scopes  []string `json:"scopes,omitempty"`
-	Handler string   `json:"handler"`
-	Package string   `json:"package"`
-	Source  string   `json:"source,omitempty"`
-	Status  int      `json:"status"`
-	Params  []Param  `json:"params,omitempty"`
-	Body    *TypeRef `json:"body,omitempty"`
-	Output  *TypeRef `json:"output,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
+	// AnyScopes are scopes of which the caller must also be granted at least
+	// one (//dovela:anyscope). The first one is the alternative that the
+	// challenge of a 403 names and that a simulation runs with.
+	AnyScopes []string `json:"any_scopes,omitempty"`
+	Handler   string   `json:"handler"`
+	Package   string   `json:"package"`
+	Source    string   `json:"source,omitempty"`
+	Status    int      `json:"status"`
+	Params    []Param  `json:"params,omitempty"`
+	Body      *TypeRef `json:"body,omitempty"`
+	Output    *TypeRef `json:"output,omitempty"`
 	// Stream reports that the response is a stream of events (text/event-stream)
 	// with Output as the data of each.
 	Stream bool `json:"stream,omitempty"`
@@ -148,7 +156,17 @@ type Endpoint struct {
 	Responses   []Reply  `json:"responses"`
 	Flow        []Step   `json:"flow"`
 	Deprecated  bool     `json:"deprecated,omitempty"`
-	Simulable   bool     `json:"simulable"`
+	// Deprecation is when the endpoint was or will be deprecated
+	// (//dovela:deprecation), as RFC 3339 in UTC ("2026-06-01T00:00:00Z").
+	// Deprecated is then true. The runtime sends it in the Deprecation header.
+	Deprecation string `json:"deprecation,omitempty"`
+	// Sunset is when the endpoint may stop working (//dovela:sunset), as
+	// RFC 3339 in UTC. The runtime sends it in the Sunset header.
+	Sunset string `json:"sunset,omitempty"`
+	// Produces is the media type of the JSON bodies of the success responses
+	// (//dovela:produces); empty is application/json.
+	Produces  string `json:"produces,omitempty"`
+	Simulable bool   `json:"simulable"`
 	// NoIdempotency reports //dovela:noidempotency on a POST or PATCH
 	// endpoint: the Idempotency-Key header is ignored, so every request runs.
 	NoIdempotency bool `json:"no_idempotency,omitempty"`
@@ -157,6 +175,16 @@ type Endpoint struct {
 	// POST or PATCH that is not NoIdempotency, a stream or a WebSocket. It
 	// only documents: HTTP_IDEMPOTENCY decides at run time.
 	IdempotencyKey bool `json:"idempotency_key,omitempty"`
+	// Limits are the limits that the endpoint declares in place of the
+	// server's (//dovela:timeout, //dovela:maxbody, //dovela:ratelimit).
+	Limits *Limits `json:"limits,omitempty"`
+	// SimulationWarnings are the places that this endpoint reaches where the
+	// analyzer found database access that the unit of work does not cover
+	// (rules DOV501 and DOV502), as "file:line Func (rule)": a simulation
+	// does not roll back what that code writes. It is set only for a
+	// simulable endpoint and only informs: Simulable does not depend on it,
+	// and the runtime works without it.
+	SimulationWarnings []string `json:"simulation_warnings,omitempty"`
 }
 
 // Param is a path, query, header or cookie parameter.
@@ -167,6 +195,10 @@ type Param struct {
 	Schema      Schema `json:"schema"`
 	Required    bool   `json:"required,omitempty"`
 	Description string `json:"description,omitempty"`
+	// Separator is set for a query list whose elements may arrive in one
+	// value: "," for ?ids=1,2,3. A list without it takes one element from
+	// each repeated parameter.
+	Separator string `json:"separator,omitempty"`
 }
 
 // CookieHeader reports whether p reads the whole Cookie header
@@ -316,6 +348,17 @@ type ErrorDef struct {
 	Package string `json:"package"`
 	Source  string `json:"source,omitempty"`
 	Builtin bool   `json:"builtin,omitempty"`
+	// Extensions are the extension members that the code sets on this error
+	// with a constant name (fault.Error.WithExtension), sorted by name. The
+	// analyzer lists them with schemas.errorExamples of dovela.json.
+	Extensions []ErrorExtension `json:"extensions,omitempty"`
+}
+
+// ErrorExtension is one extension member of an error. Its value is never
+// recorded: the manifest and the OpenAPI document reach more readers than
+// the callers that receive the error.
+type ErrorExtension struct {
+	Name string `json:"name"`
 }
 
 // Table is a persistence model (a GORM model).
@@ -391,6 +434,11 @@ type Schema struct {
 	Example              any        `json:"example,omitempty"`
 	Default              any        `json:"default,omitempty"`
 	GoType               string     `json:"go_type,omitempty"`
+	// ExclusiveMinimum and ExclusiveMaximum are the bounds of the rules gt
+	// and lt, and UniqueItems is the rule unique.
+	ExclusiveMinimum *float64 `json:"exclusive_minimum,omitempty"`
+	ExclusiveMaximum *float64 `json:"exclusive_maximum,omitempty"`
+	UniqueItems      bool     `json:"unique_items,omitempty"`
 }
 
 // Property is a named property of an object schema.
@@ -443,6 +491,11 @@ type DepEdge struct {
 type Simulation struct {
 	Safe    bool     `json:"safe"`
 	Reasons []string `json:"reasons,omitempty"`
+	// Warnings are the places where the analyzer found database access that
+	// the unit of work does not cover and that leaves simulations on (rules
+	// DOV501 and DOV502), as "file:line Func (rule)". It is set only when
+	// Safe is true and only informs: the runtime works without it.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Decode parses a manifest of any supported schema version.

@@ -32,11 +32,14 @@ type Config struct {
 	// MeterProvider creates the request and circuit breaker metrics.
 	MeterProvider metric.MeterProvider
 	// Propagator reads the caller's trace context from the request headers;
-	// nil reads nothing.
+	// nil reads nothing. It must not panic: it reads the request before the
+	// server can recover, so its panic ends the request.
 	Propagator propagation.TextMapPropagator
 	// SQLText adds the text of each statement, with its placeholders, to its
 	// span.
 	SQLText bool
+	// OmitURLPath leaves url.path out of the request spans.
+	OmitURLPath bool
 }
 
 // Bucket boundaries recommended by the semantic conventions, in seconds.
@@ -51,6 +54,8 @@ type observer struct {
 	tracer  oteltrace.Tracer // nil: no traces
 	prop    propagation.TextMapPropagator
 	sqlText bool
+	// omitPath leaves url.path out of the request spans.
+	omitPath bool
 
 	// nil while metrics are off
 	reqDuration metric.Float64Histogram
@@ -123,6 +128,7 @@ const otherMethod = "_OTHER"
 //	svc.Use(dovela.WithObserver(obs))
 func NewObserver(c Config) (dovela.Observer, error) {
 	o := &observer{prop: c.Propagator, sqlText: c.SQLText}
+	o.omitPath = c.OmitURLPath
 	if c.TracerProvider != nil {
 		o.tracer = c.TracerProvider.Tracer(scope)
 	}
@@ -235,11 +241,15 @@ func (o *observer) requestStart(r *http.Request) context.Context {
 		if r.TLS != nil {
 			scheme = "https"
 		}
-		ctx, _ = o.tracer.Start(ctx, method, oteltrace.WithSpanKind(oteltrace.SpanKindServer), oteltrace.WithAttributes(
-			attribute.String("http.request.method", method),
-			attribute.String("url.path", truncate(r.URL.Path)),
-			attribute.String("url.scheme", scheme),
-		))
+		// The raw path reaches telemetry only here: the name of the span and
+		// http.route, set at the end, hold the route pattern.
+		attrs := make([]attribute.KeyValue, 0, 3)
+		attrs = append(attrs, attribute.String("http.request.method", method))
+		if !o.omitPath {
+			attrs = append(attrs, attribute.String("url.path", truncate(r.URL.Path)))
+		}
+		attrs = append(attrs, attribute.String("url.scheme", scheme))
+		ctx, _ = o.tracer.Start(ctx, method, oteltrace.WithSpanKind(oteltrace.SpanKindServer), oteltrace.WithAttributes(attrs...))
 	}
 	if o.active != nil {
 		o.active.Add(ctx, 1, o.methods[method]...)

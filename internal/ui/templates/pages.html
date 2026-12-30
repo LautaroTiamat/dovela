@@ -11,7 +11,8 @@
     </div>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#endpoints">{{.Icon "book"}}{{.T "ov.explore"}}</a>
-      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>
+      <a class="btn" href="{{.Prefix}}/openapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.openapi"}}</a>{{if .AsyncAPI}}
+      <a class="btn" href="{{.Prefix}}/asyncapi.json?download=1" download>{{.Icon "download"}}{{.T "ov.asyncapi"}}</a>{{end}}
     </div>
   </div>
   <div class="hero-art" aria-hidden="true">
@@ -42,6 +43,8 @@
     <h2>{{.T "ov.sim.title"}} {{if .Simulable}}<span class="pill pill-ok">{{.Icon "check"}}{{.T "ov.sim.enabled"}}</span>{{else}}<span class="pill">{{.T "ov.sim.disabled"}}</span>{{end}}</h2>
     {{if .Simulable}}
     <p>{{.T "ov.sim.on.text"}}</p>
+    {{if .M.Simulation.Warnings}}<p>{{.T "ov.sim.outside"}}</p>
+    <ul class="reasons">{{range .M.Simulation.Warnings}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{else if not .M.Simulation.Safe}}
     <p>{{.T "ov.sim.unsafe"}}</p>
     <ul class="reasons">{{range .M.Simulation.Reasons}}<li>{{$.Phrase .}}</li>{{end}}</ul>
@@ -126,14 +129,18 @@
       <li class="chip"><span class="chip-k">{{$.T "ep.operation"}}</span><code class="mq"><span class="mq-t">{{.ID}}</span></code></li>
       <li class="chip">{{if eq .Security "apikey"}}{{$.Icon "lock"}}<span>{{$.T "ep.auth.key"}} · <code>{{$.Header}}</code></span>{{else if eq .Security "bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.token"}} · <code>Authorization: Bearer</code></span>{{else if eq .Security "apikey bearer"}}{{$.Icon "shield"}}<span>{{$.T "ep.auth.either"}} · <code>{{$.Header}}</code> · <code>Authorization: Bearer</code></span>{{else}}{{$.Icon "globe"}}<span>{{$.T "ep.auth.public"}}</span>{{end}}</li>
       {{if .Scopes}}<li class="chip"><span class="chip-k">{{$.T "ep.scopes"}}</span>{{range .Scopes}}<code>{{.}}</code>{{end}}</li>{{end}}
+      {{if .AnyScopes}}<li class="chip"><span class="chip-k">{{$.T "ep.anyscopes"}}</span>{{range .AnyScopes}}<code>{{.}}</code>{{end}}</li>{{end}}
+      {{if .Produces}}<li class="chip"><span class="chip-k">{{$.T "ep.produces"}}</span><code>{{.Produces}}</code></li>{{end}}
       <li class="chip"><span class="status {{statusClass .Status}}">{{.Status}}</span><span>{{$.Status .Status}}</span></li>
       {{if .Message}}<li class="chip">{{$.Icon "workflow"}}<span>WebSocket</span></li>{{else if .Stream}}<li class="chip">{{$.Icon "workflow"}}<span>{{$.T "ep.stream"}} · <code>text/event-stream</code></span></li>{{end}}
       {{if .UploadTypes}}<li class="chip">{{$.Icon "upload"}}<span>{{$.T "ep.upload"}} ·{{range .UploadTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
       {{if .FileTypes}}<li class="chip">{{$.Icon "download"}}<span>{{$.T "ep.file"}} ·{{range .FileTypes}} <code>{{.}}</code>{{end}}</span></li>{{end}}
-      {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.T "ep.deprecated"}}</span></li>{{end}}
+      {{if .Deprecated}}<li class="chip chip-warn">{{$.Icon "alert"}}<span>{{$.DeprecatedText .}}</span></li>{{end}}
+      {{with $.SunsetText .}}<li class="chip chip-warn">{{$.Icon "clock"}}<span>{{.}}</span></li>{{end}}
       {{if and .Simulable $.Simulable}}<li class="chip chip-ok">{{$.Icon "flask"}}<span>{{$.T "ep.simulable"}}</span></li>{{end}}
       {{if and .NoIdempotency (or (eq .Method "POST") (eq .Method "PATCH"))}}<li class="chip">{{$.Icon "alert"}}<span>{{$.T "ep.noIdempotency"}}</span></li>{{end}}
       {{if .IdempotencyKey}}<li class="chip">{{$.Icon "key"}}<span>{{$.T "ep.idem"}}</span></li>{{end}}
+      {{range $.LimitChips .}}<li class="chip">{{if .Size}}{{$.Icon "upload"}}{{else}}{{$.Icon "clock"}}{{end}}<span>{{.Text}}</span></li>{{end}}
     </ul>
   </header>
 
@@ -267,7 +274,14 @@
           <label for="p-{{.In}}-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T (printf "ep.loc.%s" .In)}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
           <input id="p-{{.In}}-{{.Name}}" data-in="{{.In}}" data-name="{{.Name}}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"{{with .Schema.Example}} placeholder="{{value .}}"{{end}}{{with .Schema.Default}} value="{{value .}}"{{end}}{{if .Required}} aria-required="true"{{end}}>
         </div>
-        {{end}}{{end}}
+        {{end}}{{end}}{{range $.CookieFields}}
+        <div class="field">
+          <label for="p-cookie-{{.Name}}"><code>{{.Name}}</code><span class="tag">{{$.T "ep.loc.cookie"}}</span>{{if .Required}}<span class="tag tag-req">{{$.T "schema.required"}}</span>{{end}}</label>
+          <div class="pw">
+            <input id="p-cookie-{{.Name}}" data-in="cookie" data-name="{{.Name}}" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cookies-hint"{{if .Required}} aria-required="true"{{end}}>
+            <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js data-show="{{$.T "try.cookies.show"}} {{.Name}}" data-hide="{{$.T "try.cookies.hide"}} {{.Name}}" aria-label="{{$.T "try.cookies.show"}} {{.Name}}" title="{{$.T "try.cookies.show"}} {{.Name}}" aria-pressed="false">{{$.Icon "eye"}}</button>
+          </div>
+        </div>{{end}}
         {{if idemKey .}}
         <div class="field">
           <label for="p-header-Idempotency-Key"><code>Idempotency-Key</code><span class="tag">{{$.T "ep.loc.header"}}</span></label>
@@ -275,7 +289,7 @@
           <p class="hint" id="idem-hint">{{$.T "try.idempotency"}}</p>
         </div>
         {{end}}
-        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{$.T "try.cookies"}}</span></p>{{end}}
+        {{if .ReadsCookies}}<p class="hint console-note" id="cookies-hint">{{$.Icon "lock"}}<span>{{if $.CookieFields}}{{$.T "try.cookies"}}{{if $.CookieHeader}} {{$.T "try.cookies.both"}}{{end}}{{else if $.CookieHeader}}{{$.T "try.cookies.header"}}{{end}}{{if $.CookieReserved}}{{if or $.CookieFields $.CookieHeader}} {{end}}{{$.T "try.cookies.reserved"}}{{end}}</span></p>{{end}}
         {{if hasScheme .Security "bearer"}}
         <div class="field">
           <label for="api-token">{{$.T "try.token"}}<span class="tag">Authorization: Bearer</span></label>
@@ -283,7 +297,7 @@
             <input id="api-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="api-token-hint">
             <button type="button" class="icon-btn pw-toggle" data-pw-toggle data-js aria-label="{{$.T "login.show"}}" title="{{$.T "login.show"}}" aria-pressed="false">{{$.Icon "eye"}}</button>
           </div>
-          <p class="hint" id="api-token-hint">{{$.T "try.token.hint"}}{{if .Scopes}} {{$.T "try.token.scopes"}} <code>{{range $i, $s := .Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}</p>
+          <p class="hint" id="api-token-hint">{{$.T "try.token.hint"}}{{if .Scopes}} {{$.T "try.token.scopes"}} <code>{{range $i, $s := .Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}{{if .AnyScopes}} {{if .Scopes}}{{$.T "try.token.anyscopes"}}{{else}}{{$.T "try.token.anyalone"}}{{end}} <code>{{range $i, $s := .AnyScopes}}{{if $i}} {{end}}{{$s}}{{end}}</code>{{end}}</p>
         </div>
         {{end}}
         {{if hasScheme .Security "apikey"}}
@@ -313,13 +327,31 @@
           <textarea id="body" rows="10" spellcheck="false" autocapitalize="off" aria-describedby="body-hint">{{$.Example}}</textarea>
           <p class="hint" id="body-hint" data-json-hint>{{$.T "try.body.hint"}}</p>
         </div>
-        {{end}}
+        {{end}}{{if $.SimulateAs}}
+        <div class="field">
+          <label for="as-subject">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.subject"}}</span></label>
+          <input id="as-subject" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-subject-hint">
+          <p class="hint" id="as-subject-hint">{{$.T "try.as.subject.hint"}}</p>
+        </div>
+        <div class="field">
+          <label for="as-scopes">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.scopes"}}</span></label>
+          <input id="as-scopes" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="as-scopes-hint">
+          <p class="hint" id="as-scopes-hint">{{$.T "try.as.scopes.hint"}}</p>
+        </div>
+        <div class="field field-wide">
+          <label for="as-claims">{{$.T "try.as.title"}}<span class="tag">{{$.T "try.as.claims"}}</span></label>
+          <textarea id="as-claims" rows="6" spellcheck="false" autocapitalize="off" aria-describedby="as-claims-hint"></textarea>
+          <p class="hint" id="as-claims-hint">{{$.T "try.as.claims.hint"}}</p>
+        </div>{{end}}
         <div class="console-actions">
           <button type="submit" class="btn btn-primary" data-action="send"{{if not $.CanSend}} disabled data-denied aria-describedby="try-denied-send"{{end}}>{{$.Icon "send"}}{{$.T "try.send"}}</button>
-          {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
+          {{if and .Simulable $.Simulable}}<button type="button" class="btn" data-action="simulate"{{if not $.CanSimulate}} disabled data-denied aria-describedby="try-denied-sim{{if .SimulationWarnings}} try-sim-outside{{end}}"{{else if .SimulationWarnings}} aria-describedby="try-sim-outside"{{end}}>{{$.Icon "flask"}}{{$.T "try.simulate"}}</button>{{end}}
           {{if not .Message}}<button type="button" class="btn btn-ghost" data-action="curl" data-js>{{$.Icon "terminal"}}{{$.T "try.curl"}}</button>{{end}}
           {{if $.CanSend}}<span class="kbd-hint"><kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">↵</kbd></span>{{end}}
-        </div>
+        </div>{{if and .Simulable $.Simulable}}{{if .SimulationWarnings}}
+        <div class="hint console-note" id="try-sim-outside">{{$.Icon "flask"}}<div><span>{{$.T "try.sim.outside"}}</span>
+          <ul class="reasons">{{range .SimulationWarnings}}<li>{{.}}</li>{{end}}</ul></div></div>{{else if $.M.Simulation.Warnings}}
+        <p class="hint console-note">{{$.Icon "flask"}}<span>{{$.T "try.sim.outsideOther"}}</span></p>{{end}}{{end}}
         {{if not $.CanSend}}<p class="hint console-denied" id="try-denied-send">{{$.Icon "lock"}}<span>{{$.T "try.denied.send" $.SendRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
         {{if and .Simulable $.Simulable (not $.CanSimulate)}}<p class="hint console-denied" id="try-denied-sim">{{$.Icon "lock"}}<span>{{$.T "try.denied.simulate" $.SimulateRoles}}{{if and $.SSO (not $.Reader)}} {{$.T "try.denied.sso"}}{{end}}</span></p>{{end}}
       </form>
@@ -531,7 +563,7 @@
     <tr id="err-{{.Code}}" data-item>
       <td data-label="{{$.T "col.code"}}"><code class="pname mq"><span class="mq-t">{{.Code}}</span></code><div class="muted small mq"><span class="mq-t">{{if .Var}}{{.Package}}.{{.Var}}{{else}}{{.Source}}{{end}}</span></div></td>
       <td data-label="{{$.T "col.status"}}"><span class="status {{statusClass .Status}}">{{.Status}}</span> <span class="muted small">{{$.Kind .Kind}}</span></td>
-      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}</td>
+      <td data-label="{{$.T "col.message"}}" class="td-desc">{{$.ErrMessage .}}{{if .Extensions}}<div class="muted small">{{$.T "err.extensions"}}{{range .Extensions}} <code>{{.Name}}</code>{{end}}</div>{{end}}</td>
       <td data-label="{{$.T "nav.endpoints"}}">{{with index $.UsedBy .Code}}{{template "ep-minis" (args "p" $ "eps" .)}}{{else}}<span class="muted">—</span>{{end}}</td>
     </tr>
     {{else}}

@@ -2,6 +2,7 @@ package codegen_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -239,8 +240,8 @@ func TestRefusedPrograms(t *testing.T) {
 		"alias of a pointer":                       {withRest("", "// OptInt is a number.\ntype OptInt = *int\n\n// PIn is read.\ntype PIn struct { N OptInt ~query:\"n\" default:\"3\"~ }\n\n// Ping pings.\n//\n//dovela:route GET /m\nfunc (h *NoteHandler) Ping(ctx context.Context, in PIn) error { return nil }\n"), "DOV106: cannot have a default"},
 		"argument in a list":                       {body("// Item is read.\ntype Item struct { N int8 ~json:\"n\" validate:\"max=300\"~ }\n\n// Items are read.\ntype Items []Item\n\n// PIn is read.\ntype PIn struct { Body Items ~body:\"\"~ }"), "DOV107: not a valid int8"},
 		"argument of the body":                     {body("// PIn is read.\ntype PIn struct { Body []string ~body:\"\" validate:\"min=abc\"~ }"), "DOV107: min=abc"},
-		"unexported message part":                  {withRest("\"github.com/LautaroTiamat/dovela/live\"\n", "type cmd struct { A string ~json:\"a\"~ }\n\n// Msg is read.\ntype Msg[T any] struct { V T ~json:\"v\"~ }\n\n// Sock opens.\n//\n//dovela:route GET /ws\nfunc (h *NoteHandler) Sock(ctx context.Context) (live.Socket[Msg[cmd], string], error) { return live.Socket[Msg[cmd], string]{}, nil }\n"), "message type rest.Msg[rest.cmd]"},
-		"internal package":                         {nested, "is internal to another directory"},
+		"unexported message part":                  {withRest("\"github.com/LautaroTiamat/dovela/live\"\n", "type cmd struct { A string ~json:\"a\"~ }\n\n// Msg is read.\ntype Msg[T any] struct { V T ~json:\"v\"~ }\n\n// Sock opens.\n//\n//dovela:route GET /ws\nfunc (h *NoteHandler) Sock(ctx context.Context) (live.Socket[Msg[cmd], string], error) { return live.Socket[Msg[cmd], string]{}, nil }\n"), "DOV140: message type rest.Msg[rest.cmd]"},
+		"internal package":                         {nested, "DOV140: is internal to another directory"},
 		"decorator of nothing":                     {withStore("// NewCache returns a store that remembers.\nfunc NewCache(next ports.NoteStore) ports.NoteStore { return shared.NewCache(next) }\n"), "DOV302: NewCache needs ports.NoteStore, which only NewCache itself provides"},
 		"decorator of a store without constructor": {withStore("type local struct{}\n\nfunc (local) Find(ctx context.Context, id int64) (*domain.Note, error) { return nil, nil }\n\n// NewCache returns a store that remembers.\nfunc NewCache(next ports.NoteStore) ports.NoteStore { return shared.NewCache(next) }\n"), "DOV300: memory.local implements ports.NoteStore but has no constructor"},
 	}
@@ -258,7 +259,14 @@ func TestRefusedPrograms(t *testing.T) {
 				}
 			}
 			if got == "" {
-				if _, err := codegen.Generate(res); err != nil {
+				_, err := codegen.Generate(res)
+				var refused *codegen.Refused
+				switch {
+				case errors.As(err, &refused):
+					for _, d := range refused.Diagnostics {
+						got += fmt.Sprintf("%s: %s\n", d.Rule, d.Message)
+					}
+				case err != nil:
 					got = err.Error()
 				}
 			}

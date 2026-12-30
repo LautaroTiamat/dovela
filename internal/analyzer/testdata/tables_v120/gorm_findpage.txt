@@ -1,0 +1,8 @@
+simulation safe=true reasons=[]
+table notes model=memory.noteRow package=internal/memory soft_delete=false source=internal/memory/store.go:36 doc=""
+table notes column {"name":"id","field":"ID","type":"bigint","go_type":"int64","primary_key":true,"auto_increment":true}
+port ports.NoteStore.Find tables notes: SELECT
+port ports.Notes.Note tables -
+usecase Notes.Note step 0 call NoteStore.Find tables notes: SELECT
+endpoint NoteHandler.GetNote simulable=true responses 200[] 400[invalid_input] 401[invalid_api_key] 404[note_not_found] 429[rate_limited] 500[internal_error] 503[timeout]
+endpoint NoteHandler.GetNote step 2 call NoteStore.Find tables notes: SELECT

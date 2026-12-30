@@ -15,6 +15,7 @@ gosec G115 contrib/grpcdovela/convert.go # nanos of google.protobuf.Timestamp is
 gosec G115 contrib/grpcdovela/json.go # nanos of google.protobuf.Timestamp is an int32 field: its value fits.
 gosec G115 contrib/grpcdovela/grpcdovela.go # MaxConcurrentStreams is clamped to 1<<31-1 before the conversion.
 gosec G115 contrib/grpcdovela/describe.go # oneof indexes count the fields of one message, far below 2^31.
+gosec G115 contrib/grpcdovela/events.go # codes.Code to the int32 of a status: the callers pass constants of package codes.
 gosec G115 contrib/sqldovela/internal/dialect/dialect.go # the bits of a hash become the key of an advisory lock: any value will do.
 gosec G115 schedule/cron.go # a remainder of a division by a positive time.Duration: it is smaller, so it fits.
 
@@ -41,7 +42,10 @@ gosec G304 internal/config/config.go # reads dovela.json of the project.
 gosec G304 internal/codegen/codegen.go # compares generated files with those on disk.
 gosec G304 internal/apicheck/apicheck.go # reads the API snapshot of the repository.
 gosec G304 internal/analyzer/analyzer.go # reads the sources of the project being analyzed.
+gosec G304 internal/analyzer/gormnaming.go # reads the sources of the project being analyzed.
+gosec G304 internal/schematest/schematest.go # support of the tests: reads a schema kept in the repository.
 gosec G304 contrib/redisdovela/internal/redisopt/redisopt.go # reads REDIS_CA_FILE, a path set by the operator.
+gosec G304 contrib/grpcdovela/clientca.go # reads the client CA file, a path set by the operator; only a regular file, up to a size limit.
 gosec G301 internal/codegen/codegen.go # source directories of the project: 0755 like any checkout.
 gosec G301 internal/scaffold/scaffold.go # directories of a new project: 0755.
 gosec G301 internal/testmod/testmod.go # temporary modules of the tests.

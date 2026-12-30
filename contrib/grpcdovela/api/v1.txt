@@ -1,7 +1,10 @@
 # Exported API of Dovela. Lines may be added, never removed or changed.
 # Regenerate after an addition with: go test -run TestAPICompatibility -update
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ClientCAFile string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.ClientCAReload time.Duration
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.DecodeMemoryBytes int64
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Events bool
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Files bool
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxConcurrentStreams int
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxMessageBytes int
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.MaxMessageElements int
@@ -13,6 +16,7 @@ github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Reflection *b
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.Service string
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.TLSCertFile string
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.TLSKeyFile string
+github.com/LautaroTiamat/dovela/contrib/grpcdovela: field Settings.WriteTimeout time.Duration
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: func New(Settings, ...Option) (*Transport, error)
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: func Proto(*github.com/LautaroTiamat/dovela.Server, Settings) (string, error)
 github.com/LautaroTiamat/dovela/contrib/grpcdovela: func Setup(*github.com/LautaroTiamat/dovela.Service, Settings, ...Option) (*Transport, error)

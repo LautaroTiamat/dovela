@@ -35,6 +35,23 @@ type Config struct {
 	Database   Database   `json:"database,omitzero"`
 	Resilience Resilience `json:"resilience,omitzero"`
 	HTTP       HTTP       `json:"http,omitzero"`
+	Schemas    Schemas    `json:"schemas,omitzero"`
+}
+
+// Schemas tunes the schemas of the documentation. It never changes what the
+// service sends.
+type Schemas struct {
+	// ResponseRequired lists as required, in the struct types that are only
+	// sent in responses, every property that encoding/json always writes.
+	ResponseRequired bool `json:"responseRequired,omitempty"`
+	// ResponseNullable says, in the same types, exactly which properties
+	// can be null: a nil slice or map is sent as null.
+	ResponseNullable bool `json:"responseNullable,omitempty"`
+	// ErrorExamples writes, in the OpenAPI document, an example of every
+	// error code of each problem response, and lists in the error catalog
+	// the names of the extension members that the code sets on each error.
+	// The values of the members are never recorded.
+	ErrorExamples bool `json:"errorExamples,omitempty"`
 }
 
 // HTTP tunes what the docs say about the HTTP settings of the deployment.

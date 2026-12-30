@@ -414,7 +414,15 @@ func TestDocsMaskedCSRF(t *testing.T) {
 			t.Errorf("a masked token was rejected: %s", w.Body)
 		}
 	}
-	w := c.do("POST", "/_dovela/api/simulate/items.get", nil, map[string]string{"X-Dovela-CSRF": a[:len(a)-2] + "AA", "Sec-Fetch-Site": "same-origin"})
+	// Another first character: its six bits are all part of the token, so
+	// the tampered one always differs. (The last characters also carry bits
+	// that are not, and replacing them left the token as it was once in
+	// 1024 runs.)
+	first := "A"
+	if a[0] == 'A' {
+		first = "B"
+	}
+	w := c.do("POST", "/_dovela/api/simulate/items.get", nil, map[string]string{"X-Dovela-CSRF": first + a[1:], "Sec-Fetch-Site": "same-origin"})
 	if w.Code != http.StatusForbidden {
 		t.Errorf("a tampered token was accepted: %d", w.Code)
 	}

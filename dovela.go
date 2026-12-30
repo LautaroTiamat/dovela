@@ -42,7 +42,7 @@ import (
 
 // Version is the version of this Dovela module. Generated code records the
 // generator version separately in the manifest.
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 // App is what generated code hands to New.
 type App struct {
@@ -68,6 +68,10 @@ type Route struct {
 	// Scopes are the scopes a bearer token, or a named API key that has
 	// scopes, must grant, all of them (//dovela:scope).
 	Scopes []string
+	// AnyScopes are scopes of which a bearer token, or a named API key that
+	// has scopes, must grant at least one, in addition to every one of
+	// Scopes (//dovela:anyscope). Empty means no such requirement.
+	AnyScopes []string
 	// Handle binds the input, calls the handler and writes the response.
 	// Returned errors are rendered as RFC 9457 problem details.
 	Handle func(w http.ResponseWriter, r *http.Request) error
@@ -123,9 +127,17 @@ type Server struct {
 	// limit per caller (nil when off), and when a failure of the shared rate
 	// limiter was last logged.
 	breakers      *resil.Set
-	streams       streamSet // the event streams open (events.go)
+	streams       streamSet      // the event streams open (events.go)
+	invoked       invokedStreams // the ones of InvokeStream (transport_stream.go)
+	binaryWarned  sync.Once      // that binary messages cannot be received (sockets.go)
 	callerGate    *limitGate
 	limiterWarned atomic.Int64
+
+	// The buckets of the rate limits of endpoints, by address and by caller,
+	// and of WithCallerRateLimits (endpointrates.go), each nil when nothing
+	// uses it; and when an invalid limit of a caller was last logged.
+	endpointIP, endpointCallers, callerTable *limitTable
+	callerLimitWarned                        atomic.Int64
 
 	// Idempotency: when a failure of the store was last logged, the failures
 	// not logged since then, and whether the store is failing (idempotency.go).
@@ -144,6 +156,9 @@ type Server struct {
 	keyFiles    *keyReloader
 	revocations *revocationList
 	certs       *certReloader
+	// clientCAs are the authorities of client certificates (tls.go, mtls.go);
+	// nil without HTTP_TLS_CLIENT_CA_FILE.
+	clientCAs *caReloader
 	// scopedRoutes: some route requires scopes (//dovela:scope).
 	scopedRoutes bool
 
@@ -157,6 +172,22 @@ type Server struct {
 	// the request bodies it reads (nil without one).
 	mem    memoryPlan
 	bodies *bodyBudget
+	// Compression of responses (response.go): the compressors, and the
+	// routes that read cookies; nil without HTTP_COMPRESSION.
+	gzip         *gzipPool
+	cookieRoutes map[string]bool
+	// gzipHeld is the room that compressed copies hold in the body budget.
+	gzipHeld atomic.Int64
+	// The share of the body budget that the routes with extended limits take
+	// their room from as well (bodyshare.go); nil without such a route or
+	// without a budget.
+	extendedBodies *bodyBudget
+	// The share of the WebSockets when there is none for those routes
+	// (socketturns.go); nil without a budget.
+	socketBodies *bodyBudget
+	// The requests each client holds (clientlimits.go); nil without
+	// HTTP_MAX_IN_FLIGHT_PER_CLIENT.
+	clients *clientGauge
 
 	// The operations catalog (Operations), built on first use.
 	opsOnce sync.Once
@@ -182,6 +213,7 @@ func New(app App, opts ...Option) (*Server, error) {
 	if err := checkKeyLists(&s); err != nil {
 		s.errs = append(s.errs, err)
 	}
+	s.checkIdempotencyCap()
 	if err := errors.Join(s.errs...); err != nil {
 		return nil, err
 	}
@@ -197,6 +229,9 @@ func New(app App, opts ...Option) (*Server, error) {
 			return nil, err
 		}
 	}
+	if err := srv.loadClientCA(); err != nil {
+		return nil, err
+	}
 	srv.corsHeaders = corsAllowHeaders(m)
 	srv.corsExpose = corsExposeHeaders(m)
 	if s.idempotency != nil {
@@ -205,9 +240,20 @@ func New(app App, opts ...Option) (*Server, error) {
 	}
 	srv.breakers = srv.newBreakers()
 	srv.callerGate = srv.newLimitGate(s.callerRate, s.callerBurst, "caller:")
+	if s.callerLimits != nil {
+		// Every caller has a valid credential: all may reach the shared limiter.
+		srv.callerTable = newLimitTable("caller rate limits", false)
+	}
 	srv.mem = s.planMemory()
 	if srv.mem.body > 0 {
 		srv.bodies = newBodyBudget(srv.mem.body)
+		srv.socketBodies = newBodyBudget(srv.mem.body / 2)
+	}
+	if err := srv.planEndpointBodies(m); err != nil {
+		return nil, err
+	}
+	if s.maxInFlightPerClient > 0 {
+		srv.clients = newClientGauge()
 	}
 	if s.maxConnections == 0 && srv.mem.conns > 0 {
 		// The guard chose the cap on connections: event streams and
@@ -216,6 +262,12 @@ func New(app App, opts ...Option) (*Server, error) {
 			srv.settings.streams.max = room
 		}
 	}
+	if err := srv.checkMemoryCover(); err != nil {
+		return nil, err
+	}
+	if err := srv.planResponses(); err != nil {
+		return nil, err
+	}
 
 	header := m.Security.APIKeyHeader
 	if header == "" {
@@ -223,6 +275,7 @@ func New(app App, opts ...Option) (*Server, error) {
 	}
 	srv.apiKeyHeader = header
 	routes := http.NewServeMux()
+	routed := make(map[string]bool, len(app.Routes))
 	for i := range app.Routes {
 		r := app.Routes[i]
 		if r.Handle == nil {
@@ -235,9 +288,17 @@ func New(app App, opts ...Option) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := register(routes, r.Method+" "+r.Path, srv.adapt(r, auth)); err != nil {
+		ro, err := srv.routeOptions(r)
+		if err != nil {
+			return nil, err
+		}
+		routed[r.ID] = true
+		if err := register(routes, r.Method+" "+r.Path, srv.adapt(r, auth, ro)); err != nil {
 			return nil, fmt.Errorf("dovela: route %s: %w", r.ID, err)
 		}
+	}
+	if err := srv.checkUnrouted(routed); err != nil {
+		return nil, err
 	}
 	// What no route takes gets a problem document like every other error, not
 	// the plain text of net/http.
@@ -284,6 +345,7 @@ func New(app App, opts ...Option) (*Server, error) {
 			ReadRoles:       s.docs.ReadRoles,
 			SendRoles:       s.docs.SendRoles,
 			SimulateRoles:   s.docs.SimulateRoles,
+			SimulateAsRoles: s.docs.SimulateAsRoles,
 			DeadLetters:     dead,
 			DeadLetterRoles: s.docs.DeadLetterRoles,
 			Tasks:           tasks,
@@ -347,19 +409,17 @@ func (s *Server) httpServer(ctx context.Context) *http.Server {
 		// HTTP/2 (over TLS): fewer concurrent streams per connection than
 		// net/http allows by default, so one connection cannot hold a
 		// large share of the server.
-		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: maxHTTP2Streams},
+		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: s.settings.h2Streams},
 		ErrorLog:    slog.NewLogLogger(s.settings.logger.Handler(), slog.LevelWarn),
 		BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
 	if s.certs != nil {
 		hs.TLSConfig = s.tlsConfig()
 	}
+	s.protocols(hs)
 	s.streams.shutdown(hs)
 	return hs
 }
-
-// maxHTTP2Streams caps the concurrent requests of one HTTP/2 connection.
-const maxHTTP2Streams = 100
 
 func (s *Server) serve(ctx context.Context, addr string, listen func() (net.Listener, error)) error {
 	if r := s.revocations; r != nil {
@@ -377,9 +437,11 @@ func (s *Server) serve(ctx context.Context, addr string, listen func() (net.List
 	var limit *limitListener
 	if n := s.mem.conns; n > 0 {
 		limit = newLimitListener(n)
+		limit.drainFrom(s.settings.drainAt)
 		hs.ConnState = limit.connState
 		hs.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
 	}
+	s.trackConnTrust(hs)
 	hs.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		running.Add(1)
 		defer running.Add(-1)
@@ -389,6 +451,7 @@ func (s *Server) serve(ctx context.Context, addr string, listen func() (net.List
 				limit.serving(c, 1)
 				defer limit.serving(c, -1)
 			}
+			limit.mark(w, r)
 		}
 		s.handler.ServeHTTP(w, r)
 	})
@@ -501,6 +564,7 @@ const closeWait = 3 * time.Second
 // closed, which cancels their requests, and their handlers get closeWait to
 // return: they may be using what Service.OnStop is about to close.
 func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.Int64) error {
+	s.invoked.stop()
 	err := hs.Shutdown(ctx)
 	// hs knows nothing of the connections that are now WebSockets, which are
 	// saying goodbye.
@@ -524,7 +588,7 @@ func (s *Server) stopHTTP(ctx context.Context, hs *http.Server, running *atomic.
 
 // adapt wraps a generated route with authentication, the handler timeout and
 // error rendering.
-func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
+func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handler {
 	conditional := s.conditionalGET(r)
 	streaming, socket := s.streaming(r)
 	// A WebSocket whose handshake reads cookies (cookie:"name" or the whole
@@ -537,7 +601,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 	if ep, ok := s.manifest.Endpoint(r.ID); ok && len(ep.FileTypes) > 0 {
 		file = &fileServing{limit: s.settings.maxFileBytes, srv: s}
 	}
-	if h := s.idempotentHandle(r); h != nil && !streaming {
+	if h := s.idempotentHandle(r, opts); h != nil && !streaming {
 		r.Handle = h
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -545,6 +609,19 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			w = m.ResponseWriter // a route took the request
 		}
 		setRoute(req, r.ID, r.Path)
+		if ri := info(req.Context()); ri != nil {
+			// From here on the request has the options of its route: its
+			// body is read under the limit of the endpoint.
+			ri.opts = opts
+			if ri.body != nil {
+				if opts.limits.body > 0 {
+					ri.body.limit = opts.limits.body
+				}
+				if opts.limits.extended {
+					ri.body.share = s.extendedBodies
+				}
+			}
+		}
 		if sim.IsSimulation(req.Context()) && sim.Target(req.Context()) != r.ID {
 			// The simulated URL leads to a route other than the endpoint that
 			// was checked to be simulable: never run it, with authentication
@@ -558,6 +635,22 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			// one asked for.
 			s.writeError(w, req, errNotFound)
 			return
+		}
+		// Before anything that the route itself answers, so that every one
+		// of its responses carries the dates, errors included.
+		opts.lifecycle.set(w.Header())
+		// Order: the headers that every answer of the route carries are set
+		// above this line, so that the 429 of the limit has them too.
+		if !s.limitEndpointIP(w, req, opts) {
+			return
+		}
+		if inv := invocationOf(req.Context()); inv != nil && inv.refused != nil {
+			s.writeError(w, req, inv.refused)
+			return
+		}
+		var ends uint64 // see admitStream
+		if streaming {
+			ends = s.streams.ends.Load()
 		}
 		if socket {
 			opened, err := s.handshake(w, req, auth, cookieSocket)
@@ -579,19 +672,26 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 			if ri != nil {
 				ri.scheme, ri.subject = p.Scheme, p.Subject
 			}
-			if !s.limitCaller(w, req, p) {
+			if !s.limitCaller(w, req, p) || !s.limitEndpointCaller(w, req, opts, p) {
 				return
 			}
 			ctx = ContextWithPrincipal(ctx, p)
 		}
 		if streaming {
-			s.streamHandler(w, req.WithContext(ctx), r, auth)
+			s.streamHandler(w, req.WithContext(ctx), r, auth, ends)
 			return
 		}
+		release, ok := s.enterClient(ctx, w, req)
+		if !ok {
+			return
+		}
+		defer release()
 		if file != nil {
 			ctx = withFileServing(ctx, file)
 		}
-		ctx, cancel := context.WithTimeout(ctx, s.settings.timeouts.Handler)
+		restore := s.applyTimeouts(w, req, opts)
+		defer restore()
+		ctx, cancel := context.WithTimeout(ctx, s.handlerTimeout(opts))
 		defer cancel()
 		req = req.WithContext(ctx)
 		if conditional {
@@ -605,6 +705,7 @@ func (s *Server) adapt(r Route, auth *routeAuth) http.Handler {
 				s.settings.logger.ErrorContext(req.Context(), "dovela: handler failed after writing the response", "route", r.ID, "error", err, "request_id", RequestID(req.Context()))
 				return
 			}
+			restore() // before the answer is written, not only once it was
 			s.writeError(w, req, err)
 		}
 	})

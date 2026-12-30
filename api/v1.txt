@@ -76,11 +76,14 @@ github.com/LautaroTiamat/dovela/live: field Message.ID string
 github.com/LautaroTiamat/dovela/live: field Message.Key string
 github.com/LautaroTiamat/dovela/live: field Message.Name string
 github.com/LautaroTiamat/dovela/live: field Message.Topic string
+github.com/LautaroTiamat/dovela/live: field Socket.Concurrency int
 github.com/LautaroTiamat/dovela/live: field Socket.Events Events[Out]
 github.com/LautaroTiamat/dovela/live: field Socket.Receive func(ctx context.Context, in In) error
+github.com/LautaroTiamat/dovela/live: field Socket.ReceiveBinary func(ctx context.Context, message []byte) error
 github.com/LautaroTiamat/dovela/live: func Map[A any, B any](Events[A], func(A) B) Events[B]
 github.com/LautaroTiamat/dovela/live: func NewHub[T any](...Option) *Hub[T]
 github.com/LautaroTiamat/dovela/live: func WithBroadcaster(Broadcaster) Option
+github.com/LautaroTiamat/dovela/live: func WithDedupWindow(int) Option
 github.com/LautaroTiamat/dovela/live: func WithHistory(int) Option
 github.com/LautaroTiamat/dovela/live: func WithLogger(*log/slog.Logger) Option
 github.com/LautaroTiamat/dovela/live: method (*Hub) Close() error
@@ -111,6 +114,9 @@ github.com/LautaroTiamat/dovela/page: field Window.Items []T
 github.com/LautaroTiamat/dovela/page: field Window.Next string
 github.com/LautaroTiamat/dovela/page: func DecodeCursor(string, string, ...any) error
 github.com/LautaroTiamat/dovela/page: func EncodeCursor(string, ...any) (string, error)
+github.com/LautaroTiamat/dovela/page: func NewSealer(...[]byte) (*Sealer, error)
+github.com/LautaroTiamat/dovela/page: method (*Sealer) Open(string, string) (string, error)
+github.com/LautaroTiamat/dovela/page: method (*Sealer) Seal(string, string) (string, error)
 github.com/LautaroTiamat/dovela/page: method (After) Normalize(int, int) After
 github.com/LautaroTiamat/dovela/page: method (Request) Normalize(int, int) Request
 github.com/LautaroTiamat/dovela/page: method (Request) Offset() int
@@ -118,6 +124,7 @@ github.com/LautaroTiamat/dovela/page: method (Result) Pages() int
 github.com/LautaroTiamat/dovela/page: type After struct
 github.com/LautaroTiamat/dovela/page: type Request struct
 github.com/LautaroTiamat/dovela/page: type Result[T any] struct
+github.com/LautaroTiamat/dovela/page: type Sealer struct
 github.com/LautaroTiamat/dovela/page: type Window[T any] struct
 github.com/LautaroTiamat/dovela/page: var ErrInvalidCursor *github.com/LautaroTiamat/dovela/fault.Error
 github.com/LautaroTiamat/dovela/rt: const Generation untyped int
@@ -126,19 +133,30 @@ github.com/LautaroTiamat/dovela/rt: embedded (Float) ~float32 | ~float64
 github.com/LautaroTiamat/dovela/rt: embedded (Integer) ~int | ~int8 | ~int16 | ~int32 | ~int64
 github.com/LautaroTiamat/dovela/rt: embedded (Number) Integer | Unsigned | Float
 github.com/LautaroTiamat/dovela/rt: embedded (Unsigned) ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
+github.com/LautaroTiamat/dovela/rt: func Alnum(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func Alpha(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func CircuitStart(context.Context, string) (Circuit, error)
 github.com/LautaroTiamat/dovela/rt: func Cookie(*Violations, *net/http.Request, string) (string, bool)
+github.com/LautaroTiamat/dovela/rt: func Date(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func DecodeJSON(*net/http.Request, any) error
 github.com/LautaroTiamat/dovela/rt: func DecodeMessage(*net/http.Request, []byte, any) error
 github.com/LautaroTiamat/dovela/rt: func Email(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Field(string, string) string
+github.com/LautaroTiamat/dovela/rt: func Gt[T Number](*Violations, string, T, T)
+github.com/LautaroTiamat/dovela/rt: func HeaderValues(net/http.Header, string, int) ([]string, int)
+github.com/LautaroTiamat/dovela/rt: func Hostname(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IP(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IPv4(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func IPv6(*Violations, string, string)
 github.com/LautaroTiamat/dovela/rt: func Index(string, int) string
 github.com/LautaroTiamat/dovela/rt: func Key[K comparable](string, K) string
 github.com/LautaroTiamat/dovela/rt: func Len(*Violations, string, string, int)
 github.com/LautaroTiamat/dovela/rt: func LenItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func Lookup(net/url.Values, string) (string, bool)
+github.com/LautaroTiamat/dovela/rt: func Lt[T Number](*Violations, string, T, T)
 github.com/LautaroTiamat/dovela/rt: func MaxItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func MaxLen(*Violations, string, string, int)
+github.com/LautaroTiamat/dovela/rt: func MaxUTF16(*Violations, string, string, int)
 github.com/LautaroTiamat/dovela/rt: func Max[T Number](*Violations, string, T, T)
 github.com/LautaroTiamat/dovela/rt: func MinItems(*Violations, string, int, int)
 github.com/LautaroTiamat/dovela/rt: func MinLen(*Violations, string, string, int)
@@ -146,22 +164,31 @@ github.com/LautaroTiamat/dovela/rt: func Min[T Number](*Violations, string, T, T
 github.com/LautaroTiamat/dovela/rt: func NewViolations(*net/http.Request) *Violations
 github.com/LautaroTiamat/dovela/rt: func OneOf[T comparable](*Violations, string, T, ...T)
 github.com/LautaroTiamat/dovela/rt: func ParseBool[T ~bool](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseDate(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseFloat[T Float](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseInt[T Integer](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func ParseString[T ~string](*Violations, string, string, *T) bool
+github.com/LautaroTiamat/dovela/rt: func ParseText(*Violations, string, string, encoding.TextUnmarshaler) bool
 github.com/LautaroTiamat/dovela/rt: func ParseTime(*Violations, string, string, *time.Time) bool
 github.com/LautaroTiamat/dovela/rt: func ParseUint[T Unsigned](*Violations, string, string, *T) bool
 github.com/LautaroTiamat/dovela/rt: func Pattern(*Violations, string, string, *regexp.Regexp)
 github.com/LautaroTiamat/dovela/rt: func RequiredLen(*Violations, string, int)
 github.com/LautaroTiamat/dovela/rt: func Required[T comparable](*Violations, string, T)
+github.com/LautaroTiamat/dovela/rt: func SplitValues(net/url.Values, string, string, int) ([]string, int)
 github.com/LautaroTiamat/dovela/rt: func URL(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func UUID(*Violations, string, string)
+github.com/LautaroTiamat/dovela/rt: func Unique[T comparable](*Violations, string, []T)
 github.com/LautaroTiamat/dovela/rt: func Values(net/url.Values, string) []string
 github.com/LautaroTiamat/dovela/rt: func WriteEmpty(net/http.ResponseWriter, int) error
 github.com/LautaroTiamat/dovela/rt: func WriteJSON(net/http.ResponseWriter, int, any) error
 github.com/LautaroTiamat/dovela/rt: func WriteResponse(net/http.ResponseWriter, int, int, net/http.Header, any) error
+github.com/LautaroTiamat/dovela/rt: func WriteResponseAs(net/http.ResponseWriter, string, int, int, net/http.Header, any) error
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Add(string, string, string)
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Elem() *Violations
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Err() error
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Full() bool
 github.com/LautaroTiamat/dovela/rt: method (*Violations) Len() int
+github.com/LautaroTiamat/dovela/rt: method (*Violations) Take(*Violations, string)
 github.com/LautaroTiamat/dovela/rt: method (Circuit) End(context.Context, error)
 github.com/LautaroTiamat/dovela/rt: type Circuit struct
 github.com/LautaroTiamat/dovela/rt: type EnforceGeneration uint
@@ -333,6 +360,7 @@ github.com/LautaroTiamat/dovela/trace: type Span struct
 github.com/LautaroTiamat/dovela/trace: type SpanData struct
 github.com/LautaroTiamat/dovela/trace: type SpanInfo struct
 github.com/LautaroTiamat/dovela: const Version untyped string
+github.com/LautaroTiamat/dovela: embedded (WebSocketBinaryConn) WebSocketConn
 github.com/LautaroTiamat/dovela: field App.Manifest []byte
 github.com/LautaroTiamat/dovela: field App.OpenAPI []byte
 github.com/LautaroTiamat/dovela: field App.Routes []Route
@@ -353,6 +381,7 @@ github.com/LautaroTiamat/dovela: field AuditEvent.Reason string
 github.com/LautaroTiamat/dovela: field AuditEvent.RequestID string
 github.com/LautaroTiamat/dovela: field AuditEvent.Route string
 github.com/LautaroTiamat/dovela: field AuditEvent.Scheme string
+github.com/LautaroTiamat/dovela: field AuditEvent.SimulatedAs string
 github.com/LautaroTiamat/dovela: field AuditEvent.Status int
 github.com/LautaroTiamat/dovela: field AuditEvent.Task string
 github.com/LautaroTiamat/dovela: field AuditEvent.Time time.Time
@@ -364,14 +393,18 @@ github.com/LautaroTiamat/dovela: field BreakerSettings.FailureRatio float64
 github.com/LautaroTiamat/dovela: field BreakerSettings.HalfOpenCalls int
 github.com/LautaroTiamat/dovela: field BreakerSettings.MinCalls int
 github.com/LautaroTiamat/dovela: field BreakerSettings.OpenFor time.Duration
+github.com/LautaroTiamat/dovela: field BreakerSettings.Ports string
 github.com/LautaroTiamat/dovela: field BreakerSettings.Window time.Duration
 github.com/LautaroTiamat/dovela: field Call.Body []byte
+github.com/LautaroTiamat/dovela: field Call.FileSink func(header net/http.Header, f File) error
 github.com/LautaroTiamat/dovela: field Call.Header net/http.Header
 github.com/LautaroTiamat/dovela: field Call.Operation string
 github.com/LautaroTiamat/dovela: field Call.Path map[string]string
 github.com/LautaroTiamat/dovela: field Call.Query net/url.Values
 github.com/LautaroTiamat/dovela: field Call.RemoteAddr string
 github.com/LautaroTiamat/dovela: field Call.Transport string
+github.com/LautaroTiamat/dovela: field Call.Upload *Upload
+github.com/LautaroTiamat/dovela: field Call.UploadBody io.Reader
 github.com/LautaroTiamat/dovela: field CircuitEvent.Calls int
 github.com/LautaroTiamat/dovela: field CircuitEvent.Failures int
 github.com/LautaroTiamat/dovela: field CircuitEvent.From string
@@ -402,39 +435,66 @@ github.com/LautaroTiamat/dovela: field DocsSettings.Language string
 github.com/LautaroTiamat/dovela: field DocsSettings.Prefix string
 github.com/LautaroTiamat/dovela: field DocsSettings.ReadRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SendRoles []string
+github.com/LautaroTiamat/dovela: field DocsSettings.SimulateAsRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.SimulateRoles []string
 github.com/LautaroTiamat/dovela: field DocsSettings.Simulation *bool
 github.com/LautaroTiamat/dovela: field DocsSettings.TaskRoles []string
+github.com/LautaroTiamat/dovela: field EventSink.Event func(ctx context.Context, e github.com/LautaroTiamat/dovela/live.Event[encoding/json.RawMessage]) error
+github.com/LautaroTiamat/dovela: field EventSink.Start func(header net/http.Header) error
 github.com/LautaroTiamat/dovela: field File.ContentType string
 github.com/LautaroTiamat/dovela: field File.Data []byte
 github.com/LautaroTiamat/dovela: field File.Inline bool
 github.com/LautaroTiamat/dovela: field File.Name string
 github.com/LautaroTiamat/dovela: field HTTPSettings.AllowedHosts []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.BodyMemory int64
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSMaxAge time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOriginPatterns []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.CORSOrigins []string
+github.com/LautaroTiamat/dovela: field HTTPSettings.CORSPrivateNetwork bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitBurst int
 github.com/LautaroTiamat/dovela: field HTTPSettings.CallerRateLimitRPS float64
+github.com/LautaroTiamat/dovela: field HTTPSettings.ClientIPHeader string
+github.com/LautaroTiamat/dovela: field HTTPSettings.Compression bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.CompressionMinBytes int
+github.com/LautaroTiamat/dovela: field HTTPSettings.ConnectionsDrainAt int
+github.com/LautaroTiamat/dovela: field HTTPSettings.EndpointRateLimits *bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.H2C bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.H2MaxConcurrentStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Idempotency bool
+github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyMaxBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdempotencyTTL time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.IdleTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxBodyBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxConnections int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxFileBytes int64
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxHeaderBytes int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlight int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxInFlightPerClient int
+github.com/LautaroTiamat/dovela: field HTTPSettings.MaxResponseBytes int64
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreams int
 github.com/LautaroTiamat/dovela: field HTTPSettings.MaxStreamsPerClient int
 github.com/LautaroTiamat/dovela: field HTTPSettings.Port int
 github.com/LautaroTiamat/dovela: field HTTPSettings.QueueTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitBurst int
+github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitIPv6Prefix int
 github.com/LautaroTiamat/dovela: field HTTPSettings.RateLimitRPS float64
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadHeaderTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.ReadTimeout time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyCache time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ReadyTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.RequestTimeout time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.ResponseBudget bool
 github.com/LautaroTiamat/dovela: field HTTPSettings.ShutdownTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.SocketBuffer int
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamHeartbeat time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamMaxDuration time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamPendingBytes int
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamRecheck time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamWriteTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSCertFile string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientAuth string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientCAFile string
+github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientCAReload time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSKeyFile string
 github.com/LautaroTiamat/dovela: field HTTPSettings.TrustedProxies []string
 github.com/LautaroTiamat/dovela: field HTTPSettings.WriteTimeout time.Duration
@@ -461,6 +521,7 @@ github.com/LautaroTiamat/dovela: field Observer.RequestStart func(r *net/http.Re
 github.com/LautaroTiamat/dovela: field Observer.Spans *github.com/LautaroTiamat/dovela/trace.Hooks
 github.com/LautaroTiamat/dovela: field Observer.StreamEnd func(ctx context.Context, e StreamEvent)
 github.com/LautaroTiamat/dovela: field Observer.StreamStart func(ctx context.Context, e StreamEvent)
+github.com/LautaroTiamat/dovela: field Operation.AnyScopes []string
 github.com/LautaroTiamat/dovela: field Operation.Body *Schema
 github.com/LautaroTiamat/dovela: field Operation.Deprecated bool
 github.com/LautaroTiamat/dovela: field Operation.Description string
@@ -520,6 +581,8 @@ github.com/LautaroTiamat/dovela: field Response.Status int
 github.com/LautaroTiamat/dovela: field Result.Body []byte
 github.com/LautaroTiamat/dovela: field Result.Header net/http.Header
 github.com/LautaroTiamat/dovela: field Result.Status int
+github.com/LautaroTiamat/dovela: field Result.StreamEnd string
+github.com/LautaroTiamat/dovela: field Route.AnyScopes []string
 github.com/LautaroTiamat/dovela: field Route.Handle func(w net/http.ResponseWriter, r *net/http.Request) error
 github.com/LautaroTiamat/dovela: field Route.ID string
 github.com/LautaroTiamat/dovela: field Route.Method string
@@ -589,10 +652,12 @@ github.com/LautaroTiamat/dovela: field Upload.Data []byte
 github.com/LautaroTiamat/dovela: field Upload.Name string
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageBurst int
 github.com/LautaroTiamat/dovela: field WebSocketOptions.MessageRate float64
+github.com/LautaroTiamat/dovela: func ClientCertificate(context.Context) *crypto/x509.Certificate
 github.com/LautaroTiamat/dovela: func ClientIP(context.Context) string
 github.com/LautaroTiamat/dovela: func ContextWithPrincipal(context.Context, Principal) context.Context
 github.com/LautaroTiamat/dovela: func DefaultSettings() Settings
 github.com/LautaroTiamat/dovela: func LoadSettings() (Settings, error)
+github.com/LautaroTiamat/dovela: func LogAttrs(context.Context, ...log/slog.Attr)
 github.com/LautaroTiamat/dovela: func Memory() MemoryStats
 github.com/LautaroTiamat/dovela: func New(App, ...Option) (*Server, error)
 github.com/LautaroTiamat/dovela: func NewMemoryDocsStore() DocsStore
@@ -610,6 +675,7 @@ github.com/LautaroTiamat/dovela: func UserAgent(context.Context) string
 github.com/LautaroTiamat/dovela: func WithAPIKeyRevocations(APIKeyRevocations, time.Duration) Option
 github.com/LautaroTiamat/dovela: func WithAuditSink(func(ctx context.Context, e AuditEvent)) Option
 github.com/LautaroTiamat/dovela: func WithBearer(TokenVerifier) Option
+github.com/LautaroTiamat/dovela: func WithCallerRateLimits(func(ctx context.Context, p Principal) (limit RateLimit, ok bool)) Option
 github.com/LautaroTiamat/dovela: func WithDeadLetters(DeadLetterAdmin) Option
 github.com/LautaroTiamat/dovela: func WithDocsSignIn(DocsSignIn) Option
 github.com/LautaroTiamat/dovela: func WithDocsStore(DocsStore) Option
@@ -628,8 +694,10 @@ github.com/LautaroTiamat/dovela: method (*Result) OK() bool
 github.com/LautaroTiamat/dovela: method (*Result) Problem() *Problem
 github.com/LautaroTiamat/dovela: method (*Server) App() AppInfo
 github.com/LautaroTiamat/dovela: method (*Server) Context(context.Context) context.Context
+github.com/LautaroTiamat/dovela: method (*Server) EndStreams(string) int
 github.com/LautaroTiamat/dovela: method (*Server) Handler() net/http.Handler
 github.com/LautaroTiamat/dovela: method (*Server) Invoke(context.Context, Call) (*Result, error)
+github.com/LautaroTiamat/dovela: method (*Server) InvokeStream(context.Context, Call, EventSink) (*Result, error)
 github.com/LautaroTiamat/dovela: method (*Server) ListenAndServe(context.Context, string) error
 github.com/LautaroTiamat/dovela: method (*Server) Operation(string) (Operation, bool)
 github.com/LautaroTiamat/dovela: method (*Server) Operations() []Operation
@@ -672,6 +740,11 @@ github.com/LautaroTiamat/dovela: method (TaskRun) Key() string
 github.com/LautaroTiamat/dovela: method (Transport) Name() string
 github.com/LautaroTiamat/dovela: method (Transport) Serve(context.Context, *Server) error
 github.com/LautaroTiamat/dovela: method (Transport) Shutdown(context.Context) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Close(int, string) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Ping(context.Context) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Read(context.Context) ([]byte, error)
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) ReadMessage(context.Context) ([]byte, bool, error)
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Write(context.Context, []byte) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Close(int, string) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Ping(context.Context) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Read(context.Context) ([]byte, error)
@@ -692,6 +765,7 @@ github.com/LautaroTiamat/dovela: type DocsReader struct
 github.com/LautaroTiamat/dovela: type DocsSettings struct
 github.com/LautaroTiamat/dovela: type DocsSignIn interface
 github.com/LautaroTiamat/dovela: type DocsStore interface
+github.com/LautaroTiamat/dovela: type EventSink struct
 github.com/LautaroTiamat/dovela: type File struct
 github.com/LautaroTiamat/dovela: type HTTPSettings struct
 github.com/LautaroTiamat/dovela: type IdempotencyEntry struct
@@ -726,6 +800,7 @@ github.com/LautaroTiamat/dovela: type TaskRun struct
 github.com/LautaroTiamat/dovela: type TokenVerifier func(ctx context.Context, token string) (Principal, error)
 github.com/LautaroTiamat/dovela: type Transport interface
 github.com/LautaroTiamat/dovela: type Upload struct
+github.com/LautaroTiamat/dovela: type WebSocketBinaryConn interface
 github.com/LautaroTiamat/dovela: type WebSocketConn interface
 github.com/LautaroTiamat/dovela: type WebSocketOptions struct
 github.com/LautaroTiamat/dovela: type WebSocketUpgrader interface

@@ -2,8 +2,13 @@ package codegen
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,10 +23,118 @@ type generator struct {
 	pkgName    string
 	decorators map[*types.Named]string
 	routeFuncs []string
+	// refused are the reasons why the generated package could not compile
+	// (DOV140), from every file.
+	refused []analyzer.Diagnostic
+
+	// avoid are the names that no package gets in the file being rendered
+	// (see settled).
+	avoid map[string]bool
+}
+
+// imports returns the empty import set of a generated file.
+func (g *generator) imports() *imports {
+	im := newImports(g.res.OutPkg)
+	im.avoid = g.avoid
+	return im
+}
+
+// shadowed is the error of a rendered file in which a package has the name of
+// a predeclared identifier that the file also uses: with package make
+// imported, make([]T, 0, n) does not compile.
+type shadowed struct{ names []string }
+
+func (e *shadowed) Error() string {
+	return "internal error: packages named like predeclared identifiers that the generated code uses: " + strings.Join(e.names, ", ")
+}
+
+// settled renders a file again, with other names for those packages, until
+// none shadows a predeclared identifier that the file uses. The list of
+// reserved names holds the locals of generated code, and only a few of the
+// predeclared identifiers: adding one there would rename the package in the
+// code of every application that imports one of that name, also where the
+// file does not use the identifier and builds as it is. Here a package is
+// renamed only in a file that would not compile.
+func (g *generator) settled(render func() ([]byte, error)) ([]byte, error) {
+	g.avoid = nil
+	defer func() { g.avoid = nil }()
+	for {
+		out, err := render()
+		var clash *shadowed
+		if !errors.As(err, &clash) {
+			return out, err
+		}
+		fresh := false
+		for _, n := range clash.names {
+			if !g.avoid[n] {
+				fresh = true
+			}
+		}
+		if !fresh {
+			return nil, err // cannot happen: a name to avoid is never given
+		}
+		if g.avoid == nil {
+			g.avoid = map[string]bool{}
+		}
+		for _, n := range clash.names {
+			g.avoid[n] = true
+		}
+	}
+}
+
+// elemLocal matches the locals that came with the rules of the elements of
+// lists and maps: the collectors c1, c2… and the flags ok1, ok2…. They are not
+// reserved names (see isReserved): a package named c1 keeps its name in every
+// file that has no such local, which is every file that v1.2.0 generated.
+var elemLocal = regexp.MustCompile(`^(c|ok)\d+$`)
+
+// shadowedNames returns the names of the imports of src, a rendered file,
+// that src also uses on their own, sorted: a predeclared identifier, or a
+// local of the checks of elements (elemLocal).
+func shadowedNames(name string, src []byte, im *imports) []string {
+	cand := map[string]bool{}
+	for _, n := range im.byPath {
+		if types.Universe.Lookup(n) != nil || elemLocal.MatchString(n) {
+			cand[n] = true
+		}
+	}
+	if len(cand) == 0 {
+		return nil // nearly always: nothing more to read
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil // reported with the text of the file when it is formatted
+	}
+	found := map[string]bool{}
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.SelectorExpr:
+			// In pkg.Name, pkg is the package and Name is not looked up.
+			if _, ok := x.X.(*ast.Ident); !ok {
+				ast.Inspect(x.X, visit)
+			}
+			return false
+		case *ast.Ident:
+			if cand[x.Name] {
+				found[x.Name] = true
+			}
+		}
+		return true
+	}
+	ast.Inspect(file, visit)
+	names := make([]string, 0, len(found))
+	for n := range found {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // plan assigns names and checks that generated code can refer to every type
-// it needs.
+// it needs. A type that it cannot name is refused (DOV140).
 func (g *generator) plan() error {
 	g.decorators = map[*types.Named]string{}
 	graph := g.res.Graph
@@ -45,21 +158,31 @@ func (g *generator) plan() error {
 		if _, ok := graph.Handlers[r.Handler]; !ok {
 			errs = append(errs, fmt.Sprintf("handler %s has no constructor in the dependency graph", r.Handler.Obj().Name()))
 		}
-		if !g.nameable(types.NewPointer(r.Handler)) {
-			errs = append(errs, fmt.Sprintf("handler type %s must be exported", r.Handler.Obj().Name()))
+		if bad := g.offender(types.NewPointer(r.Handler)); bad != nil {
+			g.refuse(at(bad, r.Method), "export the type: the generated package constructs it and calls its methods",
+				"handler type %s must be exported", r.Handler.Obj().Name())
 		}
-		if r.Input != nil && !g.nameable(r.Input.Type) {
-			errs = append(errs, fmt.Sprintf("input type %s of %s must be exported", r.Input.Type.Obj().Name(), r.Endpoint.Handler))
+		if r.Input == nil {
+			continue
+		}
+		if bad := g.offender(r.Input.Type); bad != nil {
+			g.refuse(at(bad, r.Method), "export the type: the generated package declares a variable of it",
+				"input type %s of %s must be exported", r.Input.Type.Obj().Name(), r.Endpoint.Handler)
 		}
 	}
 	for _, r := range g.res.Routes {
-		if r.Message != nil && !g.nameable(r.Message) {
-			errs = append(errs, fmt.Sprintf("message type %s of %s must be exported, and so must its type arguments", types.TypeString(r.Message, pkgName), r.Endpoint.Handler))
+		if r.Message == nil {
+			continue
+		}
+		if bad := g.offender(r.Message); bad != nil {
+			g.refuse(at(bad, r.Method), "export the type and its type arguments",
+				"message type %s of %s must be exported, and so must its type arguments", types.TypeString(r.Message, pkgName), r.Endpoint.Handler)
 		}
 	}
 	for _, l := range graph.Leaves {
-		if !g.nameable(l.Type) {
-			errs = append(errs, fmt.Sprintf("dependency %s (%s) has an unexported type; give the constructor an exported parameter type", l.Field, types.TypeString(l.Type, pkgName)))
+		if bad := g.offender(l.Type); bad != nil {
+			g.refuse(at(bad, leafUser(graph, l)), "give the constructor an exported parameter type: it becomes a field of Deps",
+				"dependency %s (%s) has an unexported type", l.Field, types.TypeString(l.Type, pkgName))
 		}
 	}
 	if len(errs) > 0 {
@@ -70,9 +193,39 @@ func (g *generator) plan() error {
 
 func pkgName(p *types.Package) string { return p.Name() }
 
-// nameable reports whether generated code (in another package) can spell t.
-func (g *generator) nameable(t types.Type) bool {
+// at is where a refusal about bad is reported: its declaration, or user, the
+// handler method or the constructor that needs it, when bad has no position.
+func at(bad, user types.Object) token.Pos {
+	if bad.Pos().IsValid() {
+		return bad.Pos()
+	}
+	if user != nil {
+		return user.Pos()
+	}
+	return token.NoPos
+}
+
+// leafUser returns the first constructor that takes the Deps field l.
+func leafUser(graph *analyzer.Graph, l *analyzer.Leaf) types.Object {
+	for _, n := range graph.Nodes {
+		for _, a := range n.Args {
+			if a.Leaf == l && n.Ctor != nil {
+				return n.Ctor
+			}
+		}
+	}
+	return nil
+}
+
+// offender returns the first part of t that generated code, in another
+// package, cannot spell: an unexported type name, struct field or interface
+// method. It returns nil when t can be spelled.
+func (g *generator) offender(t types.Type) types.Object {
+	var bad types.Object
 	ok := true
+	stop := func(o types.Object) {
+		bad, ok = o, false
+	}
 	var walk func(types.Type)
 	seen := map[types.Type]bool{}
 	walk = func(t types.Type) {
@@ -85,7 +238,7 @@ func (g *generator) nameable(t types.Type) bool {
 			walk(types.Unalias(x))
 		case *types.Named:
 			if obj := x.Obj(); obj.Pkg() != nil && !obj.Exported() && obj.Pkg().Path() != g.res.OutPkg {
-				ok = false
+				stop(obj)
 				return
 			}
 			for i := 0; i < x.TypeArgs().Len(); i++ {
@@ -105,7 +258,7 @@ func (g *generator) nameable(t types.Type) bool {
 		case *types.Struct:
 			for i := 0; i < x.NumFields(); i++ {
 				if !x.Field(i).Exported() && x.Field(i).Pkg().Path() != g.res.OutPkg {
-					ok = false
+					stop(x.Field(i))
 					return
 				}
 				walk(x.Field(i).Type())
@@ -120,7 +273,7 @@ func (g *generator) nameable(t types.Type) bool {
 		case *types.Interface:
 			for i := 0; i < x.NumMethods(); i++ {
 				if !x.Method(i).Exported() {
-					ok = false
+					stop(x.Method(i))
 					return
 				}
 				walk(x.Method(i).Type())
@@ -128,13 +281,19 @@ func (g *generator) nameable(t types.Type) bool {
 		}
 	}
 	walk(t)
-	return ok
+	return bad
 }
 
 func (g *generator) file(name string, im *imports, body *bytes.Buffer, doc string, blank ...string) ([]byte, error) {
+	paths := make([]string, 0, len(im.byPath))
 	for path := range im.byPath {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
 		if !importable(path, g.res.OutPkg) {
-			return nil, fmt.Errorf("cannot generate code: package %s is internal to another directory, so the generated package %s cannot import it; move the types of constructors and inputs out of it", path, g.res.OutPkg)
+			g.refuse(im.needed[path], "move the types of constructors and inputs out of it, or move the output directory inside it",
+				"package %s is internal to another directory, so the generated package %s cannot import it", path, g.res.OutPkg)
 		}
 	}
 	var b bytes.Buffer
@@ -147,13 +306,16 @@ func (g *generator) file(name string, im *imports, body *bytes.Buffer, doc strin
 	b.WriteString(im.block(blank...))
 	b.WriteString("\n")
 	b.Write(body.Bytes())
+	if names := shadowedNames(name, b.Bytes(), im); len(names) > 0 {
+		return nil, &shadowed{names}
+	}
 	return gofmt(name, b.Bytes())
 }
 
 // ───────────────────────────── app file ─────────────────────────────
 
 func (g *generator) appFile() ([]byte, error) {
-	im := newImports(g.res.OutPkg)
+	im := g.imports()
 	dovelaN := im.add(dovelaModule, "dovela")
 	graph := g.res.Graph
 	// Named first: a package of the application may be called errors or fmt.
@@ -206,6 +368,7 @@ func (g *generator) appFile() ([]byte, error) {
 		for _, a := range n.Args {
 			args = append(args, g.argExpr(a, vars))
 		}
+		im.need(n.Ctor.Pkg().Path(), n.Ctor.Pos())
 		call := fmt.Sprintf("%s.%s(%s)", im.add(n.Ctor.Pkg().Path(), n.Ctor.Pkg().Name()), n.Ctor.Name(), strings.Join(args, ", "))
 		if n.ReturnsErr {
 			fmt.Fprintf(&b, "\t%s, err := %s\n", v, call)
@@ -271,7 +434,7 @@ func (g *generator) traceFile() ([]byte, error) {
 	if len(ports) == 0 {
 		return nil, nil
 	}
-	im := newImports(g.res.OutPkg)
+	im := g.imports()
 	traceN := im.add(dovelaModule+"/trace", "trace")
 	var b bytes.Buffer
 	for _, p := range ports {

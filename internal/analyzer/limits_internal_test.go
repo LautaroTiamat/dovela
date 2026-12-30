@@ -1,0 +1,66 @@
+package analyzer
+
+import (
+	"testing"
+	"time"
+)
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]int64{
+		"1": 1, "65536": 65536, "512KiB": 512 << 10, "10MiB": 10 << 20, "1GiB": 1 << 30, "64GiB": 64 << 30,
+		"007": 7, "1125899906842623": 1<<50 - 1, "1048575GiB": 1048575 << 30,
+	} {
+		if got, ok := parseSize(in); !ok || got != want {
+			t.Errorf("parseSize(%q) = %d, %v, want %d", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"", "0", "0KiB", "-1", "+1", "1.5MiB", "10MB", "10KB", "10kb", "10mib", "1GiB1", "GiB", "10 MiB", " 10", "10 ",
+		"1e3", "0x10", "1_000", "1125899906842624", "1048576GiB", "999999999999999999", "9999999999999999999", "99999999999999999999", "１０"} {
+		if got, ok := parseSize(in); ok {
+			t.Errorf("parseSize(%q) = %d, want it refused", in, got)
+		}
+	}
+	for n, want := range map[int64]string{1: "1", 1500: "1500", 4096: "4KiB", 5 << 20: "5MiB", 1 << 30: "1GiB", 1<<30 + 1: "1073741825", 3 << 29: "1536MiB"} {
+		if got := formatSize(n); got != want {
+			t.Errorf("formatSize(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestParseTimeout(t *testing.T) {
+	for in, want := range map[string]timeouts{
+		"2s":                    {handler: 2 * time.Second},
+		"500ms":                 {handler: 500 * time.Millisecond},
+		"1.5s":                  {handler: 1500 * time.Millisecond},
+		"1h":                    {handler: time.Hour},
+		"60m":                   {handler: time.Hour},
+		"2m read=1m":            {handler: 2 * time.Minute, read: time.Minute},
+		"2m write=3m":           {handler: 2 * time.Minute, write: 3 * time.Minute},
+		"2m write=3m read=1m":   {handler: 2 * time.Minute, read: time.Minute, write: 3 * time.Minute},
+		" 2m\tread=1m  ":        {handler: 2 * time.Minute, read: time.Minute},
+		"1m read=2m":            {handler: time.Minute, read: 2 * time.Minute}, // the order of the three is the caller's check
+		"1m30s write=1m30.001s": {handler: 90 * time.Second, write: 90*time.Second + time.Millisecond},
+	} {
+		if got, bad, ok := parseTimeout(in); !ok || bad != "" || got != want {
+			t.Errorf("parseTimeout(%q) = %+v, %q, %v, want %+v", in, got, bad, ok, want)
+		}
+	}
+	for in, wantBad := range map[string]string{
+		"": "", "soon": "", "30": "", "read=1m": "", "2m 3m": "", "2m read": "", "2m read=": "", "2m read=1m read=1m": "",
+		"2m write=3m write=4m": "", "2m idle=1m": "", "2m Read=1m": "", "2m =1m": "", "=2m": "",
+		"0s": "0s", "0": "0", "-5s": "-5s", "61m": "61m", "1h0m0.001s": "1h0m0.001s", "1500us": "1500us", "1ns": "1ns",
+		"2m read=0s": "0s", "2m write=2h": "2h", "2h read=1m": "2h",
+	} {
+		if got, bad, ok := parseTimeout(in); ok || bad != wantBad {
+			t.Errorf("parseTimeout(%q) = %+v, %q, %v, want it refused with %q", in, got, bad, ok, wantBad)
+		}
+	}
+	for d, want := range map[time.Duration]string{
+		5 * time.Minute: "5m", 90 * time.Second: "1m30s", time.Hour: "1h", 90 * time.Minute: "1h30m", 500 * time.Millisecond: "500ms",
+		2 * time.Second: "2s", time.Hour + 5*time.Second: "1h0m5s", 1500 * time.Millisecond: "1.5s",
+	} {
+		if got := formatLimitDuration(d); got != want {
+			t.Errorf("formatLimitDuration(%s) = %q, want %q", d, got, want)
+		}
+	}
+}

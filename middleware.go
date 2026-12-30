@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/faultinfo"
 	"github.com/LautaroTiamat/dovela/internal/jsonopt"
 	"github.com/LautaroTiamat/dovela/internal/kinds"
@@ -95,11 +94,39 @@ type requestInfo struct {
 	base context.Context
 	// observing are the contexts each observer returned; nil with fewer than two.
 	observing []context.Context
+	// clientCert is the verified client certificate of the connection, with
+	// HTTP_TLS_CLIENT_CA_FILE; nil without one (mtls.go).
+	clientCert *clientCert
+	// What LogAttrs added to the access-log line of the request, and the
+	// first attribute that it left out, with the reason (logattrs.go).
+	logMu               sync.Mutex
+	logAttrs            []slog.Attr
+	logDrop, logDropKey string
+	// opts are the options of the route that took the request (routeopts.go);
+	// nil before a route takes it.
+	opts *routeOptions
+	// limit names the limit that refused the request with a 429, for the
+	// access log.
+	limit string
 }
 
 func info(ctx context.Context) *requestInfo {
 	ri, _ := ctx.Value(infoKey).(*requestInfo)
 	return ri
+}
+
+// clientGone reports whether the request was cancelled, which means that its
+// client went away. The context that a handler gets is a child of the
+// request's, and a child is cancelled a moment after its parent is. The wait
+// for body memory listens to the parent (bodyGuard), so its error can be here
+// before the child knows: the parent is asked too.
+func clientGone(r *http.Request) bool {
+	ctx := r.Context()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return true
+	}
+	ri := info(ctx)
+	return ri != nil && ri.body != nil && errors.Is(ri.body.ctx.Err(), context.Canceled)
 }
 
 func setRoute(r *http.Request, id, pattern string) {
@@ -188,6 +215,7 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 	}
 	audit := full && s.auditing()
 	checkHost := full && len(s.settings.allowedHosts) > 0
+	shaped := full && s.settings.shapesResponses()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ua, fromDocs := userAgent(r)
@@ -210,12 +238,16 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 		r = r.WithContext(ctx)
 		inv := invocationOf(ctx)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		if shaped && inv == nil {
+			s.shape(sw, r)
+		}
 		observed := full && len(s.settings.observers) > 0 && s.observable(r.URL.Path)
 		if observed {
 			r = s.startObserving(r, hooks)
 		}
 
 		defer func() {
+			sw.finish()
 			if v := recover(); v != nil {
 				tracehook.EndOpen(r.Context(), errPanic)
 				if v == http.ErrAbortHandler {
@@ -260,6 +292,9 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 				s.writeError(sw, r, errMisdirected)
 				return
 			}
+			if s.clientCAs != nil && s.clientCertGate(sw, r, ri) {
+				return
+			}
 			if inv != nil && !s.observable(r.URL.Path) {
 				// Server.Invoke runs operations, never health checks or docs.
 				s.writeError(sw, r, errNotFound)
@@ -275,9 +310,8 @@ func (s *Server) withMiddleware(h http.Handler, full bool) http.Handler {
 			// Calls from transports without a network peer (Server.Invoke
 			// with no RemoteAddr) have no address to limit.
 			if limiter != nil && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && (inv == nil || !inv.internal) {
-				if ok, retry := s.allow(r.Context(), limiter, clientkey.Of(ri.ip)); !ok {
-					hdr.Set("Retry-After", strconv.Itoa(retry))
-					s.writeError(sw, r, errRateLimited)
+				if ok, retry := s.allow(r.Context(), limiter, s.clientKey(ri.ip)); !ok {
+					s.refuseRate(sw, r, "ip", retry)
 					return
 				}
 			}
@@ -480,7 +514,7 @@ func (s *Server) securityHeaders(h http.Header, r *http.Request, id string) {
 func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	h := w.Header()
-	if origin != "" || len(s.settings.corsOrigins) > 0 {
+	if origin != "" || len(s.settings.corsOrigins) > 0 || len(s.settings.corsPatterns) > 0 {
 		// Also without an origin: a cache must not give this answer to a page
 		// that needs the headers below.
 		h.Add("Vary", "Origin")
@@ -499,6 +533,9 @@ func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 			break
 		}
 	}
+	if allowed == "" && matchOriginPatterns(s.settings.corsPatterns, origin) {
+		allowed = origin
+	}
 	preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
 	if allowed == "" {
 		if preflight {
@@ -512,7 +549,8 @@ func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) bool {
 	if preflight {
 		h.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE")
 		h.Set("Access-Control-Allow-Headers", s.corsHeaders)
-		h.Set("Access-Control-Max-Age", "600")
+		h.Set("Access-Control-Max-Age", s.settings.corsMaxAge)
+		s.privateNetwork(h, r.Header.Get("Access-Control-Request-Private-Network"), origin)
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -614,6 +652,15 @@ func corsExposeHeaders(m *model.Manifest) string {
 				seen["Accept"] = true
 				declared = append(declared, "Accept")
 			}
+			// The dates of an endpoint (//dovela:deprecation, //dovela:sunset).
+			if ep.Deprecation != "" && !seen["Deprecation"] {
+				seen["Deprecation"] = true
+				declared = append(declared, "Deprecation")
+			}
+			if ep.Sunset != "" && !seen["Sunset"] {
+				seen["Sunset"] = true
+				declared = append(declared, "Sunset")
+			}
 			for _, r := range ep.Responses {
 				for _, h := range r.Headers {
 					if c := http.CanonicalHeaderKey(h.Name); !seen[c] {
@@ -665,12 +712,19 @@ func (s *Server) logAccess(r *http.Request, ri *requestInfo, sw *statusWriter, d
 	if ri.authErr != "" {
 		attrs = append(attrs, slog.String("auth_error", ri.authErr))
 	}
+	if ri.clientCert != nil {
+		attrs = append(attrs, slog.String("client_cert", certSubject(ri.clientCert)))
+	}
+	if ri.limit != "" {
+		attrs = append(attrs, slog.String("limit", ri.limit))
+	}
 	if ri.stream != nil {
 		attrs = append(attrs, streamAttrs(ri.stream)...)
 	}
 	if inv := invocationOf(r.Context()); inv != nil && inv.transport != "" {
 		attrs = append(attrs, slog.String("transport", inv.transport))
 	}
+	attrs = s.appendLogAttrs(r.Context(), attrs, ri)
 	s.settings.logger.LogAttrs(r.Context(), level, "request", attrs...)
 }
 
@@ -748,22 +802,22 @@ func (s *Server) clientIP(r *http.Request) string {
 		// A peer of a unix socket: a proxy on the same host, when
 		// withTrustedProxies lists "unix".
 		if s.settings.trustUnix && unixPeer(r) {
-			if a, ok := s.forwardedClient(r); ok {
+			if a, ok := s.proxyClient(r); ok {
 				return a.Unmap().String()
 			}
 		}
 		return host
 	}
 	if !s.trusted(remote) {
-		if _, fwd := r.Header["X-Forwarded-For"]; fwd {
-			s.noteUntrustedForwarding(r.Context(), remote)
+		if sent := s.forwardingSent(r.Header); sent != "" {
+			s.noteUntrustedForwarding(r.Context(), remote, sent)
 		}
 		if remote.Is4() {
 			return host // ParseAddr accepted it, so it is already canonical
 		}
 		return remote.Unmap().String()
 	}
-	if a, ok := s.forwardedClient(r); ok {
+	if a, ok := s.proxyClient(r); ok {
 		return a.Unmap().String()
 	}
 	return remote.Unmap().String()
@@ -787,7 +841,7 @@ const fwdWarnEvery = time.Hour
 // is never logged: it holds client addresses and text that a client chose.
 // Only the time of the last line is shared, and it is read, not written,
 // until the hour is over.
-func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
+func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr, sent string) {
 	peer = peer.Unmap()
 	if !peer.IsPrivate() && !peer.IsLoopback() && !peer.IsLinkLocalUnicast() && !sharedSpace.Contains(peer) {
 		return
@@ -796,9 +850,9 @@ func (s *Server) noteUntrustedForwarding(ctx context.Context, peer netip.Addr) {
 	if (last != 0 && now-last < int64(fwdWarnEvery)) || !s.fwdWarned.CompareAndSwap(last, now) {
 		return
 	}
-	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent X-Forwarded-For but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
+	s.settings.logger.WarnContext(ctx, "dovela: a peer with a private address sent "+sent+" but is not in HTTP_TRUSTED_PROXIES, so the header is ignored. "+
 		"If the peer is your proxy, every client counts as the proxy: one rate limit, one address in the logs and one scope for the idempotency keys of anonymous callers. "+
-		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy overwrites or appends X-Forwarded-For",
+		"Add its address to HTTP_TRUSTED_PROXIES, but only if that proxy "+s.forwardingRule(),
 		"peer", peer.WithZone("").String())
 }
 
@@ -849,7 +903,7 @@ type problem struct {
 // writeError renders err as problem+json. Internal errors are logged with
 // their cause and answered with a generic message; nothing internal leaks.
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
+	if errors.Is(err, context.Canceled) && clientGone(r) {
 		// The client went away: no one reads an answer, and this is not a
 		// failure of the server. Logs and metrics record 499, as nginx does.
 		if ri := info(r.Context()); ri != nil {
@@ -975,7 +1029,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		Checks []result `json:"checks,omitempty"`
 	}{Status: "ok"}
 	code := http.StatusOK
-	errs, err := s.readiness.results(r.Context(), readyFor, s.runChecks)
+	errs, err := s.readiness.results(r.Context(), s.readyCache(), s.runChecks)
 	if err != nil {
 		// The client left while the checks ran, or they did not finish: an
 		// empty answer would be a 200.
@@ -1001,9 +1055,15 @@ type statusWriter struct {
 	status int
 	bytes  int64
 	wrote  bool
+	// For a response that the server caps, counts in the memory budget or
+	// compresses (response.go); all zero otherwise.
+	shaping
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	if w.announced && w.hold(code) {
+		return
+	}
 	// Recorded once the call returns: net/http panics on a status it cannot
 	// send (over 999), and the recovery must still answer 500.
 	w.ResponseWriter.WriteHeader(code)
@@ -1013,14 +1073,23 @@ func (w *statusWriter) WriteHeader(code int) {
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.held {
+		return w.writeHeld(b)
+	}
 	w.wrote = true
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
 	return n, err
 }
 
-// Unwrap lets http.ResponseController reach the underlying writer.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+// Unwrap lets http.ResponseController reach the underlying writer. A header
+// held back for a body that may be compressed is written first.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	if w.held {
+		w.flushHeld()
+	}
+	return w.ResponseWriter
+}
 
 // statusClientClosed is the status logs and metrics report for a request
 // whose client went away before it was answered (nginx's 499), and the one
@@ -1108,6 +1177,7 @@ var errCheckBusy = errors.New("the previous run of the check has not returned ye
 // runChecks runs every readiness check at once, each within 3 seconds, and
 // logs the ones that fail.
 func (s *Server) runChecks(ctx context.Context) []error {
+	checkTimeout := s.readyTimeout()
 	errs := make([]error, len(s.settings.health))
 	var wg sync.WaitGroup
 	for i, c := range s.settings.health {

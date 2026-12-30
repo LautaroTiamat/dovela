@@ -1,0 +1,4 @@
+simulation safe=false reasons=["No supported database integration was found (contrib/gormdovela or sqldovela)."]
+port ports.NoteStore.Find tables -
+port ports.Notes.Note tables -
+endpoint NoteHandler.GetNote simulable=false responses 200[] 400[invalid_input] 401[invalid_api_key] 404[note_not_found] 429[rate_limited] 500[internal_error] 503[timeout]

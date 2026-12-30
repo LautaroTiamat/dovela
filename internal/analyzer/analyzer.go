@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/LautaroTiamat/dovela/internal/config"
 	"github.com/LautaroTiamat/dovela/internal/model"
@@ -58,6 +59,12 @@ type Result struct {
 	Routes      []*Route
 	Graph       *Graph
 	Fset        *token.FileSet
+}
+
+// Position returns the position of pos with its file relative to the root
+// of the module, as the diagnostics of the analysis have it.
+func (r *Result) Position(pos token.Pos) token.Position {
+	return (&diags{fset: r.Fset, root: r.Root}).at(pos)
 }
 
 type funcDecl struct {
@@ -145,6 +152,49 @@ type analysis struct {
 	dbMemo      map[*types.Func]bool
 	// sqlHelpers caches sqlHelper.
 	sqlHelpers map[*types.Func]*sqlHelperInfo
+	// sqlRunners caches sqlRunner; it is made on first use. sqlRunWalk is
+	// the walk that is computing answers, if any.
+	sqlRunners map[*types.Func]*sqlRunnerInfo
+	sqlRunWalk *sqlRunWalk
+	// constGlobals caches constGlobal; it is made on first use.
+	constGlobals map[*types.Var]bool
+	// logFields caches logSecretFields.
+	logFields map[logFieldsKey]*typeutil.Map
+	// constTexts holds the text of the variables of constGlobals that are
+	// declared with one constant; it is made with constGlobals.
+	constTexts map[*types.Var]string
+	// sqlPasses caches sqlPass, and sqlCalls is the state of sqlRecursive;
+	// both are made on first use.
+	sqlPasses map[*types.Func]*sqlPass
+	sqlCalls  *sqlCalls
+	// sqlReads caches builtSQL: a text that a function returns is read once,
+	// and not at each of its calls.
+	sqlReads map[sqlReadKey]sqlRead
+	// declared caches declaredTable.
+	declared map[string]*types.Named
+	// joinTables are the join tables of the many2many relations that no
+	// model declares (joinTable), by name; collectModels fills it.
+	joinTables []model.Table
+	// joinLinks add the links of the join tables that models declare
+	// (joinModel); collectModels runs them.
+	joinLinks []func()
+	// naming caches customNaming: 1 when the application may set the names
+	// of its tables, -1 when it does not.
+	naming int8
+	// manyToMany holds, for the table of each model, its many2many
+	// relations (the other table and the field): Preload and Joins of one
+	// of them read the other table.
+	manyToMany map[*model.Table][]model.Relation
+	// outsideDB are the places that DOV501 and DOV502 report: database access
+	// that the unit of work does not cover and that leaves simulations on
+	// (uow.go).
+	outsideDB []outsideUse
+	// handleUse caches usesHandle (handles.go); it is made on first use.
+	handleUse map[*types.Var]bool
+	// cookieWrites caches writesSetCookie by function (cookierules.go).
+	cookieWrites map[*types.Func]bool
+	// plainErrors caches plainError (errortext.go); it is made on first use.
+	plainErrors map[*types.Var]bool
 }
 
 // Run analyzes the module that contains opts.Dir.
@@ -176,6 +226,7 @@ func Run(opts Options) (*Result, error) {
 		calleesMemo:   map[*types.Func][]*types.Func{},
 		dbMemo:        map[*types.Func]bool{},
 		sqlHelpers:    map[*types.Func]*sqlHelperInfo{},
+		manyToMany:    map[*model.Table][]model.Relation{},
 	}
 	res := &Result{Root: root, Module: module}
 	cfg, err := config.Load(root)
@@ -200,6 +251,7 @@ func Run(opts Options) (*Result, error) {
 	a.edges = a.checkImports()
 	a.checkIndirectImports()
 	a.checkStrayDirectives()
+	a.checkTypeDirectives()
 	a.collectErrors()
 	a.collectPorts()
 	a.collectModels()

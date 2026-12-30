@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,6 +283,114 @@ func TestRefused(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 426 || !strings.Contains(string(b), "upgrade_required") {
 		t.Error(resp.Status, string(b))
+	}
+}
+
+// Binary messages reach the sockets that take them, among the others, and with
+// the same limit of size.
+func TestBinary(t *testing.T) {
+	var _ dovela.WebSocketBinaryConn = conn{}
+	for _, compressed := range []bool{false, true} {
+		s := settings
+		s.MaxMessageBytes, s.Compression = 1000, compressed
+		got := make(chan string, 10)
+		f := serve(t, s, nil, func(context.Context) (live.Socket[item, item], error) {
+			return live.Socket[item, item]{
+				Receive:       func(_ context.Context, in item) error { got <- fmt.Sprint(in.N); return nil },
+				ReceiveBinary: func(_ context.Context, m []byte) error { got <- string(m); return nil },
+			}, nil
+		})
+		o := &websocket.DialOptions{}
+		if compressed {
+			o.CompressionMode = websocket.CompressionNoContextTakeover
+		}
+		c := f.dial(t, o)
+		large := "\x00\xff" + strings.Repeat("b", 998)
+		for _, m := range []string{"\x00\xfe", "", large} {
+			if err := c.Write(t.Context(), websocket.MessageBinary, []byte(m)); err != nil {
+				t.Fatal(err)
+			}
+			send(t, c, `{"id":"1","data":{"n":7}}`)
+			if a := next(t, c); a != `{"re":"1","event":"dovela.ok"}` {
+				t.Error(a)
+			}
+			if b, n := <-got, <-got; b != m || n != "7" {
+				t.Errorf("%.20q %s", b, n)
+			}
+		}
+		if err := c.Write(t.Context(), websocket.MessageBinary, []byte(large+"b")); err != nil {
+			t.Fatal(err)
+		}
+		if ce := closed(t, c); ce.Code != websocket.StatusMessageTooBig {
+			t.Error(ce)
+		}
+		if e := f.ended(t); e.Reason != "refused" || e.Messages != 6 {
+			t.Errorf("%+v", e)
+		}
+	}
+}
+
+// Read, which a dovela that knows nothing of binary messages calls, refuses
+// them.
+func TestReadRefusesBinary(t *testing.T) {
+	read := make(chan error, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader{settings}.Upgrade(w, r, "")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, err = c.Read(context.Background())
+		read <- err
+		_ = c.Close(0, "")
+	}))
+	defer ts.Close()
+	c, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if err := c.Write(t.Context(), websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; !errors.Is(err, dovela.ErrMessageRefused) || !strings.Contains(err.Error(), "binary") {
+		t.Error(err)
+	}
+}
+
+// Many clients whose messages are handled several at once: every message is
+// answered once, whatever the order.
+func TestConcurrency(t *testing.T) {
+	f := serve(t, settings, nil, func(context.Context) (live.Socket[item, item], error) {
+		return live.Socket[item, item]{Concurrency: 16, Receive: func(_ context.Context, in item) error {
+			time.Sleep(time.Duration(in.N%5) * time.Millisecond)
+			return nil
+		}}, nil
+	})
+	var wg sync.WaitGroup
+	for range 20 {
+		c := f.dial(t, nil)
+		wg.Go(func() {
+			go func() {
+				for i := range 200 {
+					_ = c.Write(t.Context(), websocket.MessageText, fmt.Appendf(nil, `{"id":"%d","data":{"n":%d}}`, i, i))
+				}
+			}()
+			seen := map[string]bool{}
+			for range 200 {
+				_, b, err := c.Read(t.Context())
+				var m struct{ Re, Event string }
+				if err != nil || json.Unmarshal(b, &m) != nil || m.Event != "dovela.ok" || seen[m.Re] {
+					t.Errorf("%s %v", b, err)
+					return
+				}
+				seen[m.Re] = true
+			}
+		})
+	}
+	wg.Wait()
+	if err := f.stop(); err != nil {
+		t.Error(err)
 	}
 }
 

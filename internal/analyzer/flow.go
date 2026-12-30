@@ -70,7 +70,7 @@ func (a *analysis) buildFlows() {
 		if model.HasScheme(ep.Security, model.SecurityBearer) {
 			gate = append(gate, "invalid_token")
 		}
-		if len(ep.Scopes) > 0 {
+		if len(ep.Scopes) > 0 || len(ep.AnyScopes) > 0 {
 			gate = append(gate, "insufficient_scope")
 		}
 		if r.Input != nil {
@@ -289,16 +289,16 @@ func (w *flowWalker) calls(n ast.Node, depth int, cond string) []model.Step {
 	if n == nil {
 		return nil
 	}
-	var found []ast.Expr // calls, and function literals passed to helpers
-	var receive ast.Expr // what a live.Socket does with each message
+	var found []ast.Expr           // calls, and function literals passed to helpers
+	receive := map[ast.Expr]bool{} // what a live.Socket does with each message
 	ast.Inspect(n, func(x ast.Node) bool {
 		switch c := x.(type) {
 		case *ast.CompositeLit:
 			if in, _ := socketOf(w.info().TypeOf(c)); in != nil {
-				receive = receiver(c)
+				receivers(c, receive)
 			}
 		case *ast.KeyValueExpr:
-			if c.Value == receive && receive != nil {
+			if receive[c.Value] {
 				found = append(found, c.Value)
 				return false
 			}
@@ -321,7 +321,7 @@ func (w *flowWalker) calls(n ast.Node, depth int, cond string) []model.Step {
 	}
 	var out []model.Step
 	for _, e := range found {
-		if e == receive {
+		if receive[e] {
 			each := joinCond(cond, "for each message")
 			if lit, ok := ast.Unparen(e).(*ast.FuncLit); ok {
 				out = append(out, w.block(lit.Body.List, depth, each)...)
@@ -343,16 +343,16 @@ func (w *flowWalker) calls(n ast.Node, depth int, cond string) []model.Step {
 	return out
 }
 
-// receiver returns the value of Receive in a literal of live.Socket, or nil.
-func receiver(c *ast.CompositeLit) ast.Expr {
+// receivers adds to into the values of Receive and ReceiveBinary in a literal
+// of live.Socket.
+func receivers(c *ast.CompositeLit, into map[ast.Expr]bool) {
 	for _, e := range c.Elts {
 		if kv, ok := e.(*ast.KeyValueExpr); ok {
-			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Receive" {
-				return kv.Value
+			if k, ok := kv.Key.(*ast.Ident); ok && (k.Name == "Receive" || k.Name == "ReceiveBinary") {
+				into[kv.Value] = true
 			}
 		}
 	}
-	return nil
 }
 
 func (w *flowWalker) call(c *ast.CallExpr, depth int, cond string) []model.Step {

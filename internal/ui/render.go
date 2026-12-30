@@ -5,16 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/LautaroTiamat/dovela/internal/diagram"
 	"github.com/LautaroTiamat/dovela/internal/lang"
 	"github.com/LautaroTiamat/dovela/internal/model"
+	"github.com/LautaroTiamat/dovela/internal/sim"
 )
 
 // tagGroup is the sidebar and overview grouping of endpoints.
@@ -44,6 +47,8 @@ type page struct {
 	Groups    []tagGroup
 	Simulable bool
 	Header    string
+	// AsyncAPI reports that the docs serve an AsyncAPI document.
+	AsyncAPI bool
 
 	// The reader and what they may do. Reader is nil for the access key.
 	Reader        *Reader
@@ -51,6 +56,11 @@ type page struct {
 	CanSimulate   bool
 	SendRoles     string
 	SimulateRoles string
+	// CanSimulateAs: the reader may choose the caller of a simulation
+	// (Config.SimulateAsRoles). SimulateAs shows the fields for it on the page
+	// of an endpoint whose simulation has a caller.
+	CanSimulateAs bool
+	SimulateAs    bool
 	// KeyLogin and SSO tell which ways of signing in the login page offers.
 	KeyLogin bool
 	SSO      bool
@@ -59,6 +69,14 @@ type page struct {
 	Console  template.JS // JSON for the try-it console
 	Example  string
 	UsedBy   map[string][]*model.Endpoint
+
+	// CookieFields are the cookie parameters of Endpoint that the console
+	// has a field for. CookieReserved: one of its cookie parameters has no
+	// field, being named like a session cookie of the docs. CookieHeader:
+	// it reads the whole Cookie header, which has no field either.
+	CookieFields   []model.Param
+	CookieReserved bool
+	CookieHeader   bool
 
 	// The dead-letter page. CanDead shows its link.
 	CanDead     bool
@@ -92,10 +110,12 @@ func (d *docs) page(r *http.Request, s *session, titleKey, active string) *page 
 		Header: d.cfg.APIKeyHeader,
 	}
 	p.KeyLogin, p.SSO = d.cfg.AccessKey != "", d.cfg.SignIn != nil
+	p.AsyncAPI = d.asyncapi != nil
 	if s != nil {
 		p.CSRF = maskToken(s.csrf)
 		p.Reader = s.reader
 		p.CanSend, p.CanSimulate = allowed(s, d.cfg.SendRoles), allowed(s, d.cfg.SimulateRoles)
+		p.CanSimulateAs = p.CanSimulate && maySimulateAs(s, d.cfg.SimulateAsRoles)
 		p.SendRoles, p.SimulateRoles = withRoles(d.cfg.SendRoles), withRoles(d.cfg.SimulateRoles)
 		p.CanDead, p.CanTasks = d.deadAllowed(s), d.tasksAllowed(s)
 	}
@@ -322,10 +342,27 @@ func (d *docs) endpoint(w http.ResponseWriter, r *http.Request, s *session) {
 		"file": len(ep.FileTypes) > 0, "upload": ep.UploadTypes,
 		"header": d.cfg.APIKeyHeader, "prefix": d.cfg.Prefix,
 		"cookies": curlCookies(ep),
-		// The whole Cookie header has no field either: "Copy as cURL" reads
-		// it from $COOKIE.
+		// The whole Cookie header has no field: "Copy as cURL" reads it from
+		// $COOKIE.
 		"cookieHeader": slices.ContainsFunc(ep.Params, model.Param.CookieHeader),
 		"flow":         d.consoleFlow(ep, p.Lang),
+	}
+	if len(ep.AnyScopes) > 0 {
+		console["anyScopes"] = ep.AnyScopes
+	}
+	p.CookieFields = consoleCookies(ep)
+	p.CookieHeader = slices.ContainsFunc(ep.Params, model.Param.CookieHeader)
+	p.CookieReserved = slices.ContainsFunc(ep.Params, func(q model.Param) bool { return q.In == "cookie" && reservedCookie(q.Name) })
+	if p.CanSimulateAs && ep.Simulable && p.Simulable && sim.HasCaller(ep) {
+		// Only on the pages that have the fields: the titles that app.js
+		// gives the chosen caller in the detail of the request, and what it
+		// says when the reader sends a real request with a caller typed.
+		p.SimulateAs = true
+		console["as"] = map[string]string{
+			"title": tr(p.Lang, "try.as.title"), "subject": tr(p.Lang, "try.as.subject"),
+			"scopes": tr(p.Lang, "try.as.scopes"), "claims": tr(p.Lang, "try.as.claims"),
+			"send": tr(p.Lang, "try.as.send"),
+		}
 	}
 	raw, _ := json.Marshal(console)
 	p.Console = template.JS(raw)
@@ -738,6 +775,12 @@ func rulesText(s model.Schema, l string) []string {
 	if s.Maximum != nil {
 		out = append(out, tr(l, "rule.max", num(*s.Maximum)))
 	}
+	if s.ExclusiveMinimum != nil {
+		out = append(out, tr(l, "rule.gt", num(*s.ExclusiveMinimum)))
+	}
+	if s.ExclusiveMaximum != nil {
+		out = append(out, tr(l, "rule.lt", num(*s.ExclusiveMaximum)))
+	}
 	switch {
 	case s.MinLength != nil && s.MaxLength != nil && *s.MinLength == *s.MaxLength:
 		out = append(out, tr(l, "rule.exactChars", *s.MinLength))
@@ -761,6 +804,9 @@ func rulesText(s model.Schema, l string) []string {
 	if s.MaxProperties != nil {
 		out = append(out, tr(l, "rule.maxItems", *s.MaxProperties))
 	}
+	if s.UniqueItems {
+		out = append(out, tr(l, "rule.unique"))
+	}
 	if s.Pattern != "" {
 		out = append(out, tr(l, "rule.pattern", s.Pattern))
 	}
@@ -769,6 +815,15 @@ func rulesText(s model.Schema, l string) []string {
 	}
 	if s.Default != nil {
 		out = append(out, tr(l, "rule.default", valueText(s.Default)))
+	}
+	// The rules of the elements of a list and of the values of a map.
+	for _, elem := range []*model.Schema{s.Items, s.AdditionalProperties} {
+		if elem == nil {
+			continue
+		}
+		for _, rule := range rulesText(*elem, l) {
+			out = append(out, tr(l, "rule.each", rule))
+		}
 	}
 	return out
 }
@@ -980,12 +1035,24 @@ func (d *docs) writeExample(b *bytes.Buffer, s model.Schema, indent string, seen
 			b.WriteString(`"user@example.com"`)
 		case "uri":
 			b.WriteString(`"https://example.com"`)
+		case "uuid":
+			b.WriteString(`"123e4567-e89b-12d3-a456-426614174000"`)
+		case "date":
+			b.WriteString(`"2026-01-01"`)
+		case "ipv4":
+			b.WriteString(`"192.0.2.1"`)
+		case "ipv6":
+			b.WriteString(`"2001:db8::1"`)
+		case "hostname":
+			b.WriteString(`"example.com"`)
 		default:
 			b.WriteString(`"string"`)
 		}
 	case "integer":
 		if r.Minimum != nil && *r.Minimum > 0 {
 			b.WriteString(strconv.FormatFloat(*r.Minimum, 'f', 0, 64))
+		} else if r.ExclusiveMinimum != nil && *r.ExclusiveMinimum >= 0 { // the next integer
+			b.WriteString(strconv.FormatFloat(math.Floor(*r.ExclusiveMinimum)+1, 'f', 0, 64))
 		} else {
 			b.WriteString("0")
 		}
@@ -1038,4 +1105,121 @@ func curlCookies(ep *model.Endpoint) []string {
 // shellQuote quotes s for a POSIX shell, as the q of app.js does.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// limitChip is one limit of an endpoint, as its page shows it.
+type limitChip struct {
+	Size bool // a size; otherwise a time
+	Text string
+}
+
+// LimitChips lists the limits that ep declares in place of the server's
+// (//dovela:timeout, //dovela:maxbody), one chip each.
+func (p *page) LimitChips(ep *model.Endpoint) []limitChip { return limitChips(p.Lang, ep) }
+
+func limitChips(l string, ep *model.Endpoint) []limitChip {
+	lim := ep.Limits
+	if lim == nil {
+		return nil
+	}
+	var out []limitChip
+	for _, t := range []struct {
+		key string
+		ms  int64
+	}{{"ep.limit.timeout", lim.TimeoutMS}, {"ep.limit.read", lim.ReadTimeoutMS}, {"ep.limit.write", lim.WriteTimeoutMS}} {
+		if t.ms > 0 {
+			out = append(out, limitChip{Text: tr(l, t.key, limitDuration(time.Duration(t.ms)*time.Millisecond))})
+		}
+	}
+	if lim.MaxBodyBytes > 0 {
+		out = append(out, limitChip{Size: true, Text: tr(l, "ep.limit.body", limitSize(lim.MaxBodyBytes))})
+	}
+	for _, r := range lim.RateLimits {
+		key := "ep.limit.perIP"
+		if r.By == model.RateByCaller {
+			key = "ep.limit.perCaller"
+		}
+		out = append(out, limitChip{Text: tr(l, key, limitRate(r))})
+	}
+	return out
+}
+
+// limitRate writes r as in the directive: 5/m, or 10/h burst 2 when the burst
+// is not the number of requests.
+func limitRate(r model.RateLimit) string {
+	window := map[int]string{1: "s", 60: "m", 3600: "h"}[r.WindowSeconds]
+	if window == "" {
+		window = strconv.Itoa(r.WindowSeconds) + "s"
+	}
+	s := strconv.Itoa(r.Requests) + "/" + window
+	if r.Burst != r.Requests {
+		s += " burst " + strconv.Itoa(r.Burst)
+	}
+	return s
+}
+
+// limitDuration writes d as a Go duration without its zero units: 5m, 1m30s,
+// 1h, 500ms.
+func limitDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// limitSize writes n bytes in the largest unit that holds them exactly:
+// 5 MiB, 4 KiB, 1500 bytes.
+func limitSize(n int64) string {
+	for _, u := range []struct {
+		name  string
+		shift uint
+	}{{"GiB", 30}, {"MiB", 20}, {"KiB", 10}} {
+		if n > 0 && n%(1<<u.shift) == 0 {
+			return strconv.FormatInt(n>>u.shift, 10) + " " + u.name
+		}
+	}
+	if n == 1 {
+		return "1 byte"
+	}
+	return strconv.FormatInt(n, 10) + " bytes"
+}
+
+// DeprecatedText is the text of the chip of a deprecated endpoint: with the
+// date of //dovela:deprecation when it has one.
+func (p *page) DeprecatedText(ep *model.Endpoint) string {
+	if day := lifecycleDate(ep.Deprecation); day != "" {
+		return tr(p.Lang, "ep.deprecatedSince", day)
+	}
+	return tr(p.Lang, "ep.deprecated")
+}
+
+// SunsetText is the text of the chip of an endpoint with //dovela:sunset, or
+// "" when it has none.
+func (p *page) SunsetText(ep *model.Endpoint) string {
+	if day := lifecycleDate(ep.Sunset); day != "" {
+		return tr(p.Lang, "ep.sunset", day)
+	}
+	return ""
+}
+
+// lifecycleDate writes a date of the manifest (RFC 3339) for a chip: the day
+// alone when it is midnight UTC, the whole time otherwise. It returns "" for
+// no date and for one that cannot be read.
+func lifecycleDate(s string) string {
+	if s == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return ""
+	}
+	t = t.UTC()
+	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
+		return t.Format("2006-01-02")
+	}
+	return t.Format(time.RFC3339)
 }

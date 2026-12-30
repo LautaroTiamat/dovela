@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,6 +54,9 @@ type limitListener struct {
 	mu      sync.Mutex
 	idle    list.List // of *limitConn, idle the longest first
 	pending list.List // of *limitConn waiting for a request, the longest first
+
+	// draining ends connections before the cap is reached (drain.go).
+	draining drainer
 }
 
 func newLimitListener(n int) *limitListener {
@@ -202,6 +206,7 @@ func (l *limitListener) unwrap(nc net.Conn) *limitConn {
 func (l *limitListener) serving(c *limitConn, delta int) {
 	l.mu.Lock()
 	c.serving += delta
+	c.served = true
 	switch {
 	case c.serving > 0:
 		l.unplace(c)
@@ -253,6 +258,25 @@ type limitConn struct {
 	serving int
 	idle    bool
 	closed  bool
+	// served is set once a request of the connection reached a handler.
+	served bool
+	// got is when the connection last received bytes, in Unix nanoseconds;
+	// kept only while the listener drains (drain.go).
+	got atomic.Int64
+	// streams counts the event streams and WebSockets that the connection
+	// carries; kept only while the listener drains.
+	streams atomic.Int32
+}
+
+// Read notes when bytes arrive, for a listener that drains: net/http calls a
+// connection idle until it has read the whole header of the next request, and
+// a drain must not close one whose request is on its way.
+func (c *limitConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.l.draining.at > 0 {
+		c.got.Store(time.Now().UnixNano())
+	}
+	return n, err
 }
 
 func (c *limitConn) Close() error {

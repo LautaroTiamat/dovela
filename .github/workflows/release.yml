@@ -165,7 +165,7 @@ jobs:
           sed -E -i "s|\\]\\((\\./)?([^)#:]+(#[^)]*)?)\\)|](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/\\2)|g" notes.md
           gh release create "$tag" --draft --verify-tag --title "Dovela $tag" --notes-file notes.md dist/*
 
-  # The dovela command as a container image (cmd/dovela/Dockerfile), for
+  # The dovela command as a container image (build/Dockerfile), for
   # projects that do not install Go tools:
   #   docker run --rm -v "$PWD:/src" ghcr.io/lautarotiamat/dovela:1.0.0 check
   # Verify it with:
@@ -203,7 +203,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: cmd/dovela/Dockerfile
+          file: build/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.names.outputs.tags }}

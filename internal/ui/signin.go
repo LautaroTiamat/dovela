@@ -68,7 +68,8 @@ type Action struct {
 	Status int
 	// ClientIP is the client address the server trusts.
 	ClientIP string
-	// Reason tells why a sign-in failed: one of the Reason* constants.
+	// Reason tells why a sign-in failed, or that the docs refused the caller
+	// chosen for a simulation: one of the Reason* constants.
 	Reason string
 	// Topic, IDs and Count are the topic of dead letters requeued or
 	// discarded, the ones asked for, and how many were.
@@ -78,6 +79,15 @@ type Action struct {
 	// Task is the name of a scheduled task run, paused or resumed. The status
 	// of a run refused because the task was running is 409.
 	Task string
+	// SimulatedAs is the subject that the reader chose as the caller of a
+	// simulation (Config.SimulateAsRoles). With an empty Reason the
+	// simulation ran as that caller, and Status is the answer of the
+	// endpoint, whatever it is (500 also when its handler did not return).
+	// With the reason ReasonNoSimulateAsRole the docs refused the choice
+	// with 403 and nothing ran. It is empty in every other case, also when
+	// the docs answered without running the simulation. Subject is still
+	// the reader.
+	SimulatedAs string
 }
 
 // Reasons of a failed sign-in, in Action.Reason.
@@ -86,6 +96,11 @@ const (
 	ReasonSSOFailed  = "sso_failed"   // the provider's answer was refused (Finish failed)
 	ReasonNoReadRole = "no_read_role" // the reader holds none of Config.ReadRoles
 )
+
+// ReasonNoSimulateAsRole is the Action.Reason of a simulation that the docs
+// refused with 403 because the reader may not choose its caller
+// (Config.SimulateAsRoles). Nothing ran.
+const ReasonNoSimulateAsRole = "no_simulate_as_role"
 
 // record reports a to Config.OnAction.
 func (d *docs) record(r *http.Request, a Action) {
@@ -134,6 +149,27 @@ func allowed(s *session, roles []string) bool {
 // AnyReader in Config.ReadRoles lets every reader the provider signs in
 // read the docs.
 const AnyReader = "*"
+
+// maySimulateAs reports whether the reader of s may choose the caller of a
+// simulation: a reader signed in with single sign-on who holds one of roles,
+// or any such reader when roles lists AnyReader. Unlike allowed, an empty
+// list allows nobody, and a session opened with the shared access key never
+// may, whatever roles holds: the audit record could not say who chose the
+// caller. The reader must also be allowed to simulate at all.
+func maySimulateAs(s *session, roles []string) bool {
+	if len(roles) == 0 || s == nil || s.reader == nil {
+		return false
+	}
+	if slices.Contains(roles, AnyReader) {
+		return true
+	}
+	for _, r := range s.reader.Roles {
+		if r != "" && slices.Contains(roles, r) {
+			return true
+		}
+	}
+	return false
+}
 
 // mayRead reports whether a reader holding roles may read the docs:
 // readRoles lists AnyReader, or one of the roles.

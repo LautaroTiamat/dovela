@@ -12,10 +12,10 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LautaroTiamat/dovela/fault"
-	"github.com/LautaroTiamat/dovela/internal/clientkey"
 	"github.com/LautaroTiamat/dovela/internal/sim"
 	"github.com/LautaroTiamat/dovela/live"
 )
@@ -29,7 +29,7 @@ import (
 // From then on it no longer counts for HTTP_MAX_IN_FLIGHT nor for the
 // timeouts; HTTP_MAX_STREAMS and HTTP_MAX_STREAMS_PER_CLIENT bound how many
 // there are, HTTP_STREAM_MAX_DURATION how long each lasts, and the
-// credentials of the caller are checked again every streamRecheck.
+// credentials of the caller are checked again every HTTP_STREAM_RECHECK.
 
 // ErrTooManyStreams is answered to a client that already has
 // HTTP_MAX_STREAMS_PER_CLIENT event streams open: 429 too_many_streams.
@@ -47,7 +47,8 @@ type StreamEvent struct {
 	// Reason is why it ended: "client" (it left), "done" (there were no more
 	// events), "error" (the events failed), "max_duration", "credentials" (no
 	// longer valid), "shutdown", "slow" (the client stopped reading or
-	// answering) or "refused" (it broke the rules of a WebSocket).
+	// answering), "refused" (it broke the rules of a WebSocket) or "ended"
+	// (Server.EndStreams).
 	Reason string
 	// Socket reports that it is a WebSocket, known from the start, and
 	// Messages how many messages of the client were handled.
@@ -63,10 +64,12 @@ type streamSettings struct {
 	heartbeat    time.Duration
 	recheck      time.Duration // how often credentials are checked again
 	writeTimeout time.Duration // how long a client may take to read what is sent
+	pending      int           // bytes sent that may wait for the client
 }
 
 func defaultStreamSettings() streamSettings {
-	return streamSettings{max: 1000, perClient: 100, maxDuration: time.Hour, heartbeat: 15 * time.Second, recheck: 30 * time.Second, writeTimeout: 15 * time.Second}
+	return streamSettings{max: 1000, perClient: 100, maxDuration: time.Hour, heartbeat: 15 * time.Second,
+		recheck: defaultStreamRecheck, writeTimeout: defaultStreamWriteTimeout, pending: defaultPendingBytes}
 }
 
 // withStreams sets the limits of the event streams.
@@ -86,6 +89,8 @@ type streamSet struct {
 	mu        sync.Mutex
 	open      int
 	perClient map[string]int
+	bySubject map[string]map[*stream]struct{} // for EndStreams
+	ends      atomic.Uint64                   // calls of EndStreams (admitStream)
 	stopping  map[*http.Server]chan struct{}
 	dead      context.Context // ends with kill
 	kill      context.CancelFunc
@@ -160,6 +165,7 @@ func (s *streamSet) shutdown(hs *http.Server) <-chan struct{} {
 var (
 	errStreamDuration = errors.New("max_duration")
 	errStreamShutdown = errors.New("shutdown")
+	errStreamEnded    = errors.New("ended") // EndStreams
 )
 
 // revokedError ends a stream whose credentials are no longer valid.
@@ -193,27 +199,56 @@ type stream struct {
 	end  chan struct{} // no more will come
 	done chan struct{} // pump returned
 	slow bool          // the client stopped reading; known then
+	cut  bool          // a write was cut or failed: the connection is of no use; known then
+	last bytes.Buffer  // the problem of a caller whose access ended; set before end is closed
+
+	// What EndStreams needs to know. Not under mu: code of the application
+	// runs while mu is held (fill), and may call EndStreams.
+	life     sync.Mutex
+	begun    bool // the client has its headers, or will
+	ending   bool // EndStreams was called
+	finished bool // its reason is settled
+
+	// The write in progress, which cutWrite shortens (endstreams.go).
+	writing   sync.Mutex
+	shorten   func() // nil while nothing is written
+	shortened bool
 }
 
 type streamKey struct{}
 
-// streamHandler runs the handler of a streaming route.
-func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route, auth *routeAuth) {
+// streamHandler runs the handler of a streaming route. ends is what
+// streamSet.ends was before the caller was authenticated.
+func (s *Server) streamHandler(w http.ResponseWriter, req *http.Request, r Route, auth *routeAuth, ends uint64) {
+	st := &stream{s: s, auth: auth, some: make(chan struct{}, 1), room: make(chan struct{}, 1), end: make(chan struct{}), done: make(chan struct{})}
+	req, unregister, ok := s.admitStream(w, req, st, ends)
+	defer unregister()
+	if !ok {
+		return
+	}
 	ctx := req.Context()
 	hs, _ := ctx.Value(http.ServerContextKey).(*http.Server)
 	s.streams.shutdown(hs) // from now on, in case it begins before the stream does
 	if !sim.IsSimulation(ctx) {
-		client := "ip:" + clientkey.Of(ClientIP(ctx))
+		client := "ip:" + s.clientKey(ClientIP(ctx))
 		if p, ok := PrincipalFrom(ctx); ok {
 			client = p.Scheme + ":" + p.Subject
 		}
+		leave, err := s.invoked.enter(ctx, &s.settings.streams)
+		if err != nil {
+			s.writeError(w, req, err)
+			return
+		}
+		defer leave()
 		if err := s.streams.enter(client, &s.settings.streams); err != nil {
 			s.writeError(w, req, err)
 			return
 		}
 		defer s.streams.leave(client)
+		if c := streamConn(ctx); c != nil {
+			defer c.hold()() // a drain does not count this connection
+		}
 	}
-	st := &stream{s: s, auth: auth, some: make(chan struct{}, 1), room: make(chan struct{}, 1), end: make(chan struct{}), done: make(chan struct{})}
 	st.ctx, st.cancel = context.WithCancelCause(context.WithValue(ctx, streamKey{}, st))
 	defer st.cancel(nil)
 	st.limit = time.AfterFunc(s.settings.timeouts.Handler, func() { st.cancel(context.DeadlineExceeded) })
@@ -282,6 +317,9 @@ func sendEvents[T any](st *stream, events live.Events[T]) error {
 // start sends the headers and leaves the request out of what bounds the
 // others.
 func (st *stream) start(w http.ResponseWriter) error {
+	if err := invocationOf(st.ctx).countBody(st.ctx); err != nil {
+		return err
+	}
 	if !st.limit.Stop() {
 		return context.DeadlineExceeded
 	}
@@ -307,6 +345,10 @@ func (st *stream) start(w http.ResponseWriter) error {
 // begin starts the stream, once the client has its headers or will.
 func (st *stream) begin(ri *requestInfo) {
 	st.began, st.started = time.Now(), true
+	st.life.Lock()
+	st.begun = true
+	ending := st.ending
+	st.life.Unlock()
 	if ri != nil {
 		if ri.release != nil {
 			ri.release()
@@ -314,6 +356,9 @@ func (st *stream) begin(ri *requestInfo) {
 		}
 		ri.stream = &StreamEvent{Route: ri.pattern, Endpoint: ri.route, Socket: st.sock != nil}
 		st.s.observeStream(st.ctx, *ri.stream, true)
+	}
+	if ending {
+		st.cancel(errStreamEnded) // before anything is sent
 	}
 	go st.pump()
 }
@@ -336,7 +381,7 @@ func (st *stream) finish(failure error) {
 			st.reason, failure = "credentials", revoked.error
 		case errors.Is(cause, errStreamFailed):
 			st.reason, failure = "error", errInternal
-		case errors.Is(cause, errStreamDuration), errors.Is(cause, errStreamShutdown):
+		case errors.Is(cause, errStreamDuration), errors.Is(cause, errStreamShutdown), errors.Is(cause, errStreamEnded):
 			st.reason = cause.Error()
 		default:
 			st.reason = "client"
@@ -345,17 +390,19 @@ func (st *stream) finish(failure error) {
 		st.reason = "error"
 	}
 	if failure != nil {
-		p, _ := st.s.describe(st.req, failure)
-		st.s.report(st.req, p, failure)
-		st.mu.Lock()
-		_ = st.format(&st.buf, "", "dovela.problem", p)
-		st.mu.Unlock()
+		p := st.failed(failure)
+		if st.accessOver() {
+			_ = st.format(&st.last, "", "dovela.problem", p)
+		} else {
+			st.mu.Lock()
+			_ = st.format(&st.buf, "", "dovela.problem", p)
+			st.mu.Unlock()
+		}
 	}
 	close(st.end)
 	<-st.done
-	if st.slow {
-		st.reason = "slow"
-	}
+	st.settle()
+	st.reason = invocationOf(st.ctx).streamEnded(st, st.reason)
 	if ri := info(st.ctx); ri != nil && ri.stream != nil {
 		ri.stream.Events, ri.stream.Reason, ri.stream.Duration = st.events, st.reason, time.Since(st.began)
 		if st.sock != nil {
@@ -365,9 +412,13 @@ func (st *stream) finish(failure error) {
 	}
 }
 
-// maxPendingEvents is how much of what was sent may wait for the client to
-// read it before the events stop to wait for it too.
-const maxPendingEvents = 64 << 10
+// failed reports the failure that ends the stream, and returns its problem.
+func (st *stream) failed(failure error) problem {
+	p, retryAfter := st.s.describe(st.req, failure)
+	st.s.report(st.req, p, failure)
+	invocationOf(st.ctx).streamFailed(p, retryAfter)
+	return p
+}
 
 // send leaves an event for the client.
 func (st *stream) send(id, name string, data any) error {
@@ -414,13 +465,16 @@ func (st *stream) mark(id string, kind live.Kind) error {
 	})
 }
 
+// put leaves for the client what write writes. Once more than
+// HTTP_STREAM_PENDING_BYTES wait for the client to read them, it waits too.
 func (st *stream) put(write func(*bytes.Buffer) error) error {
+	most := st.s.settings.streams.pending
 	size, err := st.fill(write)
 	if err != nil {
 		return err
 	}
 	wake(st.some)
-	for size > maxPendingEvents {
+	for size > most {
 		select {
 		case <-st.room:
 		case <-st.ctx.Done():
@@ -429,7 +483,7 @@ func (st *stream) put(write func(*bytes.Buffer) error) error {
 		st.mu.Lock()
 		size = st.buf.Len()
 		st.mu.Unlock()
-		if size <= maxPendingEvents {
+		if size <= most {
 			wake(st.room) // the answer to a message may wait too
 		}
 	}
@@ -490,7 +544,7 @@ func (st *stream) pump() {
 	cfg := &st.s.settings.streams
 	heartbeat := time.NewTimer(cfg.heartbeat)
 	defer heartbeat.Stop()
-	var expired, recheck <-chan time.Time
+	var expired <-chan time.Time
 	if cfg.maxDuration > 0 {
 		// Up to a tenth less, so that streams that began together do not all
 		// come back together.
@@ -498,26 +552,21 @@ func (st *stream) pump() {
 		defer t.Stop()
 		expired = t.C
 	}
-	simulated := sim.IsSimulation(st.ctx)
-	if st.auth.secured() && !simulated {
-		t := time.NewTicker(cfg.recheck + rand.N(cfg.recheck/10+1))
-		defer t.Stop()
-		recheck = t.C
+	if (st.auth.secured() || st.s.certRechecked(st.req)) && !sim.IsSimulation(st.ctx) {
+		defer st.watchAccess(cfg.recheck + rand.N(cfg.recheck/10+1)).end(st)
 	}
-	checked := make(chan error, 1)
-	checking := false
+	defer context.AfterFunc(st.ctx, st.cutWrite)()
 	hs, _ := st.ctx.Value(http.ServerContextKey).(*http.Server)
 	stopping := st.s.streams.shutdown(hs)
-	broken := false
 	var out bytes.Buffer
 	write := func() {
 		st.mu.Lock()
 		out, st.buf = st.buf, out
 		st.mu.Unlock()
 		wake(st.room)
-		if out.Len() > 0 && !broken {
-			if err := st.write(out.Bytes(), cfg.writeTimeout); err != nil {
-				broken = true
+		if out.Len() > 0 && !st.cut {
+			if err := st.write(out.Bytes(), cfg.writeTimeout, false); err != nil {
+				st.cut = true
 				st.slow = errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errStreamSlow)
 				st.cancel(err)
 			}
@@ -548,31 +597,35 @@ func (st *stream) pump() {
 		case <-stopping:
 			stopping = nil
 			st.cancel(errStreamShutdown)
-		case <-recheck:
-			if !checking {
-				checking = true
-				go func() { checked <- st.recheck() }()
-			}
-		case err := <-checked:
-			if checking = false; err != nil {
-				st.cancel(revokedError{err})
-			}
 		case <-st.end:
 			write()
-			if checking {
-				st.cancel(nil) // which is done with it
-				<-checked
+			if st.last.Len() > 0 && !st.cut {
+				st.cut = st.write(st.last.Bytes(), cfg.writeTimeout, true) != nil
 			}
+			if st.life.Lock(); st.ending {
+				st.cancel(errStreamEnded) // EndStreams counted it, or will not
+			}
+			st.finished = true
+			st.life.Unlock()
 			return
 		}
 	}
 }
 
-func (st *stream) write(b []byte, timeout time.Duration) error {
+// write sends b within timeout, or within accessGrace once the access of the
+// caller has ended. Then it sends no events any more, only what is last.
+func (st *stream) write(b []byte, timeout time.Duration, last bool) error {
 	if st.sock != nil {
-		return st.sock.write(b, timeout)
+		return st.sock.write(b, timeout, last)
 	}
 	_ = st.rc.SetWriteDeadline(time.Now().Add(timeout)) // a test recorder has none
+	over := st.startWrite(func() { _ = st.rc.SetWriteDeadline(time.Now().Add(accessGrace)) })
+	defer st.endWrite()
+	if over && !last {
+		st.endWrite()
+		_ = st.rc.SetWriteDeadline(time.Time{})
+		return nil
+	}
 	if _, err := st.w.Write(b); err != nil {
 		return err
 	}
@@ -582,6 +635,7 @@ func (st *stream) write(b []byte, timeout time.Duration) error {
 		}
 		return err
 	}
+	st.endWrite()
 	// In HTTP/2 the deadline would also end a stream with nothing to write.
 	_ = st.rc.SetWriteDeadline(time.Time{})
 	return nil
@@ -596,6 +650,9 @@ func (st *stream) recheck() (err error) {
 			err = nil
 		}
 	}()
+	if err := st.s.certRevoked(st.req); err != nil || !st.auth.secured() {
+		return err
+	}
 	_, err = st.s.authenticate(st.req, st.auth, nil)
 	if fe, ok := fault.As(err); ok && (fe.Kind() == fault.KindUnauthenticated || fe.Kind() == fault.KindForbidden) {
 		return err
@@ -641,6 +698,7 @@ func streamAttrs(e *StreamEvent) []slog.Attr {
 
 // streamWarnings tells about limits that do not fit together.
 func (s *Server) streamWarnings() {
+	s.streamTuningWarnings()
 	n, conns := s.settings.streams.max, s.mem.conns
 	if conns == 0 || n > 0 && n < conns {
 		return
