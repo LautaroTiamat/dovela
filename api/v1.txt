@@ -111,6 +111,9 @@ github.com/LautaroTiamat/dovela/page: field Window.Items []T
 github.com/LautaroTiamat/dovela/page: field Window.Next string
 github.com/LautaroTiamat/dovela/page: func DecodeCursor(string, string, ...any) error
 github.com/LautaroTiamat/dovela/page: func EncodeCursor(string, ...any) (string, error)
+github.com/LautaroTiamat/dovela/page: func NewSealer(...[]byte) (*Sealer, error)
+github.com/LautaroTiamat/dovela/page: method (*Sealer) Open(string, string) (string, error)
+github.com/LautaroTiamat/dovela/page: method (*Sealer) Seal(string, string) (string, error)
 github.com/LautaroTiamat/dovela/page: method (After) Normalize(int, int) After
 github.com/LautaroTiamat/dovela/page: method (Request) Normalize(int, int) Request
 github.com/LautaroTiamat/dovela/page: method (Request) Offset() int
@@ -118,6 +121,7 @@ github.com/LautaroTiamat/dovela/page: method (Result) Pages() int
 github.com/LautaroTiamat/dovela/page: type After struct
 github.com/LautaroTiamat/dovela/page: type Request struct
 github.com/LautaroTiamat/dovela/page: type Result[T any] struct
+github.com/LautaroTiamat/dovela/page: type Sealer struct
 github.com/LautaroTiamat/dovela/page: type Window[T any] struct
 github.com/LautaroTiamat/dovela/page: var ErrInvalidCursor *github.com/LautaroTiamat/dovela/fault.Error
 github.com/LautaroTiamat/dovela/rt: const Generation untyped int
