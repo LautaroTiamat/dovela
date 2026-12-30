@@ -36,13 +36,18 @@ const sqlWorkPerToken = 48
 //   - the tables are sorted, each one once, with a name and with sorted
 //     operations of the manifest, and no name holds sqlUnknown;
 //   - for a text without sqlUnknown, the verb is the operation of
-//     trace.DescribeSQL, every table is one of its tables, the tables that
-//     are missing are the aliases the reader left out, and one lists a
-//     table exactly when the other does: this is what keeps the documented
-//     responses of v1.2.0 (sqlStatementAccess);
-//   - for a text with sqlUnknown, every table is still a table when a
-//     name stands in each unknown place: nothing is listed that depends on
-//     the part that is not known.
+//     trace.DescribeSQL; every table is one of its tables, or a written
+//     table that it does not read (sqlRead.lone); the tables that are
+//     missing are the names the reader left out because they are not
+//     tables (sqlRead.notTables); the reader lists no table where
+//     trace.DescribeSQL finds none; and with the guard of v1.2.0 (sinceV12)
+//     a statement lists a table exactly when trace.DescribeSQL finds one,
+//     which is what keeps the documented responses of v1.2.0
+//     (sqlStatementAccess), and the guard adds nothing to a statement in
+//     which the reader has a table;
+//   - for a text with sqlUnknown, every table is still a table without the
+//     unknown parts and with a name in each of them: nothing is listed
+//     that depends on the part that is not known.
 func sqlReadProblem(sql string) string {
 	strict, wide := readSQL(sql, false), readSQL(sql, true)
 	for i, r := range []sqlRead{strict, wide} {
@@ -50,10 +55,14 @@ func sqlReadProblem(sql string) string {
 		if r.tokens > maxSQLTokens {
 			return fmt.Sprintf("%s: %d tokens, more than %d", mode, r.tokens, maxSQLTokens)
 		}
-		if r.work > sqlWorkPerToken*(r.tokens+1)+i*len(sql) {
+		readings := 1
+		if strings.ContainsRune(sql, sqlUnknown) {
+			readings = 3 // also without the unknown parts and with a name in them
+		}
+		if r.work > readings*(sqlWorkPerToken*(r.tokens+1)+i*len(sql)) {
 			return fmt.Sprintf("%s: work %d for %d tokens", mode, r.work, r.tokens)
 		}
-		if again := readSQL(sql, i == 1); again.verb != r.verb || sqlAccessText(again.tables) != sqlAccessText(r.tables) || !slices.Equal(again.aliases, r.aliases) {
+		if again := readSQL(sql, i == 1); again.verb != r.verb || sqlAccessText(again.tables) != sqlAccessText(r.tables) || !slices.Equal(again.notTables, r.notTables) || !slices.Equal(again.lone, r.lone) {
 			return fmt.Sprintf("%s: two readings differ: %q and %q", mode, sqlAccessText(r.tables), sqlAccessText(again.tables))
 		}
 		for j, t := range r.tables {
@@ -87,29 +96,35 @@ func sqlReadProblem(sql string) string {
 		names := map[string]bool{}
 		for _, t := range strict.tables {
 			names[t.Table] = true
-			if !slices.Contains(v12, t.Table) {
+			if !slices.Contains(v12, t.Table) && !slices.Contains(strict.lone, t.Table) {
 				return fmt.Sprintf("table %q is not one of trace.DescribeSQL: %q", t.Table, v12)
 			}
 		}
 		for _, name := range v12 {
-			if !names[name] && !slices.Contains(strict.aliases, strings.ToLower(name)) {
-				return fmt.Sprintf("table %q of trace.DescribeSQL is missing and is not an alias: %q, aliases %q", name, sqlAccessText(strict.tables), strict.aliases)
+			if !names[name] && !slices.Contains(strict.notTables, strings.ToLower(name)) {
+				return fmt.Sprintf("table %q of trace.DescribeSQL is missing and is not a name that was left out: %q, left out %q", name, sqlAccessText(strict.tables), strict.notTables)
 			}
 		}
-		if (len(v12) == 0) != (len(strict.tables) == 0) {
-			return fmt.Sprintf("tables %q, trace.DescribeSQL has %q", sqlAccessText(strict.tables), v12)
+		if len(v12) == 0 && len(strict.tables) > 0 {
+			return fmt.Sprintf("tables %q, trace.DescribeSQL has none", sqlAccessText(strict.tables))
 		}
-		if got := sqlAccessText(sinceV12(strict, v12, strings.ToUpper(op))); got != sqlAccessText(strict.tables) {
+		guarded := sinceV12(strict, v12, strings.ToUpper(op))
+		if (len(v12) == 0) != (len(guarded) == 0) {
+			return fmt.Sprintf("with the guard of v1.2.0 the tables are %q, trace.DescribeSQL has %q", sqlAccessText(guarded), v12)
+		}
+		if got := sqlAccessText(guarded); len(strict.tables) > 0 && got != sqlAccessText(strict.tables) {
 			return fmt.Sprintf("the guard of v1.2.0 added a table: %q", got)
 		}
 		return ""
 	}
-	named := strings.ReplaceAll(sql, string(sqlUnknown), "zz9q")
-	for i, r := range []sqlRead{strict, wide} {
-		with := readSQL(named, i == 1)
-		for _, t := range r.tables {
-			if !slices.ContainsFunc(with.tables, func(o model.TableAccess) bool { return o.Table == t.Table }) {
-				return fmt.Sprintf("table %q depends on a part that is not known: with a name there the tables are %q", t.Table, sqlAccessText(with.tables))
+	for _, part := range []string{"", "zz9q"} {
+		known := strings.ReplaceAll(sql, string(sqlUnknown), part)
+		for i, r := range []sqlRead{strict, wide} {
+			with := readSQLText(known, i == 1, part == "")
+			for _, t := range r.tables {
+				if !slices.ContainsFunc(with.tables, func(o model.TableAccess) bool { return o.Table == t.Table }) {
+					return fmt.Sprintf("table %q depends on a part that is not known: with %q there the tables are %q", t.Table, part, sqlAccessText(with.tables))
+				}
 			}
 		}
 	}
@@ -167,6 +182,8 @@ var sqlSeeds = []string{
 	"SELECT * FROM [my table] WHERE x = ARRAY[(SELECT max(y) FROM t)]",
 	"((((",
 	"FROM from from, from from",
+	"FROM A from,B",
+	"DELETE FROM A FROM,B",
 	"SELECT * FROM notes WHERE \uFFFC",
 	"SELECT * FROM \uFFFC",
 	"SELECT * FROM notes_\uFFFC",
@@ -179,6 +196,19 @@ var sqlSeeds = []string{
 	"WITH \uFFFC AS (SELECT * FROM notes) SELECT * FROM tags",
 	"SELECT * FROM notes WHERE id = :\uFFFC AND n = 1\uFFFC",
 	"SELECT * FROM \"a\uFFFCb\", [c \uFFFC] ; INSERT INTO t\uFFFC SELECT * FROM notes",
+	"WITH \uFFFC SELECT * FROM c JOIN dbo.notes n ON 1 = 1",
+	"WITH a AS (SELECT 1) \uFFFC SELECT * FROM c; SELECT * FROM tags",
+	"SELECT * FROM a \uFFFC.b, f \uFFFC(1), \"x\"\uFFFC\"y\"",
+	"-\uFFFC- FROM notes\nSELECT * FROM tags /\uFFFC* FROM x */",
+	"UPDATE authors a JOIN books b ON b.author_id = a.id SET b.title = a.name",
+	"DELETE FROM books, tags USING books JOIN tags ON tags.book_id = books.id",
+	"DELETE FROM b FROM dbo.books b JOIN authors a ON a.id = b.author_id",
+	"UPDATE books SET title = a.name FROM dbo.books JOIN authors a ON a.id = books.author_id",
+	"DELETE notes WHERE id IN (SELECT note_id FROM tags)",
+	"MERGE stock AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN UPDATE SET qty = i.qty",
+	"SELECT CONVERT(name USING utf8mb4) FROM notes (INDEX(ix_notes), FORCESEEK)",
+	"ALTER TABLE notes ALTER COLUMN a TYPE int USING a::int",
+	"WITH notes AS (SELECT 1) SELECT * FROM notes; DELETE FROM notes WHERE id = 1",
 	"\"INTO A\uFFFC",
 	"FROM\"\uFFFC",
 }

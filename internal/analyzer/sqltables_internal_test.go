@@ -81,7 +81,38 @@ var sqlStatements = []struct{ sql, verb, strict, wide, gone string }{
 	// Aliases, and the table that is written.
 	{sql: "UPDATE b SET title = 'x' FROM books b JOIN authors a ON a.id = b.author_id", verb: "update", strict: "authors: SELECT; books: UPDATE", gone: "b"},
 	{sql: "UPDATE books AS b SET title = ''", verb: "update", strict: "books: UPDATE"},
-	{sql: "UPDATE notes n JOIN tags t ON t.note_id = n.id SET n.text = ''", verb: "update", strict: "notes: UPDATE; tags: SELECT"},
+	// Which of the tables joined between UPDATE and SET are written is in the
+	// SET list: all of them keep the operation of the statement, as in v1.2.0.
+	{sql: "UPDATE notes n JOIN tags t ON t.note_id = n.id SET n.text = ''", verb: "update", strict: "notes: UPDATE; tags: UPDATE"},
+	{sql: "UPDATE authors a JOIN books b ON b.author_id = a.id SET b.title = a.name", verb: "update", strict: "authors: UPDATE; books: UPDATE"},
+	{sql: "UPDATE books b INNER JOIN tags t ON t.book_id = b.id LEFT JOIN shelves s ON s.id = b.shelf_id SET b.n = 1, t.n = 2 WHERE s.id IN (SELECT shelf_id FROM audit JOIN users u ON 1 = 1)", verb: "update", strict: "audit: SELECT; books: UPDATE; shelves: UPDATE; tags: UPDATE; users: SELECT"},
+	{sql: "UPDATE notes n JOIN (SELECT note_id FROM tags JOIN labels l ON 1 = 1) s ON s.note_id = n.id SET n.text = (SELECT max(name) FROM authors JOIN books ON 1 = 1)", verb: "update", strict: "authors: SELECT; books: SELECT; labels: SELECT; notes: UPDATE; tags: SELECT"},
+	{sql: "UPDATE a JOIN b ON 1 = 1 SET a.x = 1; SELECT * FROM c JOIN d ON 1 = 1", verb: "update", strict: "a: UPDATE; b: UPDATE; c: SELECT; d: SELECT"},
+	// After SET, a join is not one of the updated tables.
+	{sql: "UPDATE a JOIN b ON 1 = 1 SET a.x = 1 FROM c JOIN d ON 1 = 1", verb: "update", strict: "a: UPDATE; b: UPDATE; c: SELECT; d: SELECT"},
+	// DELETE FROM with a list, and with a second FROM or USING: every name of
+	// the list is deleted from, and a name that is an alias stands for its
+	// table.
+	{sql: "DELETE FROM books, tags USING books JOIN tags ON tags.book_id = books.id", verb: "delete", strict: "books: DELETE; tags: DELETE"},
+	{sql: "DELETE FROM b FROM dbo.books b JOIN authors a ON a.id = b.author_id", verb: "delete", strict: "authors: SELECT; dbo.books: DELETE", gone: "b, dbo"},
+	{sql: "DELETE FROM b USING books AS b JOIN authors a ON a.id = b.author_id", verb: "delete", strict: "authors: SELECT; books: DELETE", gone: "b"},
+	{sql: "DELETE FROM books FROM dbo.books JOIN authors a ON a.id = books.author_id", verb: "delete", strict: "authors: SELECT; books: DELETE; dbo.books: DELETE", gone: "dbo"},
+	{sql: "DELETE b FROM shop.books b", verb: "delete", strict: "shop.books: DELETE", gone: "shop"},
+	// Not SQL: a FROM before a comma is read as an alias, as trace.DescribeSQL
+	// reads it, so that no name of v1.2.0 is lost.
+	{sql: "DELETE FROM A FROM,B", verb: "delete", strict: "A: DELETE; B: DELETE"},
+	// A written name of one part is also the table of that name with a
+	// qualifier.
+	{sql: "UPDATE books SET title = a.name FROM dbo.books JOIN authors a ON a.id = books.author_id", verb: "update", strict: "authors: SELECT; books: UPDATE; dbo.books: UPDATE", gone: "dbo"},
+	// DELETE and MERGE without FROM and INTO, as SQL Server allows. For
+	// database/sql the table is listed with the other tables of the statement.
+	{sql: "DELETE notes WHERE id IN (SELECT id FROM tags)", verb: "delete", strict: "notes: DELETE; tags: SELECT"},
+	{sql: "DELETE notes WHERE id = 1", verb: "delete", strict: "-", wide: "notes: DELETE"},
+	{sql: "DELETE dbo.notes", verb: "delete", strict: "-", wide: "dbo.notes: DELETE"},
+	{sql: "DELETE notes OUTPUT deleted.id INTO archive", verb: "delete", strict: "archive: INSERT; notes: DELETE"},
+	{sql: "MERGE stock AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN UPDATE SET qty = i.qty", verb: "merge", strict: "incoming: SELECT; stock: MERGE", gone: "SET"},
+	{sql: "MERGE TOP (10) dbo.stock USING (SELECT * FROM incoming) i ON 1 = 1 WHEN MATCHED THEN DELETE", verb: "merge", strict: "dbo.stock: MERGE; incoming: SELECT"},
+	{sql: "SELECT * FROM a INNER MERGE JOIN b ON 1 = 1", verb: "select", strict: "a: SELECT; b: SELECT"},
 	{sql: "UPDATE dbo.notes SET x = 1 FROM dbo.notes n JOIN tags t ON 1 = 1", verb: "update", strict: "dbo.notes: UPDATE; tags: SELECT", gone: "dbo"},
 	{sql: "UPDATE b SET x = (SELECT max(y) FROM other b)", verb: "update", strict: "b: UPDATE; other: SELECT"},
 	{sql: "UPDATE notes SET text = '' FROM notes JOIN tags t ON t.note_id = notes.id", verb: "update", strict: "notes: UPDATE; tags: SELECT"},
@@ -108,6 +139,10 @@ var sqlStatements = []struct{ sql, verb, strict, wide, gone string }{
 	{sql: "WITH u AS (SELECT * FROM notes n JOIN tags t ON 1 = 1) UPDATE u SET x = 1", verb: "update", strict: "notes: UPDATE; tags: UPDATE", gone: "u"},
 	{sql: "WITH notes AS (SELECT * FROM notes WHERE id > 1) SELECT * FROM notes", verb: "select", strict: "-", wide: "notes: SELECT"},
 	{sql: "WITH RECURSIVE notes AS (SELECT 1 UNION ALL SELECT n FROM notes) SELECT * FROM notes", verb: "select", strict: "-", gone: "notes"},
+	// For GORM a name of WITH belongs to its statement.
+	{sql: "WITH notes AS (SELECT 1) SELECT * FROM notes; DELETE FROM notes WHERE id = 1", verb: "select", strict: "-", wide: "notes: DELETE"},
+	{sql: "SELECT * FROM c; WITH c AS (SELECT * FROM notes) SELECT * FROM c; UPDATE c SET x = 1", verb: "select", strict: "notes: SELECT", wide: "c: SELECT, UPDATE; notes: SELECT"},
+	{sql: "WITH c AS (SELECT 1) SELECT * FROM (SELECT 1; SELECT 2) x JOIN c ON 1 = 1", verb: "select", strict: "-", gone: "c"},
 
 	// Joins and subqueries.
 	{sql: "SELECT * FROM notes n, tags t WHERE t.note_id = n.id", verb: "select", strict: "notes: SELECT; tags: SELECT"},
@@ -122,12 +157,23 @@ var sqlStatements = []struct{ sql, verb, strict, wide, gone string }{
 	{sql: "MERGE INTO stock USING incoming_rows(1) AS i ON 1 = 1 WHEN MATCHED THEN DELETE", verb: "merge", strict: "stock: MERGE"},
 	{sql: "DELETE FROM notes USING unnest(?) AS ids (id) WHERE notes.id = ids.id", verb: "delete", strict: "notes: DELETE"},
 	{sql: "TRUNCATE TABLE notes", verb: "truncate", strict: "-"},
+	// USING names a table only in DELETE and MERGE.
+	{sql: "SELECT CONVERT(name USING utf8mb4) FROM notes", verb: "select", strict: "notes: SELECT"},
+	{sql: "SELECT CONVERT(name USING utf8mb4)", verb: "select", strict: "-"},
+	{sql: "DELETE FROM notes WHERE CHAR(120 USING ascii) = CONVERT(text USING utf8mb4)", verb: "delete", strict: "notes: DELETE"},
+	{sql: "ALTER TABLE notes ALTER COLUMN a TYPE int USING a::int", verb: "alter", strict: "-"},
+	// The statement before it is a DELETE: this one is not.
+	{sql: "DELETE FROM tags; ALTER TABLE notes ALTER COLUMN n TYPE int USING n::int", verb: "delete", strict: "tags: DELETE"},
+	{sql: "SELECT * FROM notes JOIN tags USING (id); SELECT 1 USING x", verb: "select", strict: "notes: SELECT; tags: SELECT"},
 	{sql: "EXPLAIN SELECT * FROM notes", verb: "explain", strict: "notes: SELECT"},
 
 	// What the reader of v1.2.0 for GORM found and trace.DescribeSQL does
 	// not: it is kept for GORM.
 	{sql: "SELECT * FROM notes (NOLOCK) WHERE id = 1", verb: "select", strict: "-", wide: "notes: SELECT"},
 	{sql: "SELECT * FROM notes WITH (NOLOCK) JOIN tags (NOLOCK, READPAST) ON 1 = 1", verb: "select", strict: "notes: SELECT", wide: "notes: SELECT; tags: SELECT"},
+	{sql: "SELECT * FROM notes (INDEX(ix_notes))", verb: "select", strict: "-", wide: "notes: SELECT"},
+	{sql: "SELECT * FROM notes WITH (INDEX = ix_notes, FORCESEEK(ix_notes(id))) JOIN tags (INDEX(1), NOLOCK) ON 1 = 1 JOIN f (INDEX) ON 1 = 1", verb: "select", strict: "notes: SELECT", wide: "f: SELECT; notes: SELECT; tags: SELECT"},
+	{sql: "SELECT * FROM notes (INDEX(SELECT 1))", verb: "select", strict: "-", wide: "notes: SELECT"},
 	{sql: "SELECT * FROM statistics", verb: "select", strict: "-", wide: "statistics: SELECT"},
 	{sql: "SET NOCOUNT ON UPDATE notes SET text = ''", verb: "set", strict: "-", wide: "notes: UPDATE"},
 	{sql: "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO UPDATE notes SET text = ''", verb: "create", strict: "-", wide: "notes: UPDATE"},
@@ -178,6 +224,9 @@ func TestSQLTablesUnknownParts(t *testing.T) {
 	const u = sqlUnknownText
 	for _, c := range []struct{ sql, want string }{
 		{"SELECT * FROM notes WHERE " + u, "notes: SELECT"},
+		// WITH that defines no name.
+		{"SELECT TOP 5 WITH TIES * FROM notes WHERE " + u + " AND a = 1", "notes: SELECT"},
+		{"SELECT a, count(*) FROM notes GROUP BY a WITH ROLLUP HAVING " + u + " AND a = 1", "notes: SELECT"},
 		{"SELECT " + u + " FROM notes", "notes: SELECT"},
 		{"SELECT * FROM notes WHERE x = '" + u + "'", "notes: SELECT"},
 		{"SELECT * FROM notes /* " + u + " */ JOIN tags ON 1 = 1", "notes: SELECT; tags: SELECT"},
@@ -216,6 +265,29 @@ func TestSQLTablesUnknownParts(t *testing.T) {
 		// A name of WITH that is not known may be any name of one part.
 		{"WITH " + u + " AS (SELECT * FROM notes) SELECT * FROM tags JOIN dbo.audit ON 1 = 1", "dbo.audit: SELECT"},
 		{"WITH c AS (SELECT * FROM notes), x" + u + " (id) AS (SELECT 1) DELETE FROM tags", "-"},
+		// A part between WITH and the statement may define any name.
+		{"WITH " + u + " SELECT * FROM c JOIN dbo.notes n ON 1 = 1", "dbo.notes: SELECT"},
+		{"WITH a AS (SELECT 1) " + u + " SELECT * FROM c JOIN dbo.notes n ON 1 = 1", "dbo.notes: SELECT"},
+		{"WITH " + u + " c AS (SELECT * FROM c) SELECT * FROM tags", "-"},
+		{"WITH c " + u + " AS (SELECT 1) SELECT * FROM c", "-"},
+		{"SELECT * FROM notes n WHERE EXISTS (WITH " + u + " SELECT 1 FROM c) ", "-"},
+		{"SELECT * FROM notes ORDER BY id FETCH FIRST 3 ROWS WITH TIES " + u, "notes: SELECT"},
+		{"SELECT * FROM notes WITH (NOLOCK) WHERE " + u, "notes: SELECT"},
+		{"WITH c AS (SELECT * FROM notes WHERE " + u + ") SELECT * FROM c JOIN tags ON 1 = 1", "notes: SELECT; tags: SELECT"},
+		{"WITH c AS (SELECT 1) SELECT * FROM c WHERE " + u + "; SELECT * FROM tags " + u, "tags: SELECT"},
+		// A table is listed only when it is one also without the part.
+		{"SELECT * FROM a " + u + ".b JOIN tags ON 1 = 1", "tags: SELECT"},
+		{"SELECT * FROM f " + u + "(1) JOIN tags ON 1 = 1", "tags: SELECT"},
+		{"SELECT * FROM \"x\"" + u + "\"y\" JOIN tags ON 1 = 1", "tags: SELECT"},
+		{"-" + u + "- FROM notes\nSELECT * FROM tags", "tags: SELECT"},
+		{"SELECT * FROM tags -" + u + "- JOIN notes ON 1 = 1", "tags: SELECT"},
+		// b may be the alias that is not known.
+		{"DELETE FROM b " + u + " FROM dbo.books " + u + " JOIN authors a ON 1 = 1", "authors: DELETE; dbo.books: DELETE"},
+		{"DELETE FROM b " + u + " FROM dbo.books b JOIN authors a ON 1 = 1", "authors: SELECT; dbo.books: DELETE"},
+		{"DELETE FROM b FROM dbo.books " + u + " JOIN authors a ON 1 = 1", "authors: DELETE; dbo.books: DELETE"},
+		{"SELECT * FROM tags /" + u + "* JOIN notes ON 1 = 1 */", "tags: SELECT"},
+		{"SELECT * FROM notes n, " + u + ", tags", "notes: SELECT; tags: SELECT"},
+		{"DELETE FROM notes " + u + " WHERE id IN (SELECT note_id FROM tags)", "notes: DELETE; tags: SELECT"},
 	} {
 		for _, wide := range []bool{false, true} {
 			r := readSQL(c.sql, wide)
@@ -245,6 +317,24 @@ func TestSinceV12(t *testing.T) {
 	}
 	if got := sqlAccessText(sinceV12(sqlRead{}, []string{"notes"}, "DELETE")); got != "notes: DELETE" {
 		t.Errorf("a reader that finds nothing: %q", got)
+	}
+	// What trace.DescribeSQL reads and is not a table is not added again,
+	// unless the statement would list nothing: v1.2.0 listed a table for it,
+	// and an endpoint that runs it through a handle the analyzer does not
+	// know documents the outages of the database because of that.
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT CONVERT(name USING utf8mb4) FROM notes", "notes: SELECT"},
+		{"SELECT CONVERT(name USING utf8mb4)", "utf8mb4: SELECT"},
+		{"DELETE FROM b FROM dbo.books b JOIN authors a ON a.id = b.author_id", "authors: SELECT; dbo.books: DELETE"},
+		{"DELETE FROM b USING books AS b JOIN authors a ON a.id = b.author_id", "authors: SELECT; books: DELETE"},
+		{"DELETE notes WHERE id = 1", "-"},
+		{"DELETE notes WHERE id IN (SELECT id FROM tags)", "notes: DELETE; tags: SELECT"},
+		{"MERGE stock AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN DELETE", "incoming: SELECT; stock: MERGE"},
+	} {
+		op, v12 := trace.DescribeSQL(c.sql)
+		if got := sqlAccessText(sinceV12(readSQL(c.sql, false), v12, strings.ToUpper(op))); got != c.want {
+			t.Errorf("sinceV12 of %q = %q, want %q (v1.2.0 read %q)", c.sql, got, c.want, v12)
+		}
 	}
 }
 

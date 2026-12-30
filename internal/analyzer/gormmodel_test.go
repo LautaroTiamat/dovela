@@ -223,9 +223,11 @@ func TestManyToMany(t *testing.T) {
 		}
 	}
 	// A model declares the join table: nothing is added, and the model is
-	// the table.
+	// the table, with a link to each side through the columns that GORM uses.
 	if tables := tablesNamed(m, "order_items"); len(tables) != 1 || tables[0].Model != "memory.OrderItem" {
 		t.Errorf("order_items: %+v", tables)
+	} else if got, want := tableText(tables[0]), "user_id bigint pk -> app_users.id; item_id bigint pk -> items_v2.id; belongs_to app_users.id by user_id (User); belongs_to items_v2.id by item_id (Item)"; got != want {
+		t.Errorf("order_items:\n got %s\nwant %s", got, want)
 	}
 	// The other side is not a model: as in v1.2.0, a column and no table.
 	if tables := tablesNamed(m, "user_things"); len(tables) != 0 {
@@ -354,19 +356,23 @@ func TestManyToManyKeys(t *testing.T) {
 		}
 	}
 	// A key that is not a column of the model, or a model without a primary
-	// key: the columns of the join table are not known, so it is not added.
-	// The field is still not a has_many relation.
+	// key: the columns of the join table are not known, so it is not added,
+	// and the field keeps the link that v1.2.0 drew.
 	for _, name := range []string{"team_broken", "person_boxes"} {
 		if tables := tablesNamed(m, name); len(tables) != 0 {
 			t.Errorf("%s: %s", name, tableText(tables[0]))
 		}
 	}
+	var others []string
 	for _, table := range m.Tables {
 		for _, r := range table.Relations {
 			if r.Kind != model.RelBelongsTo {
-				t.Errorf("%s has the relation %+v", table.Name, r)
+				others = append(others, fmt.Sprintf("%s %s %s.%s by %s (%s)", table.Name, r.Kind, r.Table, r.References, r.ForeignKey, r.Field))
 			}
 		}
+	}
+	if got, want := strings.Join(others, "; "), "persons has_many boxes.id by person_id (Boxes); teams has_many persons.id by missing (Broken)"; got != want {
+		t.Errorf("the relations that are not of a join table:\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -434,6 +440,415 @@ func TestPreloadOfManyToMany(t *testing.T) {
 	} {
 		if got[name] != want {
 			t.Errorf("%s: tables %q, want %q", name, got[name], want)
+		}
+	}
+}
+
+// namedJoinModels are many2many relations whose names GORM does not take as
+// written: tags that are not in lower case, a join table that a model
+// declares, relations of a model to itself with fields in irregular plurals,
+// a key with the tag of older versions of GORM, and a relation in an
+// embedded struct.
+const namedJoinModels = `package memory
+
+// Account has relations whose tags are not in lower case.
+type Account struct {
+	ID       uint     ` + "`gorm:\"primarykey\"`" + `
+	Roles    []Role   ` + "`gorm:\"many2many:AccountRoles\"`" + `
+	More     []Role   ` + "`gorm:\"many2many:AccountRole\"`" + `
+	Tags     []Tag    ` + "`gorm:\"many2many:ACCOUNT_TAGS\"`" + `
+	Statuses []Status ` + "`gorm:\"many2many:AccountStatus\"`" + `
+	APIKeys  []APIKey ` + "`gorm:\"many2many:AccountAPIKeys\"`" + `
+	People   []Person ` + "`gorm:\"many2many:AccountPerson\"`" + `
+}
+
+// AccountRole declares the join table of the roles of an account.
+type AccountRole struct {
+	AccountID uint ` + "`gorm:\"primaryKey\"`" + `
+	RoleID    uint ` + "`gorm:\"primaryKey\"`" + `
+}
+
+// Role is a role.
+type Role struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Tag is a tag.
+type Tag struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Status is a status.
+type Status struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// APIKey is a key.
+type APIKey struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Person has a field with the plural of its own name.
+type Person struct {
+	ID     uint      ` + "`gorm:\"primarykey\"`" + `
+	People []*Person ` + "`gorm:\"many2many:person_people\"`" + `
+}
+
+// Node has relations to itself.
+type Node struct {
+	ID        uint    ` + "`gorm:\"primarykey\"`" + `
+	Children  []*Node ` + "`gorm:\"many2many:node_children\"`" + `
+	Movies    []*Node ` + "`gorm:\"many2many:node_movies\"`" + `
+	Statuses  []*Node ` + "`gorm:\"many2many:node_statuses\"`" + `
+	People    []*Node ` + "`gorm:\"many2many:node_people\"`" + `
+	Leaves    []*Node ` + "`gorm:\"many2many:node_leaves\"`" + `
+	HTTPPeers []*Node ` + "`gorm:\"many2many:node_peers\"`" + `
+}
+
+// Legacy has a key with the tag of older versions of GORM.
+type Legacy struct {
+	Code string ` + "`gorm:\"primary_key\"`" + `
+	Tags []Tag  ` + "`gorm:\"many2many:legacy_tags\"`" + `
+}
+
+// Shared is embedded in Doc.
+type Shared struct {
+	Tags []Tag ` + "`gorm:\"many2many:shared_tags\"`" + `
+}
+
+// Doc embeds a struct with a relation.
+type Doc struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+	Shared
+}
+
+// HTTPRoute has a name with an initialism.
+type HTTPRoute struct {
+	ID   uint  ` + "`gorm:\"primarykey\"`" + `
+	Tags []Tag ` + "`gorm:\"many2many:route_tags\"`" + `
+}
+`
+
+// joinTableShapes writes the join tables that the analyzer added, each as
+// "name(column, column)", and the relations of the models that are not
+// belongs_to.
+func joinTableShapes(m *model.Manifest) (joins, others []string) {
+	for _, table := range m.Tables {
+		if strings.Count(table.Model, ".") == 2 { // memory.Type.Field
+			var cols []string
+			for _, c := range table.Columns {
+				cols = append(cols, c.Name)
+			}
+			joins = append(joins, table.Name+"("+strings.Join(cols, ", ")+")")
+		}
+		for _, r := range table.Relations {
+			if r.Kind != model.RelBelongsTo {
+				others = append(others, fmt.Sprintf("%s %s %s by %s (%s)", table.Name, r.Kind, r.Table, r.ForeignKey, r.Field))
+			}
+		}
+	}
+	return joins, others
+}
+
+// TestJoinTableNamesOfGORM: the join tables have the names and the columns
+// that GORM v1.31.2 gives them (schema.Parse of these models, with its
+// default naming).
+func TestJoinTableNamesOfGORM(t *testing.T) {
+	t.Parallel()
+	m := modelTables(t, map[string]string{"named.go": namedJoinModels})
+	joins, others := joinTableShapes(m)
+	// account_roles is declared by the model AccountRole, so it is not here;
+	// "leafe_id" is what GORM's singular rules give for Leaves.
+	want := []string{
+		"account_api_keys(account_id, api_key_id)",
+		"account_people(account_id, person_id)",
+		"account_statuses(account_id, status_id)",
+		"account_tags(account_id, tag_id)",
+		"legacy_tags(legacy_code, tag_id)",
+		"node_children(node_id, child_id)",
+		"node_leaves(node_id, leafe_id)",
+		"node_movies(node_id, movie_id)",
+		"node_peers(node_id, http_peer_id)",
+		"node_people(node_id, person_id)",
+		"node_statuses(node_id, status_id)",
+		"person_people(person_id)",
+		"route_tags(http_route_id, tag_id)",
+		"shared_tags(doc_id, tag_id)",
+	}
+	if got := strings.Join(joins, "\n"); got != strings.Join(want, "\n") {
+		t.Errorf("join tables:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+	}
+	// The model that declares account_roles is the join table of both
+	// fields, with one link to each side.
+	if tables := tablesNamed(m, "account_roles"); len(tables) != 1 || tables[0].Model != "memory.AccountRole" {
+		t.Errorf("account_roles: %+v", tables)
+	} else if got, want := tableText(tables[0]), "account_id bigint pk -> accounts.id; role_id bigint pk -> roles.id; belongs_to accounts.id by account_id (Account); belongs_to roles.id by role_id (Role)"; got != want {
+		t.Errorf("account_roles:\n got %s\nwant %s", got, want)
+	}
+	for _, name := range []string{"AccountRoles", "AccountRole", "ACCOUNT_TAGS", "AccountStatus"} {
+		if tables := tablesNamed(m, name); len(tables) != 0 {
+			t.Errorf("a table has the name of the tag as written: %s", name)
+		}
+	}
+	// The key of Legacy is a key, and its column is the one of the join table.
+	for _, table := range tablesNamed(m, "legacy_tags") {
+		if got, want := tableText(table), "legacy_code text pk -> legacies.code; tag_id bigint pk -> tags.id; belongs_to legacies.code by legacy_code (Legacy); belongs_to tags.id by tag_id (Tag)"; got != want {
+			t.Errorf("legacy_tags:\n got %s\nwant %s", got, want)
+		}
+	}
+	// The relation of the embedded struct belongs to the model that embeds
+	// it. The struct itself is not a table for GORM unless the application
+	// uses it as one; its link is the one of v1.2.0.
+	for _, table := range tablesNamed(m, "shared_tags") {
+		if table.Model != "memory.Doc.Tags" || !strings.Contains(tableText(table), "doc_id bigint pk -> docs.id") {
+			t.Errorf("shared_tags: model %q, %s", table.Model, tableText(table))
+		}
+	}
+	if got, want := strings.Join(others, "; "), "shareds has_many tags by shared_id (Tags)"; got != want {
+		t.Errorf("the relations that are not of a join table:\n got %s\nwant %s", got, want)
+	}
+}
+
+// namingRelations are the links that v1.2.0 drew for namedJoinModels: one
+// has_many for each many2many field.
+const namingRelations = "accounts has_many roles by account_id (Roles); accounts has_many roles by account_id (More); " +
+	"accounts has_many tags by account_id (Tags); accounts has_many statuses by account_id (Statuses); " +
+	"accounts has_many api_keys by account_id (APIKeys); accounts has_many persons by account_id (People); " +
+	"http_routes has_many tags by http_route_id (Tags); legacies has_many tags by legacy_id (Tags); " +
+	"nodes has_many nodes by node_id (Children); nodes has_many nodes by node_id (Movies); nodes has_many nodes by node_id (Statuses); " +
+	"nodes has_many nodes by node_id (People); nodes has_many nodes by node_id (Leaves); nodes has_many nodes by node_id (HTTPPeers); " +
+	"persons has_many persons by person_id (People); shareds has_many tags by shared_id (Tags)"
+
+// TestJoinTablesWithOwnNaming: an application that may set its own naming
+// strategy, or its own plurals, gets no join table, because its name is not
+// known, and keeps the links that v1.2.0 drew.
+func TestJoinTablesWithOwnNaming(t *testing.T) {
+	t.Parallel()
+	const schemaStub = "// Package schema is a test stub.\npackage schema\n\n// Namer is a stub.\ntype Namer interface{ TableName(string) string }\n\n// NamingStrategy is a stub.\ntype NamingStrategy struct{ SingularTable bool }\n\n// TableName is a stub.\nfunc (NamingStrategy) TableName(s string) string { return s }\n\n// Tabler is a stub.\ntype Tabler interface{ TableName() string }\n"
+	const inflectionStub = "// Package inflection is a test stub.\npackage inflection\n\n// AddUncountable is a stub.\nfunc AddUncountable(values ...string) {}\n"
+	inflection := []string{"require github.com/jinzhu/inflection v1.0.0", "replace github.com/jinzhu/inflection => ./third_party/inflection"}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		lines []string
+		own   bool
+	}{
+		// main, where the connection is opened, is outside the layers.
+		{"strategy in main", map[string]string{
+			"cmd/api/main.go": "// Command api is the application.\npackage main\n\nimport \"gorm.io/gorm/schema\"\n\nvar naming = schema.NamingStrategy{SingularTable: true}\n\nfunc main() { _ = naming }\n",
+		}, nil, true},
+		{"strategy in an adapter", map[string]string{
+			"internal/memory/naming.go": "package memory\n\nimport \"gorm.io/gorm/schema\"\n\n// Naming is the naming of the tables.\nvar Naming schema.Namer = schema.NamingStrategy{}\n",
+		}, nil, true},
+		{"field of the configuration", map[string]string{
+			"third_party/gorm/config.go": "package gorm\n\n// Config is a stub.\ntype Config struct{ NamingStrategy any }\n",
+			"internal/memory/config.go":  "package memory\n\nimport \"gorm.io/gorm\"\n\n// Config is the configuration.\nfunc Config(n any) *gorm.Config { return &gorm.Config{NamingStrategy: n} }\n",
+		}, nil, true},
+		{"plurals in main", map[string]string{
+			"third_party/inflection/go.mod":        "module github.com/jinzhu/inflection\n\ngo 1.26.0\n",
+			"third_party/inflection/inflection.go": inflectionStub,
+			"cmd/api/main.go":                      "// Command api is the application.\npackage main\n\nimport \"github.com/jinzhu/inflection\"\n\nfunc main() { inflection.AddUncountable(\"tag\") }\n",
+		}, inflection, true},
+		// The field of the configuration, set with a value of another
+		// package, in a package that the analyzer does not type-check.
+		{"field set in main", map[string]string{
+			"third_party/gorm/config.go": "package gorm\n\n// Config is a stub.\ntype Config struct{ NamingStrategy any }\n",
+			"cmd/api/main.go":            "// Command api is the application.\npackage main\n\nimport \"gorm.io/gorm\"\n\nfunc main() { _ = gorm.Config{NamingStrategy: nil} }\n",
+		}, nil, true},
+		// GORM in main without that name does not change the names.
+		{"gorm in main", map[string]string{
+			"cmd/api/main.go": "// Command api is the application.\npackage main\n\nimport \"gorm.io/gorm\"\n\nfunc main() { _ = gorm.DB{} }\n",
+		}, nil, false},
+		// Another type of the package of the naming strategy, in a layer, does
+		// not change the names.
+		{"another type of the package", map[string]string{
+			"internal/memory/tabler.go": "package memory\n\nimport \"gorm.io/gorm/schema\"\n\nvar _ schema.Tabler = nil\n",
+		}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f["internal/memory/named.go"] = namedJoinModels
+			lines := tableGormStubs(f)
+			f["third_party/gorm/schema/schema.go"] = schemaStub
+			for name, src := range c.files {
+				f[name] = src
+			}
+			res := run(t, f, append(lines, c.lines...)...)
+			if res.Manifest == nil {
+				t.Fatalf("no manifest: %v", res.Diagnostics)
+			}
+			for _, d := range res.Diagnostics {
+				t.Errorf("unexpected diagnostic: %s", d)
+			}
+			joins, others := joinTableShapes(res.Manifest)
+			if !c.own {
+				if len(joins) != 14 || len(others) != 1 {
+					t.Errorf("join tables %q, relations %q", joins, others)
+				}
+				return
+			}
+			if len(joins) != 0 {
+				t.Errorf("join tables whose names are not known: %q", joins)
+			}
+			if got := strings.Join(others, "; "); got != namingRelations {
+				t.Errorf("relations:\n got %s\nwant %s", got, namingRelations)
+			}
+			// The model that declares a join table has no links that the
+			// analyzer is not sure of.
+			for _, table := range tablesNamed(res.Manifest, "account_roles") {
+				if len(table.Relations) != 0 {
+					t.Errorf("account_roles: %s", tableText(table))
+				}
+			}
+		})
+	}
+}
+
+// uncertainJoinModels are many2many relations whose join table the analyzer
+// leaves out, next to ones that it adds: a type whose name is not ASCII, two
+// columns with one name, and a model that has the name of the join table
+// without its columns. GORM names the table of Child "children", so Child
+// declares the join table of Parent.Kids.
+const uncertainJoinModels = `package memory
+
+// Señal has a name that is not ASCII.
+type Señal struct {
+	ID   uint  ` + "`gorm:\"primarykey\"`" + `
+	Tags []Tag ` + "`gorm:\"many2many:senal_tags\"`" + `
+}
+
+// Tag is a tag.
+type Tag struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Host has keys whose names have digits and initialisms.
+type Host struct {
+	IPv4      string ` + "`gorm:\"primaryKey\"`" + `
+	SHA256Sum string ` + "`gorm:\"primaryKey\"`" + `
+	Tags      []Tag  ` + "`gorm:\"many2many:host_tags\"`" + `
+	Twice     []Tag  ` + "`gorm:\"many2many:host_twice;joinForeignKey:Ref,Ref\"`" + `
+	Labels    []Tag  ` + "`gorm:\"many2many:host_labels\"`" + `
+}
+
+// HostLabel has the name of the join table of Host.Labels. The analyzer
+// gives to its columns other names than GORM does, so it does not link it.
+type HostLabel struct {
+	HostIPv4      string ` + "`gorm:\"primaryKey\"`" + `
+	HostSHA256Sum string ` + "`gorm:\"primaryKey\"`" + `
+	TagID         uint   ` + "`gorm:\"primaryKey\"`" + `
+}
+
+// Año is the other side of a relation, with a name that is not ASCII.
+type Año struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Coded has a key and a field whose names are not ASCII.
+type Coded struct {
+	Código  string ` + "`gorm:\"primaryKey\"`" + `
+	Tags    []Tag  ` + "`gorm:\"many2many:coded_tags\"`" + `
+}
+
+// Plain has plain keys, a field that is not ASCII, a relation to Año, and
+// tags that are not plain names: one in lower case, which is the name of
+// the table as it is, and one that is not.
+type Plain struct {
+	ID      uint  ` + "`gorm:\"primarykey\"`" + `
+	Señales []Tag ` + "`gorm:\"many2many:plain_signals\"`" + `
+	Años    []Año ` + "`gorm:\"many2many:plain_years\"`" + `
+	Dotted  []Tag ` + "`gorm:\"many2many:app.plain_tags\"`" + `
+	Dashed  []Tag ` + "`gorm:\"many2many:Plain-Tags\"`" + `
+}
+
+// Club has a join table with the name that GORM would give to the table
+// of Membership, which has another table.
+type Club struct {
+	ID      uint  ` + "`gorm:\"primarykey\"`" + `
+	Members []Kid ` + "`gorm:\"many2many:memberships\"`" + `
+}
+
+// Membership is not the join table of Club.Members.
+type Membership struct {
+	ClubID uint ` + "`gorm:\"primaryKey\"`" + `
+	KidID  uint ` + "`gorm:\"primaryKey\"`" + `
+}
+
+// TableName is another table.
+func (Membership) TableName() string { return "member_rows" }
+
+// Parent has a join table that the model Child declares, and one that the
+// model PetOwner declares with other columns.
+type Parent struct {
+	ID   uint  ` + "`gorm:\"primarykey\"`" + `
+	Kids []Kid ` + "`gorm:\"many2many:children\"`" + `
+	Pets []Pet ` + "`gorm:\"many2many:pet_owners\"`" + `
+}
+
+// Kid is a kid.
+type Kid struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Child is the join table of Parent.Kids.
+type Child struct {
+	ParentID uint ` + "`gorm:\"primaryKey\"`" + `
+	KidID    uint ` + "`gorm:\"primaryKey\"`" + `
+}
+
+// Pet is a pet.
+type Pet struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// PetOwner has the name of the join table of Parent.Pets, and not its columns.
+type PetOwner struct {
+	ParentID uint ` + "`gorm:\"primaryKey\"`" + `
+	Animal   uint ` + "`gorm:\"primaryKey\"`" + `
+}
+`
+
+// TestJoinTablesLeftOut: a join table whose name or columns the analyzer is
+// not sure of is not added, and its field keeps the link of v1.2.0. The
+// names of host_tags are those that GORM v1.31.2 gives; with the two columns
+// of host_twice, GORM cannot build the join table at all.
+func TestJoinTablesLeftOut(t *testing.T) {
+	t.Parallel()
+	m := modelTables(t, map[string]string{"uncertain.go": uncertainJoinModels})
+	joins, others := joinTableShapes(m)
+	if got, want := strings.Join(joins, "; "), "app.plain_tags(plain_id, tag_id); host_tags(host_ipv4, host_sha256_sum, tag_id); memberships(club_id, kid_id); plain_signals(plain_id, tag_id)"; got != want {
+		t.Errorf("join tables:\n got %s\nwant %s", got, want)
+	}
+	if got, want := strings.Join(others, "; "), "codeds has_many tags by coded_id (Tags); hosts has_many tags by host_id (Twice); hosts has_many tags by host_id (Labels); "+
+		"parents has_many pets by parent_id (Pets); plains has_many años by plain_id (Años); plains has_many tags by plain_id (Dashed); señals has_many tags by señal_id (Tags)"; got != want {
+		t.Errorf("the relations that are not of a join table:\n got %s\nwant %s", got, want)
+	}
+	// The model Child is the join table of Parent.Kids, by the name that
+	// GORM gives to its table: it is linked to both sides.
+	for _, table := range m.Tables {
+		switch table.Model {
+		case "memory.Child":
+			if got, want := tableText(table), "parent_id bigint pk -> parents.id; kid_id bigint pk -> kids.id; belongs_to parents.id by parent_id (Parent); belongs_to kids.id by kid_id (Kid)"; got != want {
+				t.Errorf("the model that declares children:\n got %s\nwant %s", got, want)
+			}
+		case "memory.Membership":
+			if got, want := tableText(table), "club_id bigint pk; kid_id bigint pk"; table.Name != "member_rows" || got != want {
+				t.Errorf("the model with another table: %s: %s", table.Name, got)
+			}
+		case "memory.HostLabel":
+			if len(table.Relations) != 0 {
+				t.Errorf("the model whose columns have other names: %s", tableText(table))
+			}
+		case "memory.PetOwner":
+			if got, want := tableText(table), "parent_id bigint pk; animal bigint pk"; got != want {
+				t.Errorf("the model that lacks a column of pet_owners:\n got %s\nwant %s", got, want)
+			}
+		}
+	}
+	for _, name := range []string{"children", "senal_tags", "host_twice", "coded_tags", "plain_years", "Plain-Tags", "plain_tags"} {
+		if tables := tablesNamed(m, name); len(tables) != 0 {
+			t.Errorf("%s: %s", name, tableText(tables[0]))
 		}
 	}
 }

@@ -299,21 +299,28 @@ func sqlListedVerb(verb string) bool {
 // sinceV12 returns the tables that the reader found in a constant statement,
 // and makes sure that none of the tables of v1.2.0 is missing: a table that
 // v1.2.0 listed (v12, with the operation op of the statement) and the reader
-// does not have, other than the aliases it left out, is added as v1.2.0 had
-// it. The reader has every such table by construction, and its tests
-// compare the two for every statement they know; this is the last guard.
+// does not have, other than the names it left out because they are not
+// tables (sqlRead.notTables), is added as v1.2.0 had it. The reader has
+// every such table by construction, and its tests compare the two for every
+// statement they know; this is the last guard.
+//
+// A statement that listed a table in v1.2.0 still lists one: when every
+// name of v1.2.0 is one that the reader left out, as in SELECT CONVERT(name
+// USING utf8mb4), the names stay as v1.2.0 had them. An endpoint that runs
+// it through a handle the analyzer does not know documents the outages of
+// the database because of that table.
 func sinceV12(r sqlRead, v12 []string, op string) []model.TableAccess {
 	out := r.tables
 	listed := make(map[string]bool, len(r.tables))
 	for _, t := range r.tables {
 		listed[t.Table] = true
 	}
-	aliases := make(map[string]bool, len(r.aliases))
-	for _, alias := range r.aliases {
-		aliases[alias] = true
+	notTables := make(map[string]bool, len(r.notTables))
+	for _, name := range r.notTables {
+		notTables[name] = true
 	}
 	for _, name := range v12 {
-		if !listed[name] && !aliases[strings.ToLower(name)] {
+		if !listed[name] && (len(r.tables) == 0 || !notTables[strings.ToLower(name)]) {
 			out = mergeAccess(out, []model.TableAccess{{Table: name, Operations: []string{op}}})
 		}
 	}

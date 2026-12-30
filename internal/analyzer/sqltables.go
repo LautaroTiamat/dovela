@@ -24,8 +24,14 @@ import (
 // very long text in a program cannot make dovela check slow.
 
 // sqlUnknown stands, in the text of a statement, for a part that is known
-// only when the program runs (see sqlTexts). A word or a quoted name that
+// only when the program runs (see sqlTextsOf). A word or a quoted name that
 // holds it is never a keyword, a table or an alias.
+//
+// The reader takes such a part to be a value, a condition, a name, a part
+// of a name or nothing. A table is listed only when it is also a table of
+// the text without the part and of the text with a name in its place
+// (readSQL), and no name of one part is listed when the part may define a
+// name of WITH.
 const sqlUnknown = '\uFFFC'
 
 const sqlUnknownText = string(sqlUnknown)
@@ -48,9 +54,15 @@ type sqlRead struct {
 	// tables are the tables of the text, sorted by name, each with its
 	// operations, sorted.
 	tables []model.TableAccess
-	// aliases are the names after UPDATE that the reader left out because
-	// they are aliases of a table of the same statement, in lower case.
-	aliases []string
+	// notTables are the names that trace.DescribeSQL reads as tables and the
+	// reader left out, in lower case: an alias of a table of the same
+	// statement where the written table is named, and the word after a USING
+	// that is not the one of DELETE or MERGE.
+	notTables []string
+	// lone are the written tables that trace.DescribeSQL does not read: the
+	// one of DELETE notes WHERE ... and of MERGE stock USING ..., without
+	// FROM and INTO.
+	lone []string
 	// tokens and work count what the reader did, for the tests.
 	tokens, work int
 }
@@ -71,18 +83,32 @@ func sqlTables(sql string) (verb string, tables []model.TableAccess) {
 // CONFLICT DO UPDATE, FOR UPDATE and ON DUPLICATE KEY UPDATE. A name keeps
 // its qualifier and its case, without quotes.
 //
-// The name after UPDATE, and the names between DELETE and FROM, are looked
-// up among the aliases of the same query of the same statement: an alias is
-// not a table, and the table it stands for is the one written.
+// USING names a table only in a statement with DELETE or MERGE, and not
+// inside CONVERT(... USING ...) or CHAR(... USING ...).
+//
+// The name after UPDATE, the names between DELETE and FROM, and the names
+// of the list of DELETE FROM a, b USING ... and of DELETE FROM b FROM ...,
+// are looked up among the aliases of the same query of the same statement:
+// an alias is not a table, and the table it stands for is the one written.
+// A written name of one part is also the table of that name with a
+// qualifier, as in UPDATE books SET ... FROM dbo.books.
 //
 // The operation of a table comes from the keyword in front of it: INSERT
 // after INTO (MERGE after MERGE INTO), UPDATE after UPDATE, DELETE for the
-// first table after DELETE FROM, and SELECT for every other reference. A
-// table that a statement writes is shown as written only, also where the
-// same statement reads it. When the reader cannot tell which table a
-// statement that writes changes, as in DELETE TOP (10) FROM notes, the
-// tables of its own query get the operation of the statement, which is what
-// v1.2.0 gave to every table.
+// tables of the list after DELETE FROM, and SELECT for every other
+// reference. A table that a statement writes is shown as written only, also
+// where the same statement reads it. No table that v1.2.0 showed as written
+// is shown as only read: when the reader cannot tell which table a
+// statement that writes changes, the tables get the operation of the
+// statement, which is what v1.2.0 gave to every table. That is so for the
+// tables of the query of DELETE TOP (10) FROM notes, and for every table
+// joined between UPDATE and SET, as in UPDATE a JOIN b ON ... SET, where the
+// SET list, which is not read, tells which ones are written.
+//
+// The table of DELETE notes WHERE ... and of MERGE stock USING ..., as SQL
+// Server writes them without FROM and INTO, is read too (sqlRead.lone). For
+// database/sql it is listed only in a statement that lists another table,
+// which is where v1.2.0 listed tables.
 //
 // wide adds the references that the reader of v1.2.0 for GORM found and
 // trace.DescribeSQL does not have: a table followed by a hint, as in notes
@@ -91,9 +117,37 @@ func sqlTables(sql string) (verb string, tables []model.TableAccess) {
 // table after ON or DO, as in SET NOCOUNT ON UPDATE notes SET; and, in the
 // parts of the text that the reader cannot be sure about, the names that
 // v1.2.0 found there (see legacy). It also reads the tables that follow a
-// subquery in a FROM list.
+// subquery in a FROM list. In this mode a name of WITH belongs to the
+// statement that defines it, and not to the statements after a semicolon.
 func readSQL(sql string, wide bool) sqlRead {
-	r := &sqlReader{wide: wide}
+	out := readSQLText(sql, wide, false)
+	if len(out.tables) == 0 || !strings.ContainsRune(sql, sqlUnknown) {
+		return out
+	}
+	// A part that is not known: a table is listed only when it is a table
+	// whatever the part is, as far as the reader can try. It is read again
+	// without the part and with a name in its place.
+	for _, part := range []string{"", "zz9q"} {
+		other := readSQLText(strings.ReplaceAll(sql, sqlUnknownText, part), wide, part == "")
+		out.work += other.work
+		kept := out.tables[:0]
+		for _, t := range out.tables {
+			for _, o := range other.tables {
+				if o.Table == t.Table {
+					kept = append(kept, t)
+					break
+				}
+			}
+		}
+		out.tables = kept
+	}
+	return out
+}
+
+// readSQLText reads sql as it is (see readSQL). parted is set for a text
+// from which the parts that are not known were taken out.
+func readSQLText(sql string, wide, parted bool) sqlRead {
+	r := &sqlReader{wide: wide, parted: parted}
 	r.lex(sql)
 	r.index()
 	out := sqlRead{verb: r.verb(0, len(r.toks)).word, tokens: len(r.toks)}
@@ -116,8 +170,9 @@ func readSQL(sql string, wide bool) sqlRead {
 		sort.Strings(ops)
 		out.tables = append(out.tables, model.TableAccess{Table: name, Operations: ops})
 	}
-	sort.Strings(r.aliases)
-	out.aliases, out.work = r.aliases, r.work
+	sort.Strings(r.notTables)
+	sort.Strings(r.lone)
+	out.notTables, out.lone, out.work = r.notTables, r.lone, r.work
 	return out
 }
 
@@ -150,9 +205,13 @@ type sqlRef struct {
 	// the same group.
 	group int
 	at    int // index of the first token of the name
-	// target is set for the name after UPDATE when it has one part, so it
-	// may be an alias.
+	// target is set for a written name of one part that may be an alias of
+	// a table of the same query: the name after UPDATE, and a name of the
+	// list of DELETE FROM.
 	target bool
+	// lone is set for a written table that trace.DescribeSQL does not read
+	// (see sqlRead.lone).
+	lone bool
 	// sure is set for a written table that the reader is sure about.
 	sure bool
 	// hidden references are not listed: a written table whose name is not
@@ -174,7 +233,10 @@ type sqlDeleteHead struct {
 
 type sqlReader struct {
 	wide bool
-	toks []sqlTok
+	// parted: the parts that are not known were taken out of the text, so a
+	// FROM list may have an item with nothing in it, as in FROM , notes.
+	parted bool
+	toks   []sqlTok
 	// doubt are the parts of the text that the reader did not read and
 	// cannot be sure about (see sqlDoubt).
 	doubt []sqlSpan
@@ -182,19 +244,32 @@ type sqlReader struct {
 	match  []int          // for "(", the index of its ")" or len(toks)
 	group  []int          // for each token, the index of the innermost "(" around it, or -1
 	opener map[int]string // for "(", the word in front of it, in lower case
-	ctes   map[string][]sqlCTE
-	// cteHole is set when WITH defines a name that is not known: any name
-	// of one part may be that name.
-	cteHole bool
-	listed  map[int]bool           // the starts of the items of the FROM lists that were read
-	delete  map[int]*sqlDeleteHead // by the index of the FROM of a DELETE
+	// ctes are the names defined by WITH, by statement and name. A name
+	// belongs to the statement that defines it; for database/sql, as in
+	// trace.DescribeSQL, to the whole text (statement 0).
+	ctes map[sqlRefKey][]sqlCTE
+	// cteHole is set, by statement, when WITH defines a name that is not
+	// known: any name of one part may be that name.
+	cteHole map[int]bool
+	// stmt is the index of the first token of the statement being read, or
+	// 0 for database/sql.
+	stmt int
+	// updating are the queries, by group, between UPDATE and SET of an
+	// UPDATE of several tables, as in UPDATE a JOIN b ON ... SET.
+	updating map[int]bool
+	// writes is set when the statement being read has DELETE or MERGE,
+	// whose USING names a table.
+	writes bool
+	listed map[int]bool           // the starts of the items of the FROM lists that were read
+	delete map[int]*sqlDeleteHead // by the index of the FROM of a DELETE
 
 	refs      []sqlRef     // of the statement being read
 	delTarget []sqlRef     // names between DELETE and FROM, of the statement being read
 	cteWrites []sqlRef     // names of WITH that the statement writes
 	holes     map[int]bool // groups with an alias that is not known, of the statement being read
 	found     map[string]map[string]bool
-	aliases   []string
+	notTables []string
+	lone      []string
 	work      int
 }
 
@@ -228,14 +303,30 @@ var sqlAfterUpdate = map[string]bool{
 	"full": true, "straight_join": true, "with": true, "from": true,
 }
 
-// sqlHints are the table hints of SQL Server that are written without
-// arguments, as in FROM notes (NOLOCK).
+// sqlHints are the table hints of SQL Server, as in FROM notes (NOLOCK).
+// INDEX and FORCESEEK may have arguments (see hints).
 var sqlHints = map[string]bool{
 	"nolock": true, "readuncommitted": true, "readcommitted": true, "readcommittedlock": true,
 	"repeatableread": true, "serializable": true, "snapshot": true, "holdlock": true, "updlock": true,
 	"xlock": true, "rowlock": true, "paglock": true, "tablock": true, "tablockx": true, "readpast": true,
-	"nowait": true, "forceseek": true, "forcescan": true, "noexpand": true,
+	"nowait": true, "forceseek": true, "forcescan": true, "noexpand": true, "index": true,
 }
+
+// sqlJoins are the words that start a join.
+var sqlJoins = map[string]bool{
+	"join": true, "inner": true, "left": true, "right": true, "cross": true, "natural": true, "full": true,
+	"straight_join": true,
+}
+
+// sqlWithOption are the words after a WITH that does not define names: WITH
+// TIES, WITH ROLLUP, WITH CHECK OPTION, WITH TIME ZONE, WITH ORDINALITY...
+var sqlWithOption = map[string]bool{
+	"ties": true, "rollup": true, "cube": true, "check": true, "time": true, "local": true, "ordinality": true,
+	"no": true, "data": true, "grant": true, "admin": true,
+}
+
+// sqlUsingFunction are the functions whose arguments use USING.
+var sqlUsingFunction = map[string]bool{"convert": true, "char": true}
 
 // lex splits the text into tokens, leaving out comments and the contents of
 // string literals. It is the lexer of trace.DescribeSQL, plus sqlUnknown
@@ -414,14 +505,33 @@ func (r *sqlReader) index() {
 		}
 	}
 	// name AS ( ... ) and name (columns) AS ( ... )
-	r.ctes = map[string][]sqlCTE{}
+	r.ctes, r.cteHole = map[sqlRefKey][]sqlCTE{}, map[int]bool{}
 	recursive := false
+	stmt := 0
+	// defining has the groups in which a WITH is open: from WITH to the verb
+	// of its statement, a part that is not known may define a name.
+	defining := map[int]bool{}
 	for i := 0; i+2 < n; i++ {
 		r.work++
-		if toks[i].kw == "with" {
+		if toks[i].kind == sqlOther && toks[i].text == ";" && r.group[i] < 0 {
+			clear(defining)
+			if r.wide {
+				stmt = i + 1
+			}
+		}
+		switch toks[i].kw {
+		case "with":
 			recursive = toks[i+1].kw == "recursive"
+			if toks[i+1].text != "(" && !sqlWithOption[toks[i+1].kw] {
+				defining[r.group[i]] = true
+			}
+		case "select", "insert", "update", "delete", "merge":
+			delete(defining, r.group[i])
 		}
 		hole := toks[i].kind == sqlHole
+		if hole && defining[r.group[i]] {
+			r.cteHole[stmt] = true // WITH <?> SELECT ..., WITH a AS (...) <?> SELECT ...
+		}
 		if !hole && (toks[i].kind != sqlWord && toks[i].kind != sqlQuoted || toks[i].kw == "as") {
 			continue
 		}
@@ -437,11 +547,11 @@ func (r *sqlReader) index() {
 			}
 			if k < n && toks[k].text == "(" && (i == 0 || toks[i-1].kw == "with" || toks[i-1].kw == "recursive" || toks[i-1].text == ",") {
 				if hole {
-					r.cteHole = true
+					r.cteHole[stmt] = true
 					continue
 				}
-				name := strings.ToLower(toks[i].text)
-				r.ctes[name] = append(r.ctes[name], sqlCTE{open: k, shut: r.match[k], recursive: recursive})
+				key := sqlRefKey{stmt, strings.ToLower(toks[i].text)}
+				r.ctes[key] = append(r.ctes[key], sqlCTE{open: k, shut: r.match[k], recursive: recursive})
 			}
 		}
 	}
@@ -509,6 +619,9 @@ func (r *sqlReader) walk() {
 		if t.kind == sqlOther && t.text == ";" && r.group[i] < 0 {
 			r.flush(start, i)
 			start = i + 1
+			if r.wide {
+				r.stmt = start
+			}
 			continue
 		}
 		if t.kind != sqlWord {
@@ -526,6 +639,14 @@ func (r *sqlReader) walk() {
 			if name == "" && !hole {
 				continue
 			}
+			if t.kw == "using" && (!r.writes || sqlUsingFunction[r.opener[r.group[i]]]) {
+				// CONVERT(name USING utf8mb4), ALTER TABLE ... USING a::int,
+				// CREATE INDEX i USING BTREE ON t: not a table.
+				if !hole {
+					r.notTables = append(r.notTables, strings.ToLower(name))
+				}
+				continue
+			}
 			ref := sqlRef{name: name, op: opSelect, group: r.group[i], at: i + 1}
 			if t.kw == "into" {
 				ref.op, ref.sure = opInsert, true
@@ -540,7 +661,13 @@ func (r *sqlReader) walk() {
 		case "update":
 			r.update(i)
 		case "delete":
+			r.writes = true
 			r.deleteHead(i)
+		case "merge":
+			r.writes = true
+			r.merge(i)
+		case "set":
+			delete(r.updating, r.group[i])
 		}
 	}
 	r.flush(start, n)
@@ -582,6 +709,10 @@ func (r *sqlReader) from(i int) {
 		}
 		name, next, hole, more := r.qualified(j, kw)
 		extra = extra || more
+		if name == "" && !hole && r.parted && j < n && toks[j].text == "," {
+			j++ // the item was a table that is not known
+			continue
+		}
 		if name == "" && !hole {
 			// A subquery. For GORM the list goes on after it, as in
 			// FROM (SELECT ...) s, notes: v1.2.0 missed the tables after a
@@ -605,10 +736,30 @@ func (r *sqlReader) from(i int) {
 			next = r.after(next)
 		}
 		ref := sqlRef{name: name, op: opSelect, group: g, at: j}
-		if first && head != nil && len(head.targets) == 0 && !head.unknown {
-			ref.op, ref.sure = opDelete, true
+		switch {
+		case head != nil && len(head.targets) == 0 && !head.unknown:
+			// DELETE FROM a, b USING ...: every name of the list is deleted
+			// from. A name of one part may be an alias of the tables that
+			// follow, as in DELETE FROM b FROM books b.
+			ref.op, ref.sure, ref.target = opDelete, true, next == j+1
+		case kw == "join" && r.updating[g]:
+			// UPDATE a JOIN b ON ... SET: which of the two is written is in
+			// the SET list, which is not read. Both have the operation of
+			// the statement, as in v1.2.0.
+			ref.op, ref.sure = opUpdate, true
 		}
-		next, ref.alias = r.alias(next, g)
+		if ref.target {
+			// The second FROM of DELETE FROM b FROM books b is not the alias
+			// of b, unless a comma follows it: it cannot start a list then,
+			// and trace.DescribeSQL reads it as the alias. Its own alias, when
+			// it is not known, does not make the name an alias: DELETE FROM
+			// notes <?> WHERE ...
+			if next < n && (toks[next].kw != "from" || next+1 < n && toks[next+1].text == ",") {
+				next, ref.alias = r.alias(next, -2)
+			}
+		} else {
+			next, ref.alias = r.alias(next, g)
+		}
 		r.add(ref, hole, extra)
 		if kw == "join" || again {
 			return
@@ -629,8 +780,21 @@ func (r *sqlReader) hints(i int) bool {
 	}
 	for j := i + 1; j < shut; j++ {
 		r.work++
-		if toks[j].text != "," && !sqlHints[toks[j].kw] {
+		if toks[j].text == "," {
+			continue
+		}
+		if !sqlHints[toks[j].kw] {
 			return false
+		}
+		if toks[j].kw != "index" && toks[j].kw != "forceseek" || j+1 >= shut {
+			continue
+		}
+		// INDEX(ix_notes), INDEX = ix_notes, FORCESEEK(ix_notes(id))
+		switch toks[j+1].text {
+		case "(":
+			j = r.match[j+1]
+		case "=":
+			j += 2
 		}
 	}
 	return true
@@ -670,7 +834,38 @@ func (r *sqlReader) update(i int) {
 	if extra && !(end < n && toks[end].kw == "set") {
 		return
 	}
+	if end < n && sqlJoins[toks[end].kw] {
+		if r.updating == nil {
+			r.updating = map[int]bool{}
+		}
+		r.updating[g] = true
+	}
 	r.add(ref, hole, extra)
+}
+
+// merge reads the table of the MERGE at i when INTO is left out, as SQL
+// Server allows: MERGE stock AS s USING incoming AS i ON ...
+func (r *sqlReader) merge(i int) {
+	toks := r.toks
+	n := len(toks)
+	j := i + 1
+	if j+1 < n && toks[j].kw == "top" && toks[j+1].text == "(" {
+		j = r.after(j + 1)
+	}
+	if j >= n || toks[j].kw == "into" {
+		return
+	}
+	name, next, hole, _ := r.qualified(j, "merge")
+	if name == "" && !hole {
+		return
+	}
+	g := r.group[i]
+	ref := sqlRef{name: name, op: opMerge, group: g, at: j, sure: true, lone: true}
+	end, _ := r.alias(next, -2)
+	if end >= n || toks[end].kw != "using" {
+		return // INNER MERGE JOIN, and anything else that is not this statement
+	}
+	r.add(ref, hole, false)
 }
 
 // deleteHead reads what stands between the DELETE at i and its FROM.
@@ -695,6 +890,11 @@ func (r *sqlReader) deleteHead(i int) {
 		if name == "" && !hole {
 			return
 		}
+		if j == i+1 && r.afterDelete(next) {
+			// DELETE notes WHERE ..., as SQL Server allows.
+			r.add(sqlRef{name: name, op: opDelete, group: r.group[i], at: j, sure: true, lone: true}, hole, false)
+			return
+		}
 		head.unknown = head.unknown || hole
 		if !hole {
 			head.targets = append(head.targets, strings.ToLower(name))
@@ -704,6 +904,22 @@ func (r *sqlReader) deleteHead(i int) {
 			j++
 		}
 	}
+}
+
+// afterDelete reports whether the token at i ends the name of the table of
+// a DELETE without FROM: the end of the statement, or WHERE, OUTPUT or
+// RETURNING.
+func (r *sqlReader) afterDelete(i int) bool {
+	if i >= len(r.toks) {
+		return true
+	}
+	switch t := r.toks[i]; {
+	case t.kind == sqlOther:
+		return t.text == ";" && r.group[i] < 0
+	case t.kind == sqlWord:
+		return t.kw == "where" || t.kw == "output" || t.kw == "returning"
+	}
+	return false
 }
 
 // qualified reads a possibly qualified name (schema.table) that starts at
@@ -778,7 +994,7 @@ func (r *sqlReader) add(ref sqlRef, hole, extra bool) {
 		return
 	}
 	write := ref.op != opSelect
-	if r.cteHole && ref.at < len(r.toks) && r.toks[ref.at].text == ref.name {
+	if r.cteHole[r.stmt] && ref.at < len(r.toks) && r.toks[ref.at].text == ref.name {
 		hole = true // it may be the name of WITH that is not known
 	}
 	if hole {
@@ -795,7 +1011,7 @@ func (r *sqlReader) add(ref sqlRef, hole, extra bool) {
 		return
 	}
 	ref.fold = strings.ToLower(ref.name)
-	if defs := r.ctes[ref.fold]; len(defs) > 0 {
+	if defs := r.ctes[sqlRefKey{r.stmt, ref.fold}]; len(defs) > 0 {
 		own := false
 		if r.wide {
 			// Inside its own definition, a name that is not recursive is
@@ -828,14 +1044,32 @@ func (r *sqlReader) flush(from, to int) {
 	refs := r.refs
 	defer func() {
 		r.refs, r.delTarget, r.cteWrites, r.holes = refs[:0], r.delTarget[:0], r.cteWrites[:0], nil
+		r.updating, r.writes = nil, false
 	}()
 	verb := r.verb(from, to)
 	if verb.hole || len(refs) == 0 {
 		return // nothing is known about a statement whose first word is not known
 	}
-	byAlias, byName, byGroup := map[sqlRefKey][]int{}, map[sqlRefKey][]int{}, map[int][]int{}
+	if !r.wide {
+		// For database/sql, a statement in which trace.DescribeSQL finds no
+		// table lists none, as in v1.2.0 (see sqlStatementAccess).
+		others := false
+		for i := range refs {
+			r.work++
+			others = others || !refs[i].lone
+		}
+		if !others {
+			return
+		}
+	}
+	// byLast has the qualified names by their last part: UPDATE books SET
+	// ... FROM dbo.books writes dbo.books.
+	byAlias, byName, byLast, byGroup := map[sqlRefKey][]int{}, map[sqlRefKey][]int{}, map[sqlRefKey][]int{}, map[int][]int{}
 	for i := range refs {
 		r.work++
+		if refs[i].lone && !refs[i].hidden {
+			r.lone = append(r.lone, refs[i].name)
+		}
 		if refs[i].target {
 			continue
 		}
@@ -849,8 +1083,13 @@ func (r *sqlReader) flush(from, to int) {
 		k := sqlRefKey{refs[i].group, refs[i].fold}
 		byName[k] = append(byName[k], i)
 		byGroup[refs[i].group] = append(byGroup[refs[i].group], i)
+		if dot := strings.LastIndexByte(refs[i].fold, '.'); dot >= 0 {
+			k.name = refs[i].fold[dot+1:]
+			byLast[k] = append(byLast[k], i)
+		}
 	}
-	// The names after UPDATE that are aliases.
+	// The names after UPDATE and in the list of DELETE FROM that are aliases
+	// of a table of the query, or its name without the qualifier.
 	resolved := map[sqlRefKey]bool{}
 	for i := range refs {
 		r.work++
@@ -865,14 +1104,20 @@ func (r *sqlReader) flush(from, to int) {
 				resolved[k] = true
 				for _, d := range defs {
 					r.work++
-					refs[d].op, refs[d].sure = opUpdate, true
+					refs[d].op, refs[d].sure = refs[i].op, true
 				}
-				r.aliases = append(r.aliases, refs[i].fold)
+				r.notTables = append(r.notTables, refs[i].fold)
 			}
 			refs[i].hidden, refs[i].sure = true, true
 		case r.holes[refs[i].group]:
 			// It may be the alias that is not known.
 			refs[i].hidden, refs[i].sure = true, false
+		case !resolved[k]:
+			resolved[k] = true
+			for _, d := range byLast[k] {
+				r.work++
+				refs[d].op, refs[d].sure = refs[i].op, true
+			}
 		}
 	}
 	// The names between DELETE and FROM: aliases or tables of the query.
@@ -884,7 +1129,7 @@ func (r *sqlReader) flush(from, to int) {
 			continue
 		}
 		deleted[k] = true
-		for _, list := range [][]int{byAlias[k], byName[k]} {
+		for _, list := range [][]int{byAlias[k], byName[k], byLast[k]} {
 			for _, d := range list {
 				r.work++
 				refs[d].op, refs[d].sure = opDelete, true
@@ -897,7 +1142,7 @@ func (r *sqlReader) flush(from, to int) {
 	wrote := map[sqlRefKey]bool{}
 	for _, w := range r.cteWrites {
 		r.work++
-		defs := r.ctes[w.fold]
+		defs := r.ctes[sqlRefKey{r.stmt, w.fold}]
 		for _, d := range defs[:min(len(defs), 8)] { // as in add
 			r.work++
 			k := sqlRefKey{d.open, w.op}

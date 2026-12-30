@@ -222,7 +222,6 @@ var dynamicTables = map[string]string{
 	"Branches":    "archive: SELECT; notes: SELECT",
 	"Builder":     "notes: SELECT; tags: SELECT",
 	"Helper":      "notes: SELECT; tags: SELECT",
-	"Loop":        "notes: SELECT",
 	"ConstTable":  "notes: SELECT",
 	"LocalTable":  "notes: SELECT",
 	"PackageVar":  "tags: SELECT",
@@ -232,10 +231,14 @@ var dynamicTables = map[string]string{
 	"Table":       "-",
 	"Suffix":      "-",
 	"Prefix":      "-",
-	"Glued":       "-",
-	"Verb":        "-",
-	"Nine":        "-",
-	"Field":       "-",
+	// Both texts of a text with two ends are read.
+	"Glued": "notes: SELECT; notes_archive: SELECT",
+	// More texts than the bound: the start that they share.
+	"Nine": "archive: SELECT; notes: SELECT; tags: SELECT",
+	// A function that calls itself is not followed.
+	"Loop":  "-",
+	"Verb":  "-",
+	"Field": "-",
 }
 
 // TestBuiltSQLTables: SQL text built at run time lists the tables of its

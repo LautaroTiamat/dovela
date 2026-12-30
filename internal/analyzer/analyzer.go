@@ -157,11 +157,19 @@ type analysis struct {
 	// constTexts holds the text of the variables of constGlobals that are
 	// declared with one constant; it is made with constGlobals.
 	constTexts map[*types.Var]string
-	// sqlFlows caches sqlFlow; it is made on first use.
-	sqlFlows map[*types.Func]*textFlow
+	// sqlPasses caches sqlPass, and sqlCalls is the state of sqlRecursive;
+	// both are made on first use.
+	sqlPasses map[*types.Func]*sqlPass
+	sqlCalls  *sqlCalls
 	// joinTables are the join tables of the many2many relations that no
 	// model declares (joinTable), by name; collectModels fills it.
 	joinTables []model.Table
+	// joinLinks add the links of the join tables that models declare
+	// (joinModel); collectModels runs them.
+	joinLinks []func()
+	// naming caches customNaming: 1 when the application may set the names
+	// of its tables, -1 when it does not.
+	naming int8
 	// manyToMany holds, for the table of each model, its many2many
 	// relations (the other table and the field): Preload and Joins of one
 	// of them read the other table.

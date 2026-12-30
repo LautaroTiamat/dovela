@@ -52,6 +52,12 @@ func (a *analysis) collectModels() {
 	for _, n := range a.modelList {
 		a.relationsOf(n, a.models[n])
 	}
+	// The links of the join tables that models declare need every relation
+	// of those models, so they come last.
+	for _, link := range a.joinLinks {
+		link()
+	}
+	a.joinLinks = nil
 	sort.Slice(a.joinTables, func(i, j int) bool { return a.joinTables[i].Name < a.joinTables[j].Name })
 	for _, p := range a.pkgs {
 		for _, f := range p.Syntax {
@@ -130,8 +136,7 @@ func (a *analysis) tableOf(n *types.Named) *model.Table {
 			if c.Type == "" {
 				c.Type = goSQLType(ft)
 			}
-			_, pk := tags["primarykey"]
-			c.PrimaryKey = pk || (f.Name() == "ID" && !hasPK(st))
+			c.PrimaryKey = primaryKeyTag(tags) || (f.Name() == "ID" && !hasPK(st))
 			if v, ok := tags["autoincrement"]; ok {
 				c.AutoIncrement = v != "false"
 			} else if c.PrimaryKey && isInteger(ft) {
@@ -163,11 +168,19 @@ func (a *analysis) tableOf(n *types.Named) *model.Table {
 
 func hasPK(st *types.Struct) bool {
 	for i := 0; i < st.NumFields(); i++ {
-		if _, ok := parseGormTag(st.Tag(i))["primarykey"]; ok {
+		if primaryKeyTag(parseGormTag(st.Tag(i))) {
 			return true
 		}
 	}
 	return false
+}
+
+// primaryKeyTag reports whether the tags of a field make it a part of the
+// primary key: primaryKey, or primary_key, which GORM reads too.
+func primaryKeyTag(tags map[string]string) bool {
+	_, pk := tags["primarykey"]
+	_, old := tags["primary_key"]
+	return pk || old
 }
 
 func firstNonEmpty(a, b string) string {
@@ -182,11 +195,18 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 	st := n.Underlying().(*types.Struct)
 	for i := 0; i < st.NumFields(); i++ {
 		f := st.Field(i)
-		if f.Embedded() {
-			continue // its columns are columns of this table (tableOf): it is not a relation
-		}
 		ft := f.Type()
 		tags := parseGormTag(st.Tag(i))
+		if f.Embedded() {
+			// Its columns are columns of this table (tableOf): it is not a
+			// relation. Its many2many fields are relations of this model.
+			if es, ok := ft.Underlying().(*types.Struct); ok && !isGormNamed(ft, "Model") {
+				if _, skip := tags["-"]; !skip && f.Exported() {
+					a.embeddedJoins(n, t, ft, es, 0)
+				}
+			}
+			continue
+		}
 		target, many := a.relationTarget(ft)
 		if target == nil {
 			continue
@@ -199,8 +219,10 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 			// The two tables are linked through a third one, and the other
 			// table has no foreign key to this one.
 			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
-			a.joinTable(join, n, t, f, tags, target, other)
-			continue
+			if a.joinTable(join, n, t, f, a.fieldDocs(n)[f.Name()], tags, target, other) {
+				continue
+			}
+			// The join table is not known: the link that v1.2.0 drew stays.
 		}
 		if many {
 			fk := tags["foreignkey"]
@@ -223,48 +245,79 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 	}
 }
 
-// joinTable adds the join table of a many2many relation: the field f of
-// the model owner, whose table is t, to the model target, whose table is
-// other. A join table that a model declares is the table of that model, and
-// one that both sides name is added once.
-//
-// The table has the columns that GORM gives it: one for each key of each
-// side, a foreign key to that side, all of them its primary key. The keys of
-// a side are its primary key, or the fields that foreignKey (this side) and
-// references (the other) name. GORM names each column after the type and
-// the key field ("user_id"), or as joinForeignKey and joinReferences say;
-// when the two sides would have the same name, as in a relation of a model
-// to itself, the other side takes the singular of the name of the field
-// ("friend_id" for Friends).
-func (a *analysis) joinTable(name string, owner *types.Named, t *model.Table, f *types.Var, tags map[string]string, target *types.Named, other *model.Table) {
-	for _, m := range a.modelList {
-		if a.models[m].Name == name {
-			return
+// embeddedJoins adds the join tables of the many2many fields of a struct
+// that the model owner, whose table is t, embeds: for GORM they are
+// relations of the model, with the keys of the model.
+func (a *analysis) embeddedJoins(owner *types.Named, t *model.Table, typ types.Type, st *types.Struct, depth int) {
+	var docs map[string]string
+	if n, ok := types.Unalias(typ).(*types.Named); ok {
+		docs = a.fieldDocs(n)
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		ft := f.Type()
+		tags := parseGormTag(st.Tag(i))
+		if _, skip := tags["-"]; skip || !f.Exported() {
+			continue
+		}
+		if f.Embedded() {
+			if es, ok := ft.Underlying().(*types.Struct); ok && !isGormNamed(ft, "Model") && depth < 8 {
+				a.embeddedJoins(owner, t, ft, es, depth+1)
+			}
+			continue
+		}
+		join := tags["many2many"]
+		target, many := a.relationTarget(ft)
+		if join == "" || !many || target == nil || a.models[target] == nil {
+			continue
+		}
+		other := a.models[target]
+		if a.joinTable(join, owner, t, f, docs[f.Name()], tags, target, other) {
+			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
 		}
 	}
-	for i := range a.joinTables {
-		if a.joinTables[i].Name == name {
-			return
-		}
+}
+
+// joinColumn is one column of a join table: the name of its field, the key
+// of a model that it points at, the table of that model, and the name of
+// the relation to it.
+type joinColumn struct {
+	field, table, side string
+	key                *model.Column
+}
+
+// joinTable adds the join table of a many2many relation: the field f of
+// the model owner, whose table is t, to the model target, whose table is
+// other. tag is the value of the many2many tag and doc the comment of the
+// field. A join table that a model declares is the table of that model,
+// and one that both sides name is added once.
+//
+// The table has the name and the columns that GORM gives it with its
+// default naming: the name of the tag when it is in lower case, or else its
+// plural in snake case, and one column for each key of each side, a foreign
+// key to that side, all of them its primary key. The keys of a side are its
+// primary key, or the fields that foreignKey (this side) and references
+// (the other) name. GORM names each column after the type and the key field
+// ("user_id"), or as joinForeignKey and joinReferences say; when the two
+// sides would have the same name, as in a relation of a model to itself,
+// the other side takes the singular of the name of the field ("friend_id"
+// for Friends, "child_id" for Children).
+//
+// It reports whether the manifest has the join table with its two links.
+// It does not when the analyzer is not sure of the name or of the columns:
+// a key that is not a column of the model, a name that is not a plain one,
+// or an application that may set its own naming (customNaming).
+func (a *analysis) joinTable(tag string, owner *types.Named, t *model.Table, f *types.Var, doc string, tags map[string]string, target *types.Named, other *model.Table) bool {
+	name, ok := gormJoinTableName(tag)
+	ownName, otherName := upperFirst(owner.Obj().Name()), upperFirst(target.Obj().Name())
+	if !ok || a.customNaming() {
+		return false
 	}
 	ownKeys, otherKeys := keyColumns(t, tags["foreignkey"]), keyColumns(other, tags["references"])
 	if len(ownKeys) == 0 || len(otherKeys) == 0 {
-		return // a key that is not a column of the model: the columns are not known
+		return false // a key that is not a column of the model: the columns are not known
 	}
-	join := model.Table{
-		Name: name, Model: t.Model + "." + f.Name(), Package: t.Package,
-		Doc: a.fieldDocs(owner)[f.Name()], Source: a.source(f.Pos()),
-	}
-	add := func(field string, key *model.Column, table, typ string) {
-		join.Columns = append(join.Columns, model.Column{
-			Name: snake(field), Field: field, Type: key.Type, GoType: key.GoType,
-			PrimaryKey: true, ForeignKey: table + "." + key.Name,
-		})
-		join.Relations = append(join.Relations, model.Relation{
-			Kind: model.RelBelongsTo, Table: table, Field: typ, ForeignKey: snake(field), References: key.Name,
-		})
-	}
-	ownName, otherName := upperFirst(owner.Obj().Name()), upperFirst(target.Obj().Name())
+	var cols []joinColumn
 	taken := map[string]bool{}
 	named := tagList(tags["joinforeignkey"])
 	for i, key := range ownKeys {
@@ -272,16 +325,20 @@ func (a *analysis) joinTable(name string, owner *types.Named, t *model.Table, f 
 		if i < len(named) {
 			field = upperFirst(named[i])
 		}
+		if taken[field] {
+			return false // two columns with one name
+		}
 		taken[field] = true
-		add(field, key, t.Name, ownName)
+		cols = append(cols, joinColumn{field, t.Name, ownName, key})
 	}
+	seen := map[string]bool{}
 	named = tagList(tags["joinreferences"])
 	for i, key := range otherKeys {
 		side := otherName
 		field := side + key.Field
 		if taken[field] {
 			if f.Name() != otherName {
-				side = singular(f.Name())
+				side = gormSingular(f.Name())
 				field = side + key.Field
 			} else {
 				field += "Reference"
@@ -290,9 +347,96 @@ func (a *analysis) joinTable(name string, owner *types.Named, t *model.Table, f 
 		if i < len(named) {
 			field = upperFirst(named[i])
 		}
-		add(field, key, other.Name, side)
+		// GORM adds a column once: a model with a field that has the plural
+		// of its own name, as People in Person, gets one column for both
+		// sides.
+		if taken[field] || seen[field] {
+			continue
+		}
+		seen[field] = true
+		cols = append(cols, joinColumn{field, other.Name, side, key})
+	}
+	// The names of the columns come from the names of the types, of the keys
+	// and of the field, or from the tags: all of them must be names whose
+	// column the analyzer is sure of.
+	for _, c := range cols {
+		if !gormPlainName(c.field) {
+			return false
+		}
+	}
+	// A model declares the table: by the name that the analyzer gives to its
+	// table, or by the one that GORM gives it.
+	for _, m := range a.modelList {
+		declared := a.models[m].Name == name
+		if !declared && gormPlainName(m.Obj().Name()) {
+			method, _, _ := types.LookupFieldOrMethod(m, true, m.Obj().Pkg(), "TableName")
+			if _, ok := method.(*types.Func); !ok {
+				declared = gormPlural(gormDBName(m.Obj().Name())) == name
+			}
+		}
+		if declared {
+			return a.joinModel(a.models[m], cols)
+		}
+	}
+	for i := range a.joinTables {
+		if a.joinTables[i].Name == name {
+			return true
+		}
+	}
+	join := model.Table{
+		Name: name, Model: t.Model + "." + f.Name(), Package: t.Package,
+		Doc: doc, Source: a.source(f.Pos()),
+	}
+	for _, c := range cols {
+		column := gormDBName(c.field)
+		join.Columns = append(join.Columns, model.Column{
+			Name: column, Field: c.field, Type: c.key.Type, GoType: c.key.GoType,
+			PrimaryKey: true, ForeignKey: c.table + "." + c.key.Name,
+		})
+		join.Relations = append(join.Relations, model.Relation{
+			Kind: model.RelBelongsTo, Table: c.table, Field: c.side, ForeignKey: column, References: c.key.Name,
+		})
 	}
 	a.joinTables = append(a.joinTables, join)
+	return true
+}
+
+// joinModel links the table of a model that declares a join table to the
+// two sides of the relation, through the columns that GORM uses, cols. It
+// reports whether the model has all of them. The links are added after the
+// relations of every model (collectModels), and only where the model does
+// not declare one for the column.
+func (a *analysis) joinModel(join *model.Table, cols []joinColumn) bool {
+	found := make([]*model.Column, len(cols))
+	for i, c := range cols {
+		name := gormDBName(c.field)
+		for j := range join.Columns {
+			if join.Columns[j].Name == name {
+				found[i] = &join.Columns[j]
+			}
+		}
+		if found[i] == nil {
+			return false
+		}
+	}
+	a.joinLinks = append(a.joinLinks, func() {
+		for i, c := range cols {
+			related := false
+			for _, r := range join.Relations {
+				related = related || r.ForeignKey == found[i].Name
+			}
+			if related {
+				continue
+			}
+			if found[i].ForeignKey == "" {
+				found[i].ForeignKey = c.table + "." + c.key.Name
+			}
+			join.Relations = append(join.Relations, model.Relation{
+				Kind: model.RelBelongsTo, Table: c.table, Field: c.side, ForeignKey: found[i].Name, References: c.key.Name,
+			})
+		}
+	})
+	return true
 }
 
 // keyColumns returns the columns of t for the fields that a tag names, as
@@ -396,21 +540,17 @@ func (a *analysis) tableName(n *types.Named) string {
 	obj, _, _ := types.LookupFieldOrMethod(n, true, n.Obj().Pkg(), "TableName")
 	if fn, ok := obj.(*types.Func); ok {
 		if fd, ok := a.funcs[fn]; ok && fd.decl.Body != nil {
-			var results []ast.Expr
 			for _, s := range fd.decl.Body.List {
 				if r, ok := s.(*ast.ReturnStmt); ok && len(r.Results) == 1 {
 					if v, ok := constString(fd.pkg.TypesInfo, r.Results[0]); ok {
 						return v
 					}
-					results = append(results, r.Results[0])
 				}
 			}
-			// No constant: the first return statement, when what it returns
-			// can only be one text.
-			if len(results) > 0 {
-				if texts := a.sqlTextsOf(fn, results[0]); len(texts) == 1 && texts[0] != "" && !strings.ContainsRune(texts[0], sqlUnknown) {
-					return texts[0]
-				}
+			// No constant: what the method returns, when all its return
+			// statements can only give one text.
+			if texts := a.sqlReturned(fn); len(texts) == 1 && texts[0] != "" && !strings.ContainsRune(texts[0], sqlUnknown) {
+				return texts[0]
 			}
 		}
 	}
@@ -477,19 +617,6 @@ func plural(s string) string {
 	default:
 		return s + "s"
 	}
-}
-
-// singular undoes plural for the name of a field ("Friends" → "Friend").
-func singular(s string) string {
-	switch {
-	case strings.HasSuffix(s, "ies") && len(s) > 3:
-		return s[:len(s)-3] + "y"
-	case strings.HasSuffix(s, "sses"), strings.HasSuffix(s, "xes"), strings.HasSuffix(s, "ches"), strings.HasSuffix(s, "shes"):
-		return s[:len(s)-2]
-	case strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") && len(s) > 1:
-		return s[:len(s)-1]
-	}
-	return s
 }
 
 func isInteger(t types.Type) bool {
