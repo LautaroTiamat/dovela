@@ -90,7 +90,7 @@ func (s *Server) streamTuningWarnings() {
 		return
 	}
 	if d := st.streams.recheck; st.production && d > defaultStreamRecheck {
-		st.logger.Warn("dovela: HTTP_STREAM_RECHECK is over 30s: a revoked credential keeps its open event streams and WebSockets for up to that long, and a tenth more", "recheck", d.String())
+		st.logger.Warn("dovela: HTTP_STREAM_RECHECK is over 30s: a revoked credential keeps its open event streams and WebSockets for up to that long and a tenth, plus a second for a write in progress and what the introspection or revocation cache adds", "recheck", d.String())
 	}
 	if d := st.streams.writeTimeout; d > defaultStreamWriteTimeout && d >= st.timeouts.Shutdown {
 		st.logger.Warn("dovela: HTTP_STREAM_WRITE_TIMEOUT is not shorter than HTTP_SHUTDOWN_TIMEOUT: a client that does not read can hold a shutdown for all of its time", "write_timeout", d.String(), "shutdown_timeout", st.timeouts.Shutdown.String())

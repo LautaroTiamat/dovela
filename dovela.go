@@ -182,6 +182,9 @@ type Server struct {
 	// their room from as well (bodyshare.go); nil without such a route or
 	// without a budget.
 	extendedBodies *bodyBudget
+	// The share of the WebSockets when there is none for those routes
+	// (socketturns.go); nil without a budget.
+	socketBodies *bodyBudget
 	// The requests each client holds (clientlimits.go); nil without
 	// HTTP_MAX_IN_FLIGHT_PER_CLIENT.
 	clients *clientGauge
@@ -244,6 +247,7 @@ func New(app App, opts ...Option) (*Server, error) {
 	srv.mem = s.planMemory()
 	if srv.mem.body > 0 {
 		srv.bodies = newBodyBudget(srv.mem.body)
+		srv.socketBodies = newBodyBudget(srv.mem.body / 2)
 	}
 	if err := srv.planEndpointBodies(m); err != nil {
 		return nil, err
@@ -644,6 +648,10 @@ func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handle
 			s.writeError(w, req, inv.refused)
 			return
 		}
+		var ends uint64 // see admitStream
+		if streaming {
+			ends = s.streams.ends.Load()
+		}
 		if socket {
 			opened, err := s.handshake(w, req, auth, cookieSocket)
 			if err != nil {
@@ -670,7 +678,7 @@ func (s *Server) adapt(r Route, auth *routeAuth, opts *routeOptions) http.Handle
 			ctx = ContextWithPrincipal(ctx, p)
 		}
 		if streaming {
-			s.streamHandler(w, req.WithContext(ctx), r, auth)
+			s.streamHandler(w, req.WithContext(ctx), r, auth, ends)
 			return
 		}
 		release, ok := s.enterClient(ctx, w, req)

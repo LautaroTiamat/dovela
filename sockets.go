@@ -400,12 +400,12 @@ func (so *socket) receive(handle func(*http.Request, []byte) error) *sync.WaitGr
 				}
 				if so.turns.most == 1 {
 					so.messages++
-					if !so.guarded(func() { so.message(ctx, so.messages, m, handle) }) {
+					if !so.guarded(func() { so.message(ctx, so.messages, &m, handle, &messageRoom{}) }) {
 						return
 					}
 					continue
 				}
-				done, ok := so.turn(m)
+				room, done, ok := so.turn(m)
 				if !ok {
 					return
 				}
@@ -413,7 +413,7 @@ func (so *socket) receive(handle func(*http.Request, []byte) error) *sync.WaitGr
 				n := so.messages
 				running.Go(func() {
 					defer done()
-					so.guarded(func() { so.message(ctx, n, m, handle) })
+					so.guarded(func() { so.message(ctx, n, &m, handle, room) })
 				})
 			}
 		}
@@ -515,8 +515,10 @@ func (so *socket) take() bool {
 // maxMessageID is the longest "id" of a message that is sent back.
 const maxMessageID = 64
 
-// message handles the message number n as a request of its own, and answers it.
-func (so *socket) message(ctx context.Context, n int64, in inbound, handle func(*http.Request, []byte) error) {
+// message handles the message number n as a request of its own, and answers
+// it. It leaves in empty: a message whose answer waits for the client is no
+// longer in memory, nor in room.
+func (so *socket) message(ctx context.Context, n int64, in *inbound, handle func(*http.Request, []byte) error, room *messageRoom) {
 	st, s := so.st, so.st.s
 	conn := info(st.ctx)
 	start := time.Now()
@@ -606,9 +608,24 @@ func (so *socket) message(ctx context.Context, n int64, in inbound, handle func(
 			s.auditRequest(r, ri, sw.final(ri), start)
 		}
 	}
-	if answer != nil {
-		_ = st.put(answer)
+	*in = inbound{}
+	if answer == nil {
+		return
 	}
+	if room.srv == nil {
+		_ = st.put(answer)
+		return
+	}
+	// Written here, so that its size is known before it waits.
+	var b bytes.Buffer
+	if answer(&b) != nil {
+		return
+	}
+	room.answered(int64(b.Len()))
+	_ = st.put(func(to *bytes.Buffer) error {
+		_, err := to.Write(b.Bytes())
+		return err
+	})
 }
 
 // ping finds out whether the client is still there. It is one at a time, and
@@ -629,11 +646,21 @@ func (so *socket) ping() {
 	})
 }
 
-// write sends the frames of b, one in each line.
-func (so *socket) write(b []byte, timeout time.Duration) error {
+// answerFrame is how the answer to a message starts, and no other frame.
+var answerFrame = []byte(`{"re":`)
+
+// write sends the frames of b, one in each line. Once the access of the caller
+// has ended it leaves out the events, unless b is the last of the stream: the
+// messages in progress still get their answers.
+func (so *socket) write(b []byte, timeout time.Duration, last bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	defer so.st.endWrite()
 	for line := range bytes.Lines(b) {
+		over := so.st.startWrite(func() { time.AfterFunc(accessGrace, cancel) })
+		if over && !last && !bytes.HasPrefix(line, answerFrame) {
+			continue
+		}
 		if err := so.c.Write(ctx, line[:len(line)-1]); err != nil {
 			if ctx.Err() != nil {
 				return errStreamSlow
@@ -658,6 +685,9 @@ func (so *socket) close() {
 		code = 1008
 	case "slow":
 		code = 0
+	}
+	if so.st.cut && so.st.accessOver() {
+		code = 0 // it does not read: no goodbye
 	}
 	_ = so.c.Close(code, reason)
 	<-so.reading

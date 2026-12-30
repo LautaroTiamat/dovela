@@ -71,8 +71,10 @@ const maxKeysKept = 10_000_000
 // least: an event whose key is among the last n that this replica received is
 // left out. The default is 10,000, and n is kept from 1 to 10,000,000.
 //
-// The hub holds up to twice n keys, each as long as the caller makes it, for
-// as long as it lives. No setting counts that memory.
+// The hub holds up to twice n keys for as long as it lives. Each takes about
+// 60 bytes and its own length: with n = 1,000,000 and IDs of 36 bytes, about
+// 200 MiB. No setting counts that memory, and nothing bounds the length of a
+// key, so do not take keys from clients as they are.
 func WithDedupWindow(n int) Option {
 	return func(o *options) { o.keys = min(max(n, 1), maxKeysKept) }
 }

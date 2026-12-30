@@ -271,10 +271,12 @@ type HTTPSettings struct {
 	// hand, is the default.
 	CompressionMinBytes int `env:"HTTP_COMPRESSION_MIN_BYTES" default:"1024"`
 	// StreamRecheck is how often an open event stream or WebSocket checks its
-	// API key or token again, from 1s to 5m: about how long a revoked one keeps
-	// its open streams. With token introspection, each check of a token that
-	// is not in its cache is a call to the provider. 0, in Settings built by
-	// hand, is the default.
+	// API key or token again, from 1s to 5m. One that stopped being valid ends
+	// its open streams within this time and a tenth, what the check takes, and
+	// one second more for a write in progress. The caches of what checks it come
+	// on top: OIDC_INTROSPECTION_CACHE, REDIS_APIKEY_REFRESH. With token
+	// introspection, each check of a token that is not in its cache is a call
+	// to the provider. 0, in Settings built by hand, is the default.
 	StreamRecheck time.Duration `env:"HTTP_STREAM_RECHECK" default:"30s" min:"1s" max:"5m"`
 	// StreamWriteTimeout is how long the client of an event stream or a
 	// WebSocket may take to read what is sent, or to answer a ping, before it

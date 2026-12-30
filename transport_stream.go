@@ -46,9 +46,13 @@ type EventSink struct {
 	// too long to read (the stream then ends as "slow") or when the call
 	// ends. The events that were waiting when the call ended still come, with
 	// a ctx that is done: a sink that can send them may, and one that cannot
-	// returns ctx.Err(). An error ends the stream as "client", or, when it is
-	// or wraps a fault.Error, as "error", and the Result is that problem. A
-	// sink that panics ends it as "error", and the Result is a 500.
+	// returns ctx.Err(). When the access of the caller ends ("credentials",
+	// "ended") no other event comes, and an Event in progress has one second
+	// more: ctx is then canceled with the cause os.ErrDeadlineExceeded.
+	//
+	// An error ends the stream as "client", or, when it is or wraps a
+	// fault.Error, as "error", and the Result is that problem. A sink that
+	// panics ends it as "error", and the Result is a 500.
 	Event func(ctx context.Context, e live.Event[json.RawMessage]) error
 }
 
@@ -205,7 +209,9 @@ type eventWriter struct {
 
 	started  bool
 	sent     http.Header // the headers that Start got
+	pace     sync.Mutex  // of the next two, which cutWrite changes during a Write
 	deadline time.Time   // for the client to read the next Write
+	hurry    func()      // told of a new deadline while a Write is in progress
 	err      error       // why nothing more is sent
 	panicked bool        // a function of the sink did
 
@@ -252,9 +258,15 @@ func (w *eventWriter) Write(b []byte) (int, error) {
 // FlushError does nothing: an event has been taken when Write returns.
 func (w *eventWriter) FlushError() error { return nil }
 
-// SetWriteDeadline sets the time that the sink has for the next Write.
+// SetWriteDeadline sets the time that the sink has for the next Write, or
+// for the one in progress: that one is cut then, after the event on its way.
 func (w *eventWriter) SetWriteDeadline(t time.Time) error {
+	w.pace.Lock()
+	defer w.pace.Unlock()
 	w.deadline = t
+	if w.hurry != nil {
+		w.hurry()
+	}
 	return nil
 }
 
@@ -275,13 +287,33 @@ func (w *eventWriter) guard(f func() error) (err error) {
 
 // deliver hands the blocks of b to the sink, within the deadline.
 func (w *eventWriter) deliver(b []byte) error {
-	ctx := w.ctx
-	if !w.deadline.IsZero() {
+	ctx, cut := context.WithCancelCause(w.ctx)
+	defer cut(nil)
+	hurried := make(chan struct{})
+	w.pace.Lock()
+	deadline := w.deadline
+	w.hurry = func() {
+		w.hurry = nil
+		close(hurried)
+		time.AfterFunc(time.Until(w.deadline), func() { cut(os.ErrDeadlineExceeded) })
+	}
+	w.pace.Unlock()
+	defer func() {
+		w.pace.Lock()
+		w.hurry = nil
+		w.pace.Unlock()
+	}()
+	if !deadline.IsZero() {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, w.deadline)
+		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
 	for len(b) > 0 {
+		select {
+		case <-hurried:
+			return os.ErrDeadlineExceeded // no other event
+		default:
+		}
 		e, ok, rest, err := parseEventBlock(b)
 		if err != nil {
 			return err
@@ -291,7 +323,7 @@ func (w *eventWriter) deliver(b []byte) error {
 			continue
 		}
 		err = w.sink.Event(ctx, e)
-		if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return os.ErrDeadlineExceeded // whatever the sink says
 		}
 		if err != nil {
