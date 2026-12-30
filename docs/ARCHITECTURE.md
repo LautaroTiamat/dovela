@@ -139,7 +139,8 @@ A send is a real request. It goes through the complete middleware chain, as if i
 | `rt/` | Helpers that the generated code calls: parsing, validation, JSON, the generation checks and the calls to the circuit breakers (public) |
 | `trace/` | Spans and SQL records (public) |
 | `messaging/` | Transactional outbox, relay, consumer and inbox, for any broker (separate module) |
-| `cmd/dovela/` | The CLI, and the `Dockerfile` of its container image |
+| `cmd/dovela/` | The CLI |
+| `build/` | The `Dockerfile` of the container image of the CLI, outside the package directories that `go mod vendor` copies |
 | `internal/config/` | `dovela.json` |
 | `internal/analyzer/` | Rules and model extraction |
 | `internal/codegen/` | Code generation |

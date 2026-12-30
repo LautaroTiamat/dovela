@@ -158,6 +158,7 @@ The first three entries fix problems that exist in v1.2.0.
 - **`gorm:"primary_key"` is read as a primary key,** and a `TableName` method that returns a constant through a variable is understood.
 - **Packages named like a predeclared identifier.** Generated code compiles when it imports a package of the application named, for example, `make` or `int64`.
 - **Audit records of the docs console.** A request or a simulation whose handler aborted with `http.ErrAbortHandler` left no record. It is now recorded with the status `500`.
+- **Scanners and vendored copies of Dovela.** `go mod vendor` copied two container files of Dovela into the application, and code scanners reported their base images as findings of the application. The Dockerfile of the `dovela` command is now in `build/`, which is not a package, so it is no longer copied. The templates of `dovela new` no longer have the name of a Dockerfile or a Compose file. The new project is the same. After the upgrade, run `go mod vendor` again.
 
 ### Limits
 

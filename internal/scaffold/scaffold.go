@@ -23,6 +23,15 @@ import (
 //go:embed all:template
 var templates embed.FS
 
+// renamed are the templates whose name is not the one of the file they write.
+// "go mod vendor" copies the templates into the applications that vendor
+// Dovela, and scanners take a file named after a Dockerfile or a Compose file
+// for one of the application.
+var renamed = map[string]string{
+	"image":    "Dockerfile",
+	"services": "docker-compose.yml",
+}
+
 // Data fills the templates.
 type Data struct {
 	Module  string // Go module path
@@ -100,6 +109,9 @@ func Files(d Data) ([]File, error) {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(p, "template/"), ".tmpl")
+		if name, ok := renamed[rel]; ok {
+			rel = name
+		}
 		mode := os.FileMode(0o644)
 		if path.Ext(rel) == ".sh" {
 			mode = 0o755

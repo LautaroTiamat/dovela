@@ -139,7 +139,8 @@ Un envío es una solicitud real. Pasa por la cadena de middleware completa, como
 | `rt/` | Funciones auxiliares que llama el código generado: interpretación, validación, JSON, las comprobaciones de generación y las llamadas a los circuit breakers (público) |
 | `trace/` | Spans y registros de SQL (público) |
 | `messaging/` | Outbox (bandeja de salida) transaccional, relay, consumidor e inbox (bandeja de entrada), para cualquier broker (módulo aparte) |
-| `cmd/dovela/` | La CLI, y el `Dockerfile` de su imagen de contenedor |
+| `cmd/dovela/` | La CLI |
+| `build/` | El `Dockerfile` de la imagen de contenedor de la CLI, fuera de los directorios de paquetes que copia `go mod vendor` |
 | `internal/config/` | `dovela.json` |
 | `internal/analyzer/` | Reglas y extracción del modelo |
 | `internal/codegen/` | Generación de código |
