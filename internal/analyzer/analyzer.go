@@ -161,6 +161,11 @@ type analysis struct {
 	// both are made on first use.
 	sqlPasses map[*types.Func]*sqlPass
 	sqlCalls  *sqlCalls
+	// sqlReads caches builtSQL: a text that a function returns is read once,
+	// and not at each of its calls.
+	sqlReads map[sqlReadKey]sqlRead
+	// declared caches declaredTable.
+	declared map[string]*types.Named
 	// joinTables are the join tables of the many2many relations that no
 	// model declares (joinTable), by name; collectModels fills it.
 	joinTables []model.Table

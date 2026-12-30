@@ -35,6 +35,19 @@ var writtenStatements = []struct{ name, text, sql, gorm string }{
 	// A hint with an argument, and a name of WITH in another statement.
 	{"IndexHint", "SELECT * FROM notes (INDEX(ix_notes))", "-", "notes: SELECT"},
 	{"WithThenDelete", "WITH notes AS (SELECT 1) SELECT * FROM notes; DELETE FROM notes WHERE id = 1", "-", "notes: DELETE"},
+	// The written name is the alias of a subquery or a name of WITH: the
+	// tables below it are the ones written.
+	{"DeleteDerived", "DELETE x FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY title ORDER BY id) rn FROM notes) x WHERE rn > 1", "notes: DELETE", ""},
+	{"UpdateDerived", "UPDATE x SET a = 1 FROM (SELECT TOP 5 * FROM notes ORDER BY id) AS x", "notes: UPDATE", ""},
+	{"DeleteWithChain", "WITH c AS (SELECT * FROM notes), d AS (SELECT * FROM c) DELETE FROM d", "notes: DELETE", ""},
+	{"UpdateWithChain", "WITH c AS (SELECT * FROM notes), d AS (SELECT * FROM c) UPDATE d SET a = 1", "notes: UPDATE", ""},
+	{"DeleteWithAlias", "WITH c AS (SELECT * FROM notes) DELETE x FROM c x", "notes: DELETE", ""},
+	{"UpdateWithAlias", "WITH c AS (SELECT * FROM notes) UPDATE x SET a = 1 FROM c x JOIN tags t ON t.id = x.id", "notes: UPDATE; tags: SELECT", ""},
+	{"DeleteWithDerived", "WITH c AS (SELECT * FROM (SELECT * FROM notes) q) DELETE FROM c", "notes: DELETE", ""},
+	// MERGE with a hint, and a DELETE without FROM before another statement.
+	{"MergeHint", "MERGE dbo.stock WITH (HOLDLOCK) AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN DELETE", "dbo.stock: MERGE; incoming: SELECT", ""},
+	{"MergeTopInto", "MERGE TOP (5) INTO stock USING incoming ON stock.id = incoming.id WHEN MATCHED THEN DELETE", "incoming: SELECT; stock: MERGE", ""},
+	{"DeleteThenSelect", "DELETE notes; SELECT * FROM tags", "notes: DELETE; tags: SELECT", ""},
 }
 
 // TestWrittenTablesStayWritten: a table that a statement writes is shown as
@@ -141,6 +154,77 @@ var followedCases = []struct{ name, body, want string }{
 		q += " JOIN tags t ON 1 = 1"
 	}
 	RUN(q + " WHERE " + s.filter)`, "notes: SELECT"},
+	// A part that is not known ends a FROM list: what follows a comma may be
+	// a column of an ORDER BY.
+	{"OrderThenColumn", `RUN("SELECT * FROM notes " + s.filter + ", id DESC")`, "notes: SELECT"},
+	{"OrderInFormat", `RUN(fmt.Sprintf("SELECT * FROM notes %s, id LIMIT 10", s.filter))`, "notes: SELECT"},
+	{"OrderAddedInLoop", `q := "SELECT * FROM notes"
+	for i, c := range []string{"a", "b"} {
+		if i == 0 {
+			q += " ORDER BY " + c
+		} else {
+			q += ", " + c
+		}
+	}
+	q += ", id"
+	RUN(q)`, "notes: SELECT"},
+	{"OrderWrittenInLoop", `var b strings.Builder
+	b.WriteString("SELECT * FROM notes")
+	for i, c := range []string{"a", "b"} {
+		if i == 0 {
+			b.WriteString(" ORDER BY " + c)
+		} else {
+			b.WriteString(", " + c)
+		}
+	}
+	b.WriteString(", created_at")
+	RUN(b.String())`, "notes: SELECT"},
+	// Two branches whose conditions exclude each other are not put together
+	// as one name, and what the second adds is not one more table of a list.
+	{"ExclusiveBranches", `q := "SELECT * FROM "
+	if s.filter == "a" {
+		q += "notes"
+	}
+	if s.filter == "b" {
+		q += "tags"
+	}
+	RUN(q)`, "notes: SELECT"},
+	{"ExclusiveNot", `q := "SELECT * FROM "
+	if s.filter == "a" {
+		q = q + "notes"
+	}
+	if s.filter != "a" {
+		q = fmt.Sprintf("%stags", q)
+	}
+	RUN(q)`, "notes: SELECT"},
+	{"ExclusiveBuilder", `var b strings.Builder
+	b.WriteString("SELECT * FROM ")
+	if s.strict {
+		b.WriteString("notes")
+	}
+	if !s.strict {
+		b.WriteString("tags")
+	}
+	RUN(b.String())`, "notes: SELECT"},
+	{"ExclusiveList", `q := "SELECT a"
+	if s.strict {
+		q += " FROM notes"
+	}
+	if !s.strict {
+		q += ", tags"
+	}
+	RUN(q)`, "notes: SELECT"},
+	{"ConditionsAdded", `q := "SELECT * FROM notes"
+	if s.strict {
+		q += " JOIN tags t ON t.note_id = notes.id"
+	}
+	if s.filter != "" {
+		q += " WHERE text = ?"
+	}
+	if s.filter == "x" {
+		q += " ORDER BY id"
+	}
+	RUN(q)`, "notes: SELECT; tags: SELECT"},
 	{"WithDefinedAtRunTime", `RUN("WITH " + s.filter + " SELECT * FROM recent JOIN dbo.notes n ON 1 = 1")`, "dbo.notes: SELECT"},
 }
 

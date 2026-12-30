@@ -25,6 +25,11 @@ import (
 //   - an assignment replaces the texts of the variable, and += adds to them;
 //   - after an if, a switch or a select, a variable may hold what any of the
 //     branches left in it;
+//   - a branch that adds to a variable that already holds more than one text
+//     adds after a part that is not known: the texts come from branches read
+//     before, and the conditions of those branches and of this one may
+//     exclude each other, so the text before and the text added are not put
+//     together as one name or one list (sqlLoosen);
 //   - fmt.Sprintf with a constant format: the text of the format, and for
 //     %s, %v and %d the value of a constant of a type without a method that
 //     package fmt calls, or for %s and %v the texts of a string;
@@ -101,6 +106,28 @@ func (a *analysis) sqlTextsOf(fn *types.Func, e ast.Expr) []string {
 		return sqlSettle(p.exprs[e])
 	}
 	return nil
+}
+
+// sqlReadKey is a text and the way to read it.
+type sqlReadKey struct {
+	sql  string
+	wide bool
+}
+
+// builtSQL reads a text built at run time (readSQL), once: a helper that
+// builds a long text may be called at many places. What it returns is not
+// to be changed.
+func (a *analysis) builtSQL(sql string, wide bool) sqlRead {
+	key := sqlReadKey{sql, wide}
+	if r, ok := a.sqlReads[key]; ok {
+		return r
+	}
+	if a.sqlReads == nil {
+		a.sqlReads = map[sqlReadKey]sqlRead{}
+	}
+	r := readSQL(sql, wide)
+	a.sqlReads[key] = r
+	return r
 }
 
 // sqlReturned returns the possible texts of the first result of the function
@@ -407,6 +434,10 @@ type sqlWalk struct {
 	plain bool
 
 	results map[*types.Var]bool // named results, of the function and of the literals being read
+	// entered has the places where the branches being read start, the
+	// innermost last, and extends the variable whose new value is being read.
+	entered []sqlEnv
+	extends *types.Var
 	frames  []*sqlFrame
 	label   string // of the statement about to be read
 	lits    int    // function literals being read
@@ -820,6 +851,42 @@ func (w *sqlWalk) cross(xs, ys []string) []string {
 	return out
 }
 
+// fromBefore reports whether v holds, in a branch, the texts that it held
+// where the branch starts, and more than one of them: which of them it holds
+// when the branch runs is not known.
+func (w *sqlWalk) fromBefore(env sqlEnv, v *types.Var) bool {
+	n := len(w.entered)
+	if n == 0 || v == nil || env == nil {
+		return false
+	}
+	now, was := env[v], w.entered[n-1][v]
+	return len(now) > 1 && len(now) == len(was) && &now[0] == &was[0]
+}
+
+// sqlLoosen returns texts with, after each of them, a part that is not known
+// and that may be nothing (sqlApart): what is added after it does not go on
+// with a name of the text, and is not one more item of a list of the text.
+func sqlLoosen(texts []string) []string {
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		if strings.HasSuffix(text, sqlUnknownText) || strings.HasSuffix(text, string(sqlApart)) || len(text) >= maxSQLTextBytes {
+			out[i] = text
+			continue
+		}
+		out[i] = text + string(sqlApart)
+	}
+	return out
+}
+
+// held returns the texts of v, which a statement adds to, at env.
+func (w *sqlWalk) held(env sqlEnv, v *types.Var, texts []string) []string {
+	if w.fromBefore(env, v) {
+		w.spend(len(texts))
+		return sqlLoosen(texts)
+	}
+	return texts
+}
+
 // block reads the statements of list one after the other.
 func (w *sqlWalk) block(env sqlEnv, list []ast.Stmt) sqlEnv {
 	for _, s := range list {
@@ -888,11 +955,16 @@ func (w *sqlWalk) stmt(env sqlEnv, s ast.Stmt) sqlEnv {
 			env = w.stmt(env, s.Init)
 		}
 		w.effects(env, s.Cond)
+		w.entered = append(w.entered, env)
 		then := w.block(w.copyEnv(env), s.Body.List)
+		w.entered = w.entered[:len(w.entered)-1]
 		if s.Else == nil {
 			return w.join(env, then)
 		}
-		return w.join(then, w.stmt(env, s.Else))
+		w.entered = append(w.entered, w.copyEnv(env)) // the else branch changes env
+		other := w.stmt(env, s.Else)
+		w.entered = w.entered[:len(w.entered)-1]
+		return w.join(then, other)
 	case *ast.SwitchStmt:
 		if s.Init != nil {
 			env = w.stmt(env, s.Init)
@@ -972,6 +1044,8 @@ func (w *sqlWalk) clauses(env sqlEnv, label string, list []ast.Stmt, isSelect bo
 	if none {
 		out = w.copyEnv(env)
 	}
+	w.entered = append(w.entered, env)
+	defer func() { w.entered = w.entered[:len(w.entered)-1] }()
 	for _, c := range list {
 		at := w.copyEnv(env)
 		switch c := c.(type) {
@@ -1120,7 +1194,9 @@ func (w *sqlWalk) assign(env sqlEnv, s *ast.AssignStmt) {
 		values := make([][]string, len(s.Lhs))
 		for i, l := range s.Lhs {
 			if vars[i] = target(l); vars[i] != nil {
+				w.extends = vars[i] // q = q + " AND a = ?"
 				values[i] = w.value(env, vars[i], s.Rhs[i])
+				w.extends = nil
 			}
 		}
 		for i, v := range vars {
@@ -1130,7 +1206,7 @@ func (w *sqlWalk) assign(env sqlEnv, s *ast.AssignStmt) {
 		}
 	case s.Tok == token.ADD_ASSIGN && len(s.Lhs) == 1 && len(s.Rhs) == 1:
 		if v := target(s.Lhs[0]); v != nil && !isBuilder(v) {
-			w.set(env, v, w.cross(w.read(env, v), w.texts(env, s.Rhs[0])))
+			w.set(env, v, w.cross(w.held(env, v, w.read(env, v)), w.texts(env, s.Rhs[0])))
 		}
 	default:
 		for i, l := range s.Lhs {
@@ -1293,12 +1369,12 @@ func (w *sqlWalk) literal(env sqlEnv, lit *ast.FuncLit) {
 			}
 		}
 	}
-	frames := w.frames
-	w.frames = nil
+	frames, entered := w.frames, w.entered
+	w.frames, w.entered = nil, nil
 	w.lits++
 	w.block(inner, lit.Body.List)
 	w.lits--
-	w.frames = frames
+	w.frames, w.entered = frames, entered
 }
 
 // called reads a call whose arguments were read: it records the texts of
@@ -1341,7 +1417,7 @@ func (w *sqlWalk) called(env sqlEnv, call *ast.CallExpr) {
 				part = w.format(env, format, call.Args[2:])
 			}
 		}
-		env[v] = w.cross(env[v], part)
+		env[v] = w.cross(w.held(env, v, env[v]), part)
 		return
 	}
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
@@ -1370,7 +1446,7 @@ func (w *sqlWalk) called(env sqlEnv, call *ast.CallExpr) {
 				part = w.texts(env, call.Args[0])
 			}
 		}
-		env[v] = w.cross(env[v], part)
+		env[v] = w.cross(w.held(env, v, env[v]), part)
 	}
 }
 
@@ -1406,6 +1482,9 @@ func (w *sqlWalk) texts(env sqlEnv, e ast.Expr) []string {
 		if local := w.local(x); local != nil {
 			if isBuilder(local) {
 				return sqlNotKnown
+			}
+			if local == w.extends {
+				return w.held(env, local, w.read(env, local))
 			}
 			return w.read(env, local)
 		}

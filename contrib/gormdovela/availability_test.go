@@ -116,10 +116,29 @@ var queriesThatWrite = []string{
 	"SELECT id FROM t -- all\n; UPDATE t SET a = 1",
 	"SELECT 1; EXEC purge",
 	"(SELECT id INTO backup FROM t)",
-	// Text that this reading does not follow to its end is in doubt.
+	// A batch of SQL Server needs no semicolon between its statements.
+	"SELECT 1 TRUNCATE TABLE t",
+	"SELECT 1 DROP TABLE t",
+	"SELECT 1 ALTER TABLE t ADD b int",
+	"SELECT 1\u00a0DELETE FROM t",
+	"SELECT 1.DELETE FROM t",
+	"SELECT 1 sp:DELETE FROM t",
+	// Text that the databases do not read in the same way may write: an
+	// apostrophe in what only some of them take as a comment or as a name
+	// would hide the statement that follows.
+	"WITH n AS ( --don't log\n INSERT INTO t VALUES (9) RETURNING a) --don't\nSELECT a FROM n",
+	"SELECT 1 --it's fine\n; DELETE FROM t --it's done",
+	"SELECT 1 --/*\n; DELETE FROM t --*/",
+	"SELECT 1 /* /* */ ' */; DELETE FROM t --'",
+	"SELECT 1 -- x\r; DELETE FROM t",
+	"SELECT 1 # it's\n; DELETE FROM t # it's",
+	"SELECT 1 /*M! ; DELETE FROM t */",
+	"SELECT [Owner's name] INTO bak FROM t WHERE [Owner's name] = 1",
+	"SELECT [a -- b] FROM t DELETE FROM t",
+	"SELECT [a /* b] FROM t DELETE FROM t",
+	"SELECT [Owner's name] FROM t; DELETE FROM t WHERE [Owner's name] = 1",
 	"SELECT 'it\\'s'; DELETE FROM t; SELECT 'x'",
 	"SELECT $$a'b$$; DELETE FROM t",
-	"SELECT $tag$ x $tag$",
 	"SELECT 'open; DELETE FROM t",
 	"SELECT 1 /* open; DELETE FROM t",
 }
@@ -137,6 +156,17 @@ var readsOnly = []string{
 	"SELECT 1; SELECT 2",
 	"VALUES (1)",
 	"SHOW TABLES",
+	// Without a word that writes, a text is a read however the database
+	// reads its backslashes, quotes and comments, as it was in v1.2.0.
+	"SELECT a FROM t WHERE a LIKE ? ESCAPE '\\'",
+	"SELECT a FROM t WHERE a ~ '^\\d+$'",
+	"SELECT a FROM t WHERE path = 'C:\\tmp\\'",
+	"SELECT a FROM t --don't sort\n WHERE a = 1",
+	"SELECT a FROM t # don't sort\n WHERE a = 1",
+	"SELECT [Owner's name] FROM t",
+	"SELECT $tag$ x $tag$",
+	"SELECT a FROM t INNER MERGE JOIN u ON u.id = t.id OPTION (MERGE JOIN)",
+	"SELECT REPLACE(a, 'x', 'y') FROM t",
 }
 
 // A Raw query that may write is not an outage when it fails outside a
