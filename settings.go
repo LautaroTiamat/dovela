@@ -296,6 +296,13 @@ type BreakerSettings struct {
 	Window        time.Duration `env:"BREAKER_WINDOW" default:"10s" min:"1s"`
 	OpenFor       time.Duration `env:"BREAKER_OPEN_FOR" default:"15s" min:"1s"`
 	HalfOpenCalls int           `env:"BREAKER_HALF_OPEN_CALLS" default:"3" min:"1"`
+	// Ports gives some ports values of their own: entries separated by commas,
+	// each the name of a port and what changes for it, as in
+	// "Payments failure_ratio=0.3 open_for=10s, Mailer enabled=false". The
+	// keys are enabled, failure_ratio, min_calls, window, open_for and
+	// half_open_calls, with the bounds of the variables above; one that is not
+	// given has their value. At most 64 entries.
+	Ports string `env:"BREAKER_PORTS"`
 }
 
 // DocsSettings configure the docs UI.
@@ -469,6 +476,7 @@ func (s Settings) Options() []Option {
 			Disabled: s.Breakers.Enabled != nil && !*s.Breakers.Enabled, FailureRatio: s.Breakers.FailureRatio,
 			MinCalls: s.Breakers.MinCalls, Window: s.Breakers.Window, OpenFor: s.Breakers.OpenFor, HalfOpenCalls: s.Breakers.HalfOpenCalls,
 		}),
+		withBreakerPorts(s.Breakers.Ports),
 	}
 	if h.MaxFileBytes > 0 { // 0: settings built by hand before the field existed
 		opts = append(opts, withMaxFileBytes(h.MaxFileBytes))
@@ -590,6 +598,7 @@ func (s Settings) check() error {
 	errs = append(errs, s.checkHardening()...)
 	errs = append(errs, s.checkRuntime()...)
 	errs = append(errs, s.checkResponses()...)
+	errs = append(errs, s.checkBreakerPorts()...)
 	if s.Production() {
 		if s.SimulationEnabled() {
 			add("prodSimulation")

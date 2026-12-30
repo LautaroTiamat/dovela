@@ -389,6 +389,7 @@ github.com/LautaroTiamat/dovela: field BreakerSettings.FailureRatio float64
 github.com/LautaroTiamat/dovela: field BreakerSettings.HalfOpenCalls int
 github.com/LautaroTiamat/dovela: field BreakerSettings.MinCalls int
 github.com/LautaroTiamat/dovela: field BreakerSettings.OpenFor time.Duration
+github.com/LautaroTiamat/dovela: field BreakerSettings.Ports string
 github.com/LautaroTiamat/dovela: field BreakerSettings.Window time.Duration
 github.com/LautaroTiamat/dovela: field Call.Body []byte
 github.com/LautaroTiamat/dovela: field Call.FileSink func(header net/http.Header, f File) error
