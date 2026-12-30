@@ -81,6 +81,7 @@ github.com/LautaroTiamat/dovela/live: field Socket.Receive func(ctx context.Cont
 github.com/LautaroTiamat/dovela/live: func Map[A any, B any](Events[A], func(A) B) Events[B]
 github.com/LautaroTiamat/dovela/live: func NewHub[T any](...Option) *Hub[T]
 github.com/LautaroTiamat/dovela/live: func WithBroadcaster(Broadcaster) Option
+github.com/LautaroTiamat/dovela/live: func WithDedupWindow(int) Option
 github.com/LautaroTiamat/dovela/live: func WithHistory(int) Option
 github.com/LautaroTiamat/dovela/live: func WithLogger(*log/slog.Logger) Option
 github.com/LautaroTiamat/dovela/live: method (*Hub) Close() error

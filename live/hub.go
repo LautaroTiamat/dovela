@@ -52,6 +52,7 @@ type Option func(*options)
 
 type options struct {
 	history int
+	keys    int // of PublishOnce remembered, at least
 	via     Broadcaster
 	log     *slog.Logger
 }
@@ -61,6 +62,19 @@ type options struct {
 // older event gets a Reset.
 func WithHistory(n int) Option {
 	return func(o *options) { o.history = max(n, 1) }
+}
+
+// maxKeysKept is the largest window of WithDedupWindow.
+const maxKeysKept = 10_000_000
+
+// WithDedupWindow sets how many keys of PublishOnce the hub remembers, at
+// least: an event whose key is among the last n that this replica received is
+// left out. The default is 10,000, and n is kept from 1 to 10,000,000.
+//
+// The hub holds up to twice n keys, each as long as the caller makes it, for
+// as long as it lives. No setting counts that memory.
+func WithDedupWindow(n int) Option {
+	return func(o *options) { o.keys = min(max(n, 1), maxKeysKept) }
 }
 
 // WithBroadcaster shares the events with the hubs of the other replicas.
@@ -131,7 +145,7 @@ type subscriber struct {
 
 // NewHub returns a hub. Call Close when done: svc.OnStop(hub.Close).
 func NewHub[T any](opts ...Option) *Hub[T] {
-	o := options{history: 1000, log: slog.Default()}
+	o := options{history: 1000, keys: keysKept, log: slog.Default()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -196,8 +210,8 @@ func (h *Hub[T]) Publish(ctx context.Context, topic, name string, data T) error 
 
 // PublishOnce is Publish for who may have to try again without knowing whether
 // the last attempt worked: an event whose key is among the last 10,000, at
-// least, that this replica received is left out. Keys are unique across topics,
-// such as the ID of a message.
+// least, that this replica received is left out (see WithDedupWindow). Keys
+// are unique across topics, such as the ID of a message.
 func (h *Hub[T]) PublishOnce(ctx context.Context, key, topic, name string, data T) error {
 	if h.ctx.Err() != nil {
 		return ErrClosed
@@ -234,7 +248,7 @@ func (h *Hub[T]) repeated(key string) bool {
 		return true
 	}
 	_, known := h.keys[1][key] // and from now on, among the latest
-	if h.keys[0] == nil || len(h.keys[0]) >= keysKept {
+	if h.keys[0] == nil || len(h.keys[0]) >= h.o.keys {
 		h.keys[0], h.keys[1] = map[string]struct{}{}, h.keys[0]
 	}
 	h.keys[0][key] = struct{}{}
@@ -394,7 +408,8 @@ func (h *Hub[T]) caughtUp() {
 const (
 	// noTopic is that of the events that nobody gets.
 	noTopic = "\x00dovela"
-	// keysKept is how many keys of PublishOnce are remembered, at least.
+	// keysKept is how many keys of PublishOnce are remembered, at least,
+	// without WithDedupWindow.
 	keysKept = 10_000
 	// readyWait is how long Subscribe waits for the history of the
 	// broadcaster before it goes on without it.

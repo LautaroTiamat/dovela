@@ -695,3 +695,47 @@ func TestPublishOnceAgain(t *testing.T) {
 		}
 	}
 }
+
+// WithDedupWindow sets how many keys are remembered: the hub keeps two
+// generations of that many.
+func TestDedupWindow(t *testing.T) {
+	for n, want := range map[int]int{-1: 1, 0: 1, 1: 1, 3: 3, 10_000_000: 10_000_000, 10_000_001: 10_000_000} {
+		h := NewHub[int](WithDedupWindow(n))
+		if h.o.keys != want {
+			t.Errorf("WithDedupWindow(%d) keeps %d", n, h.o.keys)
+		}
+		h.Close()
+	}
+	plain := NewHub[int]()
+	defer plain.Close()
+	if plain.o.keys != 10_000 {
+		t.Errorf("without it %d keys are kept", plain.o.keys)
+	}
+	h := NewHub[int](WithDedupWindow(3))
+	defer h.Close()
+	// sent reports whether an event with the key is one, or a repetition.
+	sent := func(key string) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return !h.repeated(key)
+	}
+	for i, c := range []struct {
+		key string
+		new bool
+	}{
+		{"a", true}, {"a", false}, {"b", true}, {"c", true},
+		{"d", true},               // the 4th distinct key begins a second generation
+		{"b", false},              // which still knows the first one, and takes the key again
+		{"e", true}, {"d", false}, // the second generation is full: d, b, e
+		{"f", true},  // the 7th begins a third one, and forgets the first
+		{"c", true},  // only in the first one
+		{"b", false}, // in the second one, as it came again
+	} {
+		if got := sent(c.key); got != c.new {
+			t.Errorf("%d: %s: new %t, want %t", i, c.key, got, c.new)
+		}
+		if n := len(h.keys[0]) + len(h.keys[1]); n > 6 {
+			t.Errorf("%d keys kept", n)
+		}
+	}
+}
