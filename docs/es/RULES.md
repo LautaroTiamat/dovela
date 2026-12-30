@@ -333,6 +333,35 @@ La línea anterior a un `if`, un `switch` o un `for` cubre cada llamada de su en
 
 La regla también comprueba las llamadas a las funciones que ejecutan el texto que reciben. Una función de las capas puede pasar uno de sus parámetros de cadena, o un texto hecho a partir de él, a una de las API anteriores. En ese caso, la regla comprueba ese parámetro en cada llamada a la función, e informa la llamada que construye el texto. Por ejemplo, `s.exec(ctx, "DELETE FROM notes WHERE owner = '"+owner+"'")` se informa cuando el método `exec` solo llama a `ExecContext` con el texto. La regla sigue una función que llama a otra función de este tipo, también cuando las funciones se llaman entre sí. Una función puede copiar el texto con otra llamada antes de ejecutarlo, como en `q = strings.TrimSpace(q)` o `text := db.Rebind(q)`. La regla toma el resultado de esa llamada como un texto hecho a partir de sus argumentos. También sigue una llamada a través de una interfaz: para un método de un puerto, cuenta cada implementación de las capas. Un llamador que pasa un texto que recibió no se informa, y su propio parámetro se comprueba en sus llamadores. La regla no sigue las llamadas a valores de función, ni el texto que se guarda en un campo de una struct y se ejecuta después. Tampoco sigue el texto en un parámetro de otro tipo: `[]string`, `...string`, `[]byte`, `*string`, una struct o `any`, salvo en las condiciones en línea que se describen más abajo.
 
+Una función también puede construir una sentencia alrededor del texto que recibe, como en `sqlBase + rest` o `"SELECT CASE WHEN EXISTS (" + q + ") THEN 1 ELSE 0 END"`, por concatenación, con formato, con una unión o con un builder. Cuando los parámetros de cadena son las únicas partes que no son constantes, la regla no informa la función. Comprueba el texto de esos parámetros en cada llamada, y allí es más estricta que con un texto que solo se pasa: el argumento debe estar hecho de constantes y números. Un campo como `in.Sort` o el resultado de una llamada desconocida se informa en la llamada, aunque el llamador no concatene nada. Un llamador que pasa su propio parámetro se comprueba en sus propios llamadores.
+
+```go
+const sqlBase = "SELECT id, title FROM books"
+
+type BookRepo struct{ db *sql.DB }
+
+// list is not reported: its callers answer for rest.
+func (r *BookRepo) list(ctx context.Context, rest string, args ...any) (*sql.Rows, error) {
+	return r.db.QueryContext(ctx, sqlBase+rest, args...)
+}
+
+func (r *BookRepo) ByID(ctx context.Context, id int64) (*sql.Rows, error) {
+	return r.list(ctx, " WHERE id = ?", id) // not reported
+}
+
+func (r *BookRepo) Sorted(ctx context.Context, order string) (*sql.Rows, error) {
+	return r.list(ctx, " ORDER BY "+order) // checked at the calls of Sorted
+}
+
+type BookFilter struct{ Where string }
+
+func (r *BookRepo) Search(ctx context.Context, f BookFilter) (*sql.Rows, error) {
+	return r.list(ctx, f.Where) // reported
+}
+```
+
+La función sí se informa cuando sus llamadas no pueden responder por el texto: cuando ninguna otra función de las capas la llama, cuando se usa como valor de función, o cuando una llamada le da los resultados de otra llamada, como en `f(g())`. También se informa cuando otra parte no es constante, como un campo del receptor. Antes de v1.3.1, la regla informaba la función en todos los casos, salvo cuando agregaba texto constante después del parámetro con una asignación. Esa forma, `q = q + " LIMIT 10"`, conserva su comprobación: los llamadores se informan solo cuando construyen el texto.
+
 Una función marcada con `//dovela:trustedsql` responde por el texto que ejecuta. La regla no comprueba el cuerpo de la función ni el texto que le pasan sus llamadores. Marca una función solo cuando todos sus llamadores pasan texto de confianza. Lo mismo vale para la sentencia que ejecuta el texto dentro de la función: cuando esa sentencia está marcada, los llamadores no se comprueban.
 
 GORM acepta condiciones en línea después del primer argumento de `First`, `Take`, `Last`, `Find`, `Delete`, `FirstOrInit` y `FirstOrCreate`, y después del nombre de la asociación en `Preload`. GORM ejecuta un valor de tipo `string` en ese lugar como texto SQL, salvo que el texto sea un número. Por eso, `db.First(&user, id)` con un `id` de tipo cadena ejecuta el valor de `id` como una condición. En ese lugar, la regla informa toda cadena que no esté hecha de constantes y números, aunque no se concatene nada: un parámetro, un campo como `in.ID` o el resultado de una llamada. Pasa la clave con un marcador, como en `db.First(&user, "id = ?", id)`. GORM enlaza como claves los enteros, los valores de un tipo de cadena con nombre y las listas, así que la regla no los informa. Si el texto es de confianza, marca la sentencia con `//dovela:trustedsql`.

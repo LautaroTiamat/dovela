@@ -42,7 +42,7 @@ import (
 
 // Version is the version of this Dovela module. Generated code records the
 // generator version separately in the manifest.
-const Version = "1.3.0"
+const Version = "1.3.1"
 
 // App is what generated code hands to New.
 type App struct {

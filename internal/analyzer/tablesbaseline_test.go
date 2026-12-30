@@ -626,9 +626,15 @@ var tableChanges = map[string][]tableChange{
 	"gorm_const":   caseChanges(gormConstChanges),
 	"sql_const":    caseChanges(sqlConstChanges),
 	"sql_wrapper":  caseChanges(sqlConstChanges),
-	"gorm_dynamic": caseChanges(dynamicChanges),
-	"sql_dynamic":  caseChanges(dynamicChanges),
+	"gorm_dynamic": append(caseChanges(dynamicChanges), receivedText("diagnostic warning DOV701 internal/memory/runs.go:216:34 the SQL text passed to (*gorm.DB).Exec is built from values that are not constants, which risks SQL injection")),
+	"sql_dynamic":  append(caseChanges(dynamicChanges), receivedText("diagnostic warning DOV701 internal/memory/runs.go:216:52 the SQL text passed to sqldovela.Querier.ExecContext is built from values that are not constants, which risks SQL injection")),
 	"gorm_models":  modelChanges,
+}
+
+// receivedText is the change of byParameter, whose only caller passes a
+// constant: the text that it receives is checked there (v1.3.1).
+func receivedText(was string) tableChange {
+	return tableChange{why: "the text received by byParameter is checked at its calls", was: []string{was}}
 }
 
 // caseChange is the change of the tables of one case of a tableApp: the

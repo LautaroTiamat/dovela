@@ -946,9 +946,9 @@ var PublicColumns = "id"
 	res := runStmtsAt(t, f, memory, params, "DOV701", cases, at, withLibs(t, f, "gorm")...)
 
 	// Inside the wrappers, the call that runs the text keeps the check of
-	// v1.2.0: count reads a field, limited and paged add to their parameter.
-	// The inline condition of byKey is new, and so is the string that
-	// findText hands to find. No other wrapper is reported.
+	// v1.2.0: count reads a field. The inline condition of byKey is new, and
+	// so is the string that findText hands to find. No other wrapper is
+	// reported: what limited and paged add to their parameter is constant.
 	inside := map[string]int{}
 	for _, d := range diagnosticsOf(res, "DOV701") {
 		for _, name := range []string{"(s *Store) count", "(s *Store) limited", "(s *Store) paged", "byKey", "findText"} {
@@ -962,11 +962,11 @@ var PublicColumns = "id"
 	for _, c := range cases {
 		want += c.want
 	}
-	if len(inside) != 5 || inside["(s *Store) count"] != 1 || inside["(s *Store) limited"] != 1 || inside["(s *Store) paged"] != 1 || inside["byKey"] != 1 || inside["findText"] != 1 {
-		t.Errorf("diagnostics inside the wrappers = %v, want one in count, limited, paged, byKey and findText", inside)
+	if len(inside) != 3 || inside["(s *Store) count"] != 1 || inside["byKey"] != 1 || inside["findText"] != 1 {
+		t.Errorf("diagnostics inside the wrappers = %v, want one in count, byKey and findText", inside)
 	}
-	if got := diagnosticsOf(res, "DOV701"); len(got) != want+5 {
-		t.Errorf("%d DOV701 diagnostics in all, want %d: %v", len(got), want+5, got)
+	if got := diagnosticsOf(res, "DOV701"); len(got) != want+3 {
+		t.Errorf("%d DOV701 diagnostics in all, want %d: %v", len(got), want+3, got)
 	}
 
 	t.Run("through a port", func(t *testing.T) {
@@ -988,6 +988,103 @@ var PublicColumns = "id"
 			t.Errorf("unexpected errors: %v", res.Diagnostics)
 		}
 	})
+}
+
+// TestSQLReceivedParts: a function that builds a statement around the text it
+// receives is not reported when that text is all that is not constant: the
+// text is checked where the function is called, and there it must be safe,
+// not only passed on (DOV701).
+func TestSQLReceivedParts(t *testing.T) {
+	t.Parallel()
+	const list = "func (s *Store) list(ctx context.Context, rest string, args ...any) {\n\t_, _ = s.db.QueryContext(ctx, notesBase+rest, args...)\n}\n"
+	const (
+		added = "passed to (*memory.Store).list, which builds a SQL statement with it, is not made of constants"
+		built = "passed to (*memory.Store).list, which runs it as SQL, is built from values that are not constants"
+		sink  = "passed to (*sql.DB).QueryContext is built"
+	)
+	cases := []struct {
+		name, code string
+		want       []string // a part of each message
+	}{
+		{"constant, then the parameter", list + "func (s *Store) byID(ctx context.Context, id int) { s.list(ctx, \" WHERE id = ?\", id) }", nil},
+		{"handed to another function", "func (s *Store) query(ctx context.Context, q string) { _, _ = s.db.QueryContext(ctx, q) }\nfunc (s *Store) all(ctx context.Context, rest string) { s.query(ctx, notesBase+rest) }\nfunc (s *Store) byID(ctx context.Context) { s.all(ctx, \" WHERE id = 1\") }", nil},
+		{"between constants", "func (s *Store) exists(ctx context.Context, q string) {\n\t_, _ = s.db.QueryContext(ctx, \"SELECT CASE WHEN EXISTS (\"+q+\") THEN 1 ELSE 0 END\")\n}\nfunc (s *Store) any(ctx context.Context) { s.exists(ctx, \"SELECT 1 FROM notes\") }", nil},
+		{"formatted", "func (s *Store) sorted(ctx context.Context, col string) {\n\tq := fmt.Sprintf(\"SELECT id FROM notes ORDER BY %s\", col)\n\t_, _ = s.db.QueryContext(ctx, q)\n}\nfunc (s *Store) byDate(ctx context.Context) { s.sorted(ctx, \"created_at\") }", nil},
+		{"builder", "func (s *Store) sorted(ctx context.Context, col string) {\n\tvar b strings.Builder\n\tb.WriteString(\"SELECT id FROM notes ORDER BY \")\n\tb.WriteString(col)\n\t_, _ = s.db.QueryContext(ctx, b.String())\n}\nfunc (s *Store) byDate(ctx context.Context) { s.sorted(ctx, \"created_at\") }", nil},
+		{"optional filter of the caller", list + "func (s *Store) find(ctx context.Context, done bool) {\n\tw := \" WHERE 1 = 1\"\n\tif done {\n\t\tw += \" AND done = 1\"\n\t}\n\ts.list(ctx, w)\n}", nil},
+		{"through a caller that receives it", list + "func (s *Store) more(ctx context.Context, rest string) { s.list(ctx, rest) }\nfunc (s *Store) byID(ctx context.Context) { s.more(ctx, \" WHERE id = 1\") }", nil},
+
+		// What must not be lost: every one was reported before, in list.
+		{"caller passes a field", list + "func (s *Store) byID(ctx context.Context, in filter) { s.list(ctx, in.Sort) }", []string{added}},
+		{"caller builds the text", list + "func (s *Store) byID(ctx context.Context, in filter) { s.list(ctx, \" ORDER BY \"+in.Sort) }", []string{built}},
+		{"one caller of two", list + "func (s *Store) byID(ctx context.Context, in filter) {\n\ts.list(ctx, \" WHERE id = 1\")\n\ts.list(ctx, in.Sort)\n}", []string{added}},
+		{"field through a caller that receives it", list + "func (s *Store) more(ctx context.Context, rest string) { s.list(ctx, rest) }\nfunc (s *Store) byID(ctx context.Context, in filter) { s.more(ctx, in.Sort) }", []string{"(*memory.Store).more, which builds a SQL statement with it"}},
+		{"caller that nothing calls", list + "func (s *Store) more(ctx context.Context, rest string) { s.list(ctx, rest) }", []string{added}},
+		{"nothing calls it", list, []string{sink}},
+		{"only itself calls it", "func (s *Store) list(ctx context.Context, rest string) {\n\t_, _ = s.db.QueryContext(ctx, notesBase+rest)\n\ts.list(ctx, \"\")\n}", []string{sink}},
+		{"used as a value", list + "func (s *Store) byID(ctx context.Context, in filter) {\n\ts.list(ctx, \"\")\n\tf := s.list\n\tf(ctx, in.Sort)\n}", []string{sink}},
+		{"arguments of a call with several results", "func (s *Store) sorted(col, dir string) { _, _ = s.db.QueryContext(context.Background(), notesBase+col+dir) }\nfunc pair() (string, string) { return \"a\", \"b\" }\nfunc (s *Store) byDate() { s.sorted(pair()) }", []string{sink}},
+		{"field next to the parameter", "func (s *Store) list(ctx context.Context, rest string) { _, _ = s.db.QueryContext(ctx, \"SELECT id FROM \"+s.table+rest) }\nfunc (s *Store) byID(ctx context.Context) { s.list(ctx, \" WHERE id = 1\") }", []string{sink}},
+		{"list of strings", "func (s *Store) list(ctx context.Context, cols []string) { _, _ = s.db.QueryContext(ctx, notesBase+strings.Join(cols, \",\")) }\nfunc (s *Store) byID(ctx context.Context) { s.list(ctx, []string{\"id\"}) }", []string{sink}},
+		{"only the parameter at fault", "func (s *Store) two(ctx context.Context, a, b string) { _, _ = s.db.QueryContext(ctx, notesBase+a+b) }\nfunc (s *Store) byID(ctx context.Context, in filter) { s.two(ctx, \" WHERE id = 1\", in.Sort) }", []string{"(*memory.Store).two, which builds a SQL statement with it"}},
+
+		{"call marked", list + "func (s *Store) byID(ctx context.Context, in filter) {\n\ts.list(ctx, in.Sort) //dovela:trustedsql checked by the handler\n}", nil},
+		{"function marked", "// list runs trusted text.\n//\n//dovela:trustedsql every caller passes a constant\n" + list + "func (s *Store) byID(ctx context.Context, in filter) { s.list(ctx, in.Sort) }", nil},
+		{"passed on without a part", "func (s *Store) run(ctx context.Context, q string) { _, _ = s.db.QueryContext(ctx, q) }\nfunc (s *Store) byID(ctx context.Context, in filter) { s.run(ctx, in.Sort) }", nil},
+		{"added to the parameter by an assignment", "func (s *Store) run(ctx context.Context, q string) {\n\tq = q + \" LIMIT 10\"\n\t_, _ = s.db.QueryContext(ctx, q)\n}\nfunc (s *Store) byID(ctx context.Context, in filter) { s.run(ctx, in.Sort) }", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n\t\"strings\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\ttable string\n}")
+			f[memory] += "\nvar (\n\t_ = fmt.Sprint\n\t_ = strings.Join\n)\n\nconst notesBase = \"SELECT id, text FROM notes\"\n\ntype filter struct{ Sort string }\n\n" + c.code + "\n"
+			res := run(t, f)
+			if analyzer.HasErrors(res.Diagnostics) {
+				t.Fatalf("unexpected errors: %v", res.Diagnostics)
+			}
+			got := diagnosticsOf(res, "DOV701")
+			if len(got) != len(c.want) {
+				t.Fatalf("DOV701 = %v, want %d", got, len(c.want))
+			}
+			for i, w := range c.want {
+				if !strings.Contains(got[i].Message, w) {
+					t.Errorf("message %q, want %q in it", got[i].Message, w)
+				}
+			}
+		})
+	}
+	t.Run("converted to an empty interface", func(t *testing.T) {
+		t.Parallel()
+		// The text is not followed to the callers, so it is reported here.
+		f := testmod.Base()
+		f.Replace(t, memory, "\t\"example.com/notes/internal/domain\"\n", "\t\"example.com/notes/internal/domain\"\n\t\"gorm.io/gorm\"\n")
+		f[memory] += "\nfunc findWhere(db *gorm.DB, cond string, value any) {\n\tdb.Find(&[]domain.Note{}, any(\"done AND \"+cond), value)\n}\n\nfunc findText(db *gorm.DB, text string) { findWhere(db, \"text = ?\", text) }\n"
+		if got := diagnosticsOf(run(t, f, withLibs(t, f, "gorm")...), "DOV701"); len(got) != 1 || !strings.Contains(got[0].Message, "passed to (*gorm.DB).Find") {
+			t.Errorf("DOV701 = %v, want one at the call of Find", got)
+		}
+	})
+	// Through a port, the use case is a caller, and so it is reported.
+	for _, c := range []struct {
+		name, arg string
+		file      string
+	}{{"port, constant", "\"id = 1\"", ""}, {"port, field", "s.owner", app}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := testmod.Base()
+			f.Replace(t, ports, "\tFind(ctx context.Context, id int64) (*domain.Note, error)\n}", "\tFind(ctx context.Context, id int64) (*domain.Note, error)\n\t// Purge deletes notes.\n\tPurge(ctx context.Context, cond string) error\n}")
+			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"database/sql\"\n")
+			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n}")
+			f[memory] += "\n// Purge deletes notes.\nfunc (s *Store) Purge(ctx context.Context, cond string) error {\n\t_, err := s.db.ExecContext(ctx, \"DELETE FROM notes WHERE \"+cond)\n\treturn err\n}\n"
+			f.Replace(t, app, "store ports.NoteStore\n}", "store ports.NoteStore\n\towner string\n}")
+			f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\tif err := s.store.Purge(ctx, "+c.arg+"); err != nil {\n\t\treturn nil, err\n\t}\n\treturn s.store.Find(ctx, id)")
+			got := diagnosticsOf(run(t, f), "DOV701")
+			if c.file == "" && len(got) != 0 || c.file != "" && (len(got) != 1 || got[0].Pos.Filename != c.file) {
+				t.Errorf("DOV701 = %v, want it in %q", got, c.file)
+			}
+		})
+	}
 }
 
 // logApp returns the base application with the loggers imported by the

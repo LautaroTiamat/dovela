@@ -333,6 +333,35 @@ The line above an `if`, `switch` or `for` covers every call in its header, even 
 
 The rule also checks the calls of the functions that run the text they receive. A function of the layers may pass one of its string parameters, or text made from it, to one of the APIs above. The rule then checks that parameter at each call of the function, and reports a call that builds the text. For example, `s.exec(ctx, "DELETE FROM notes WHERE owner = '"+owner+"'")` is reported when the method `exec` only calls `ExecContext` with the text. The rule follows a function that calls another such function, also when the functions call each other. A function may copy the text with another call before it runs it, as in `q = strings.TrimSpace(q)` or `text := db.Rebind(q)`. The rule takes the result of such a call as text made from its arguments. It also follows a call through an interface: for a method of a port, every implementation in the layers counts. A caller that passes on text that it received is not reported, and its own parameter is checked at its callers. The rule does not follow calls of function values, or text that is stored in a struct field and run later. It does not follow the text in a parameter of another type either: `[]string`, `...string`, `[]byte`, `*string`, a struct, or `any`, except for the inline conditions described below.
 
+A function may also build a statement around the text that it receives, as in `sqlBase + rest` or `"SELECT CASE WHEN EXISTS (" + q + ") THEN 1 ELSE 0 END"`, by concatenation, formatting, joining or a builder. When string parameters are the only parts that are not constant, the rule does not report the function. It checks the text of those parameters at each call, and there it is stricter than for text that is only passed on: the argument must be made of constants and numbers. A field such as `in.Sort` or the result of an unknown call is reported at the call, even when the caller concatenates nothing. A caller that passes on its own parameter is checked at its own callers.
+
+```go
+const sqlBase = "SELECT id, title FROM books"
+
+type BookRepo struct{ db *sql.DB }
+
+// list is not reported: its callers answer for rest.
+func (r *BookRepo) list(ctx context.Context, rest string, args ...any) (*sql.Rows, error) {
+	return r.db.QueryContext(ctx, sqlBase+rest, args...)
+}
+
+func (r *BookRepo) ByID(ctx context.Context, id int64) (*sql.Rows, error) {
+	return r.list(ctx, " WHERE id = ?", id) // not reported
+}
+
+func (r *BookRepo) Sorted(ctx context.Context, order string) (*sql.Rows, error) {
+	return r.list(ctx, " ORDER BY "+order) // checked at the calls of Sorted
+}
+
+type BookFilter struct{ Where string }
+
+func (r *BookRepo) Search(ctx context.Context, f BookFilter) (*sql.Rows, error) {
+	return r.list(ctx, f.Where) // reported
+}
+```
+
+The function itself is still reported when its calls cannot answer for the text: when no other function of the layers calls it, when it is used as a function value, or when a call gives it the results of another call, as in `f(g())`. It is also reported when another part is not constant, such as a field of the receiver. Before v1.3.1, the rule reported the function in every case, except when it added constant text after the parameter with an assignment. That form, `q = q + " LIMIT 10"`, keeps its check: the callers are reported only when they build the text.
+
 A function marked with `//dovela:trustedsql` answers for the text that it runs. The rule checks neither the body of the function nor the text that its callers pass to it. Mark a function only when every caller passes trusted text. The same holds for the statement that runs the text inside the function: when that statement is marked, the callers are not checked.
 
 GORM takes inline conditions after the first argument of `First`, `Take`, `Last`, `Find`, `Delete`, `FirstOrInit` and `FirstOrCreate`, and after the name of the association in `Preload`. GORM runs a value of type `string` in that place as SQL text, unless the text is a number. So `db.First(&user, id)` with a string `id` runs the value of `id` as a condition. In that place, the rule reports every string that is not made of constants and numbers, even when nothing is concatenated: a parameter, a field such as `in.ID`, or the result of a call. Pass the key with a placeholder, as in `db.First(&user, "id = ?", id)`. GORM binds integers, values of a named string type and lists as keys, so the rule does not report them. If the text is trusted, mark the statement with `//dovela:trustedsql`.
