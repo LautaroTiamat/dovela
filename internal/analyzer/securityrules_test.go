@@ -1028,6 +1028,20 @@ func TestSQLReceivedParts(t *testing.T) {
 		{"list of strings", "func (s *Store) list(ctx context.Context, cols []string) { _, _ = s.db.QueryContext(ctx, notesBase+strings.Join(cols, \",\")) }\nfunc (s *Store) byID(ctx context.Context) { s.list(ctx, []string{\"id\"}) }", []string{sink}},
 		{"only the parameter at fault", "func (s *Store) two(ctx context.Context, a, b string) { _, _ = s.db.QueryContext(ctx, notesBase+a+b) }\nfunc (s *Store) byID(ctx context.Context, in filter) { s.two(ctx, \" WHERE id = 1\", in.Sort) }", []string{"(*memory.Store).two, which builds a SQL statement with it"}},
 
+		// The value of a package-level variable is checked like a function.
+		{"literal of a variable, constant", list + "var checks = map[string]func(context.Context, *Store){\"id\": func(ctx context.Context, s *Store) { s.list(ctx, \" WHERE id = 1\") }}", nil},
+		{"literal in a struct of a variable, through another function", "func one(ctx context.Context, s *Store, q string, args ...any) { _, _ = s.db.QueryContext(ctx, q, args...) }\nfunc exists(ctx context.Context, s *Store, q string, args ...any) { one(ctx, s, \"SELECT CASE WHEN EXISTS (\"+q+\") THEN 1 ELSE 0 END\", args...) }\ntype resource struct{ Check func(ctx context.Context, s *Store, v map[string]any) }\nvar customers = &resource{\n\tCheck: func(ctx context.Context, s *Store, v map[string]any) {\n\t\texists(ctx, s, \"SELECT 1 FROM notes WHERE id = ?\", v[\"id\"])\n\t},\n}", nil},
+		{"literal of a variable, field", list + "var check = func(ctx context.Context, s *Store, in filter) { s.list(ctx, in.Sort) }", []string{added}},
+		{"literal of a variable, its own parameter", list + "var check = func(ctx context.Context, s *Store, q string) { s.list(ctx, q) }", []string{added}},
+		{"literal of a variable, built", list + "var check = func(ctx context.Context, s *Store, in filter) { s.list(ctx, \" ORDER BY \"+in.Sort) }", []string{built}},
+		{"literal of a variable that runs the text", "var check = func(ctx context.Context, s *Store, in filter) { _, _ = s.db.QueryContext(ctx, notesBase+in.Sort) }", []string{sink}},
+		{"literal of a variable, one call of two", list + "func (s *Store) byID(ctx context.Context) { s.list(ctx, \" WHERE id = 1\") }\nvar check = func(ctx context.Context, s *Store, in filter) { s.list(ctx, in.Sort) }", []string{added}},
+		{"call in the value of a variable", list + "var opened = func() bool { (&Store{}).list(context.Background(), \" WHERE id = 1\"); return true }()", nil},
+		{"value of a variable", list + "func (s *Store) byID(ctx context.Context) { s.list(ctx, \"\") }\nvar run = (*Store).list", []string{sink}},
+		{"literal of a variable, statement marked", list + "var check = func(ctx context.Context, s *Store, in filter) {\n\t// Checked by the handler.\n\t//dovela:trustedsql\n\ts.list(ctx, in.Sort)\n}", nil},
+		{"variable marked", list + "// check runs trusted text.\n//\n//dovela:trustedsql the handler checks the order\nvar check = func(ctx context.Context, s *Store, in filter) { s.list(ctx, in.Sort) }", nil},
+		{"variable of a group marked", list + "var (\n\t//dovela:trustedsql the handler checks the order\n\ta = func(ctx context.Context, s *Store, in filter) { s.list(ctx, in.Sort) }\n\tb = func(ctx context.Context, s *Store, in filter) { s.list(ctx, in.Sort) }\n)", []string{added}},
+
 		{"call marked", list + "func (s *Store) byID(ctx context.Context, in filter) {\n\ts.list(ctx, in.Sort) //dovela:trustedsql checked by the handler\n}", nil},
 		{"function marked", "// list runs trusted text.\n//\n//dovela:trustedsql every caller passes a constant\n" + list + "func (s *Store) byID(ctx context.Context, in filter) { s.list(ctx, in.Sort) }", nil},
 		{"passed on without a part", "func (s *Store) run(ctx context.Context, q string) { _, _ = s.db.QueryContext(ctx, q) }\nfunc (s *Store) byID(ctx context.Context, in filter) { s.run(ctx, in.Sort) }", nil},

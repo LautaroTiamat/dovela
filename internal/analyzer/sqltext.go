@@ -114,12 +114,28 @@ const (
 
 // checkSQLText reports SQL text built from non-constant values: at the call
 // that runs it, and at the call of a function of the layers that runs the
-// text it receives.
+// text it receives. The code of the package-level variables, such as the
+// function literals of a table of resources, is checked like a function.
 func (a *analysis) checkSQLText(fns []*types.Func) {
+	type unit struct {
+		fn *types.Func // nil for a package-level variable
+		fd *funcDecl
+	}
+	units := make([]unit, 0, len(fns))
 	for _, fn := range fns {
-		fd := a.funcs[fn]
+		units = append(units, unit{fn, a.funcs[fn]})
+	}
+	for _, fd := range a.varBodies() {
+		units = append(units, unit{nil, fd})
+	}
+	for _, u := range units {
+		fn, fd := u.fn, u.fd
 		info := fd.pkg.TypesInfo
-		received := a.sqlReceived(fn, fd)
+		sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+		if fn != nil {
+			sig = fn.Type().(*types.Signature)
+		}
+		received := a.sqlReceived(sig, fd)
 		text := received.unsafe
 		constant := func(e ast.Expr) bool {
 			tv, ok := info.Types[e]
@@ -141,7 +157,7 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 					case text().built(e):
 						// Text converted to an empty interface type is not
 						// followed to the callers (see sqlRunnerOf).
-						if !s.bare && isString(info.TypeOf(s.arg)) && a.sqlCalled(fn) && received.only(e, false) {
+						if !s.bare && isString(info.TypeOf(s.arg)) && fn != nil && a.sqlCalled(fn) && received.only(e, false) {
 							continue // checked where fn is called
 						}
 					case s.bare && !text().safe(e):
@@ -163,7 +179,7 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 				if constant(t.arg) || !text().risky(t.arg, t.part) || a.silenced(fd, stmt, call, "trustedsql") {
 					continue
 				}
-				if a.sqlCalled(fn) && received.only(t.arg, t.part) {
+				if fn != nil && a.sqlCalled(fn) && received.only(t.arg, t.part) {
 					continue // checked where fn is called
 				}
 				message := sqlTextRunner
@@ -183,6 +199,54 @@ func (a *analysis) checkSQLText(fns []*types.Func) {
 			}
 		})
 	}
+}
+
+// varBodies returns the values of the package-level variable declarations of
+// the layers that hold a call or a function literal, by package and position,
+// each as the body of a function without parameters. Its doc comment is that
+// of the declaration.
+func (a *analysis) varBodies() []*funcDecl {
+	var out []*funcDecl
+	for _, p := range a.pkgs {
+		for _, f := range p.Syntax {
+			for _, decl := range f.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok || gd.Tok != token.VAR {
+					continue
+				}
+				for _, s := range gd.Specs {
+					vs := s.(*ast.ValueSpec)
+					body := &ast.BlockStmt{}
+					for _, v := range vs.Values {
+						if holdsCall(v) {
+							body.List = append(body.List, &ast.ExprStmt{X: v})
+						}
+					}
+					if len(body.List) == 0 {
+						continue
+					}
+					doc := vs.Doc
+					if doc == nil && len(gd.Specs) == 1 {
+						doc = gd.Doc
+					}
+					out = append(out, &funcDecl{decl: &ast.FuncDecl{Doc: doc, Name: vs.Names[0], Body: body}, pkg: p, file: f})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// holdsCall reports whether e has a call, in a function literal or not.
+func holdsCall(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if _, ok := n.(*ast.CallExpr); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // sqlRunnerInfo describes a function of the layers that runs text it
@@ -316,7 +380,7 @@ func (a *analysis) sqlRunnerOf(fn *types.Func) *sqlRunnerInfo {
 	}
 	info := fd.pkg.TypesInfo
 	r := &sqlRunnerInfo{text: make([]bool, params.Len()), part: make([]bool, params.Len()), cond: make([]bool, params.Len()), variadic: sig.Variadic()}
-	received := a.sqlReceived(fn, fd)
+	received := a.sqlReceived(sig, fd)
 	found := false
 	inspectStmts(fd.decl.Body, func(n ast.Node, stmt ast.Stmt) {
 		call, ok := n.(*ast.CallExpr)
@@ -405,9 +469,10 @@ const (
 	receivedNone = -2 // every parameter of a string type is safe
 )
 
-// sqlReceived returns the reader of the text of fn, declared by fd.
-func (a *analysis) sqlReceived(fn *types.Func, fd *funcDecl) *receivedText {
-	return &receivedText{a: a, fd: fd, sig: fn.Type().(*types.Signature), flows: map[int]*textFlow{}}
+// sqlReceived returns the reader of the text of the function of the signature
+// sig that fd declares.
+func (a *analysis) sqlReceived(sig *types.Signature, fd *funcDecl) *receivedText {
+	return &receivedText{a: a, fd: fd, sig: sig, flows: map[int]*textFlow{}}
 }
 
 func (r *receivedText) flow(key int) *textFlow {
@@ -449,8 +514,9 @@ func (r *receivedText) only(e ast.Expr, part bool) bool {
 }
 
 // sqlCalled reports whether the calls of the function fn answer for the text
-// that it receives: another function of the layers calls it, directly or
-// through an interface, and every use of fn in the layers is a call whose
+// that it receives: another function of the layers, or the value of a
+// package-level variable, calls it, directly or through an interface, and
+// every use of fn in the layers is a call whose
 // arguments checkSQLText reads. A function that nothing calls, or that is
 // used as a value, answers for its text itself: no caller would be reported.
 func (a *analysis) sqlCalled(fn *types.Func) bool {
@@ -491,7 +557,9 @@ func (a *analysis) findSQLCalls(info *types.Info, decl ast.Decl) {
 				if t == self && call != nil {
 					continue // a function that calls itself passes on what it got
 				}
-				checked := self != nil && a.funcs[self] != nil && call != nil && readableArgs(info, call, t)
+				// A declaration that is not a function is that of a
+				// variable, whose value checkSQLText reads too.
+				checked := (self == nil || a.funcs[self] != nil) && call != nil && readableArgs(info, call, t)
 				if before, seen := a.sqlAnswered[t]; !seen || before {
 					a.sqlAnswered[t] = checked
 				}
