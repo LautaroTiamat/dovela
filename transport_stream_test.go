@@ -579,7 +579,7 @@ func TestInvokeStreamBackpressure(t *testing.T) {
 				if !yield(live.Event[item]{Data: item{N: i, Text: text}}, nil) {
 					return
 				}
-				if ahead := sent.Add(1) - took.Load(); ahead > 2*(maxPendingEvents/size+2) {
+				if ahead := sent.Add(1) - took.Load(); ahead > 2*(defaultPendingBytes/size+2) {
 					t.Errorf("%d events wait", ahead)
 				}
 			}

@@ -270,6 +270,23 @@ type HTTPSettings struct {
 	// to 1048576. It is read only with Compression. 0, in Settings built by
 	// hand, is the default.
 	CompressionMinBytes int `env:"HTTP_COMPRESSION_MIN_BYTES" default:"1024"`
+	// StreamRecheck is how often an open event stream or WebSocket checks its
+	// API key or token again, from 1s to 5m: about how long a revoked one keeps
+	// its open streams. With token introspection, each check of a token that
+	// is not in its cache is a call to the provider. 0, in Settings built by
+	// hand, is the default.
+	StreamRecheck time.Duration `env:"HTTP_STREAM_RECHECK" default:"30s" min:"1s" max:"5m"`
+	// StreamWriteTimeout is how long the client of an event stream or a
+	// WebSocket may take to read what is sent, or to answer a ping, before it
+	// is disconnected, from 1s to 2m. 0, in Settings built by hand, is the
+	// default.
+	StreamWriteTimeout time.Duration `env:"HTTP_STREAM_WRITE_TIMEOUT" default:"15s" min:"1s" max:"2m"`
+	// StreamPendingBytes is how much may wait for the client of an event
+	// stream or a WebSocket to read it before its events wait too, from 4096
+	// to 1048576. A larger event is still sent. A value over the default needs
+	// MaxStreams, and a memory limit that covers it (see docs/RESILIENCE.md).
+	// 0, in Settings built by hand, is the default.
+	StreamPendingBytes int `env:"HTTP_STREAM_PENDING_BYTES" default:"65536" min:"4096" max:"1048576"`
 }
 
 // MemorySettings keep the service within the memory it may use, so that a

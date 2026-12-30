@@ -37,7 +37,9 @@ import (
 // other limits of the event streams apply to them too.
 type Settings struct {
 	// MaxMessageBytes is the longest message that a client may send; one that
-	// sends more is disconnected. Each connection may hold two in memory.
+	// sends more is disconnected. Each connection may hold two in memory,
+	// and the ones that live.Socket.Concurrency adds, which take room in
+	// HTTP_BODY_MEMORY.
 	MaxMessageBytes int64 `env:"WS_MAX_MESSAGE_BYTES" default:"65536" min:"1" max:"67108864"`
 	// MessageRPS is how many messages per second of each connection are
 	// handled, after an initial MessageBurst. The rest wait for their turn:
@@ -149,16 +151,25 @@ type conn struct {
 }
 
 func (c conn) Read(ctx context.Context) ([]byte, error) {
+	b, binary, err := c.ReadMessage(ctx)
+	if err == nil && binary {
+		return nil, fmt.Errorf("%w: it is binary", dovela.ErrMessageRefused)
+	}
+	return b, err
+}
+
+// ReadMessage is Read, also for binary messages (dovela.WebSocketBinaryConn).
+// It is matched by its shape, so this module also works with a dovela that
+// does not have that interface.
+func (c conn) ReadMessage(ctx context.Context) (message []byte, binary bool, err error) {
 	kind, b, err := c.c.Read(ctx)
 	switch {
 	case errors.Is(err, websocket.ErrMessageTooBig):
-		return nil, fmt.Errorf("%w: it is longer than WS_MAX_MESSAGE_BYTES", dovela.ErrMessageRefused)
+		return nil, false, fmt.Errorf("%w: it is longer than WS_MAX_MESSAGE_BYTES", dovela.ErrMessageRefused)
 	case err != nil:
-		return nil, err
-	case kind != websocket.MessageText:
-		return nil, fmt.Errorf("%w: it is binary", dovela.ErrMessageRefused)
+		return nil, false, err
 	}
-	return b, nil
+	return b, kind != websocket.MessageText, nil
 }
 
 func (c conn) Write(ctx context.Context, message []byte) error {

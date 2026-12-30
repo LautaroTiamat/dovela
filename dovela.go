@@ -129,6 +129,7 @@ type Server struct {
 	breakers      *resil.Set
 	streams       streamSet      // the event streams open (events.go)
 	invoked       invokedStreams // the ones of InvokeStream (transport_stream.go)
+	binaryWarned  sync.Once      // that binary messages cannot be received (sockets.go)
 	callerGate    *limitGate
 	limiterWarned atomic.Int64
 

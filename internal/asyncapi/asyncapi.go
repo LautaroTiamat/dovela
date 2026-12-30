@@ -51,8 +51,10 @@ const (
 	deprecatedNote = "This endpoint is deprecated."
 
 	// binaryNote ends the description of every WebSocket channel: whether a
-	// socket accepts binary messages is decided at run time.
-	binaryNote = "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not."
+	// socket accepts binary messages (live.Socket.ReceiveBinary) is decided at
+	// run time, so the document cannot tell. TestAsyncAPIDescribesSocketMessages
+	// holds it to what the server does.
+	binaryNote = "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not: they have no format and no answer when they work, and one that fails is answered with the message problem, with an empty re."
 
 	keySubprotocol    = "Browsers cannot set headers on a WebSocket: they send the key as the subprotocol dovela.apikey.<base64url of the key>, next to dovela.v1."
 	bearerSubprotocol = "Browsers cannot set headers on a WebSocket: they send the token as the subprotocol dovela.bearer.<base64url of the token>, next to dovela.v1."

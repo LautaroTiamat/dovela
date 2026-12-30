@@ -9,7 +9,7 @@
     "tills.open": {
       "address": "/tills/{id}",
       "summary": "Sells from a till that stays connected.",
-      "description": "Each message is a sale.\n\nThis endpoint is deprecated.\n\nOnly text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
+      "description": "Each message is a sale.\n\nThis endpoint is deprecated.\n\nOnly text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not: they have no format and no answer when they work, and one that fails is answered with the message problem, with an empty re.",
       "parameters": {
         "id": {
           "description": "ID of the till."
@@ -183,7 +183,7 @@
     "chat.talk": {
       "address": "/chat",
       "summary": "Talks.",
-      "description": "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not.",
+      "description": "Only text messages in the dovela.v1 format are described here. Binary messages, when the application accepts them, are not: they have no format and no answer when they work, and one that fails is answered with the message problem, with an empty re.",
       "messages": {
         "message": {
           "summary": "A message for the application. The optional id comes back in the answer.",

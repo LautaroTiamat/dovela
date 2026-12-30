@@ -76,8 +76,10 @@ github.com/LautaroTiamat/dovela/live: field Message.ID string
 github.com/LautaroTiamat/dovela/live: field Message.Key string
 github.com/LautaroTiamat/dovela/live: field Message.Name string
 github.com/LautaroTiamat/dovela/live: field Message.Topic string
+github.com/LautaroTiamat/dovela/live: field Socket.Concurrency int
 github.com/LautaroTiamat/dovela/live: field Socket.Events Events[Out]
 github.com/LautaroTiamat/dovela/live: field Socket.Receive func(ctx context.Context, in In) error
+github.com/LautaroTiamat/dovela/live: field Socket.ReceiveBinary func(ctx context.Context, message []byte) error
 github.com/LautaroTiamat/dovela/live: func Map[A any, B any](Events[A], func(A) B) Events[B]
 github.com/LautaroTiamat/dovela/live: func NewHub[T any](...Option) *Hub[T]
 github.com/LautaroTiamat/dovela/live: func WithBroadcaster(Broadcaster) Option
@@ -358,6 +360,7 @@ github.com/LautaroTiamat/dovela/trace: type Span struct
 github.com/LautaroTiamat/dovela/trace: type SpanData struct
 github.com/LautaroTiamat/dovela/trace: type SpanInfo struct
 github.com/LautaroTiamat/dovela: const Version untyped string
+github.com/LautaroTiamat/dovela: embedded (WebSocketBinaryConn) WebSocketConn
 github.com/LautaroTiamat/dovela: field App.Manifest []byte
 github.com/LautaroTiamat/dovela: field App.OpenAPI []byte
 github.com/LautaroTiamat/dovela: field App.Routes []Route
@@ -485,6 +488,9 @@ github.com/LautaroTiamat/dovela: field HTTPSettings.ShutdownTimeout time.Duratio
 github.com/LautaroTiamat/dovela: field HTTPSettings.SocketBuffer int
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamHeartbeat time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.StreamMaxDuration time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamPendingBytes int
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamRecheck time.Duration
+github.com/LautaroTiamat/dovela: field HTTPSettings.StreamWriteTimeout time.Duration
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSCertFile string
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientAuth string
 github.com/LautaroTiamat/dovela: field HTTPSettings.TLSClientCAFile string
@@ -688,6 +694,7 @@ github.com/LautaroTiamat/dovela: method (*Result) OK() bool
 github.com/LautaroTiamat/dovela: method (*Result) Problem() *Problem
 github.com/LautaroTiamat/dovela: method (*Server) App() AppInfo
 github.com/LautaroTiamat/dovela: method (*Server) Context(context.Context) context.Context
+github.com/LautaroTiamat/dovela: method (*Server) EndStreams(string) int
 github.com/LautaroTiamat/dovela: method (*Server) Handler() net/http.Handler
 github.com/LautaroTiamat/dovela: method (*Server) Invoke(context.Context, Call) (*Result, error)
 github.com/LautaroTiamat/dovela: method (*Server) InvokeStream(context.Context, Call, EventSink) (*Result, error)
@@ -733,6 +740,11 @@ github.com/LautaroTiamat/dovela: method (TaskRun) Key() string
 github.com/LautaroTiamat/dovela: method (Transport) Name() string
 github.com/LautaroTiamat/dovela: method (Transport) Serve(context.Context, *Server) error
 github.com/LautaroTiamat/dovela: method (Transport) Shutdown(context.Context) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Close(int, string) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Ping(context.Context) error
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Read(context.Context) ([]byte, error)
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) ReadMessage(context.Context) ([]byte, bool, error)
+github.com/LautaroTiamat/dovela: method (WebSocketBinaryConn) Write(context.Context, []byte) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Close(int, string) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Ping(context.Context) error
 github.com/LautaroTiamat/dovela: method (WebSocketConn) Read(context.Context) ([]byte, error)
@@ -788,6 +800,7 @@ github.com/LautaroTiamat/dovela: type TaskRun struct
 github.com/LautaroTiamat/dovela: type TokenVerifier func(ctx context.Context, token string) (Principal, error)
 github.com/LautaroTiamat/dovela: type Transport interface
 github.com/LautaroTiamat/dovela: type Upload struct
+github.com/LautaroTiamat/dovela: type WebSocketBinaryConn interface
 github.com/LautaroTiamat/dovela: type WebSocketConn interface
 github.com/LautaroTiamat/dovela: type WebSocketOptions struct
 github.com/LautaroTiamat/dovela: type WebSocketUpgrader interface

@@ -26,10 +26,13 @@ import (
 // schema that the document of the same manifest gives for it. A change of
 // the format that the document does not follow fails here.
 //
-// To cover a new kind of message (binary messages, for example): describe
-// it in internal/asyncapi, then make the conversation below produce it and
-// pass it to check with its key. Until then frameDoc.complete fails,
-// because the document has a message that no test saw.
+// Binary messages have no schema: the document says in words what they are,
+// and the test checks those words.
+//
+// To cover a new kind of message: describe it in internal/asyncapi, then make
+// the conversation below produce it and pass it to check with its key. Until
+// then frameDoc.complete fails, because the document has a message that no
+// test saw.
 
 // framesManifest has a WebSocket and an event stream whose data is typed, so
 // that the data of a message is checked too.
@@ -132,7 +135,7 @@ func (d *frameDoc) complete(t *testing.T, channel string) {
 
 // framesServer serves framesManifest: the socket and the events are the
 // ones given.
-func framesServer(t *testing.T, u *wires, socket desk, events watch) *Server {
+func framesServer(t *testing.T, u WebSocketUpgrader, socket desk, events watch) *Server {
 	t.Helper()
 	srv, err := New(App{Manifest: []byte(framesManifest), Routes: []Route{
 		deskRoutes(socket)[0],
@@ -162,7 +165,8 @@ func TestAsyncAPIDescribesSocketMessages(t *testing.T) {
 	d := newFrameDoc(t, framesManifest)
 	fail := make(chan struct{})
 	u := &wires{opened: make(chan *wire, 1)}
-	srv := framesServer(t, u, func(ctx context.Context) (live.Socket[item, item], error) {
+	binary := make(chan string, 1)
+	srv := framesServer(t, binaryWires{u}, func(ctx context.Context) (live.Socket[item, item], error) {
 		return live.Socket[item, item]{
 			Events: func(yield func(live.Event[item], error) bool) {
 				for _, e := range []live.Event[item]{
@@ -186,6 +190,13 @@ func TestAsyncAPIDescribesSocketMessages(t *testing.T) {
 				if in.Text == "missing" {
 					return errItemGone
 				}
+				return nil
+			},
+			ReceiveBinary: func(_ context.Context, m []byte) error {
+				if string(m) == "missing" {
+					return errItemGone
+				}
+				binary <- string(m)
 				return nil
 			},
 		}, nil
@@ -246,6 +257,26 @@ func TestAsyncAPIDescribesSocketMessages(t *testing.T) {
 	c.in <- `{"id":"` + strings.Repeat("é", int(limit)) + `","data":{"n":1}}`
 	if answer := c.next(t); len(d.problems(t, channel, "problem", answer)) > 0 {
 		t.Errorf("an id of %d characters and twice the bytes was not refused: %s", int(limit), answer)
+	}
+
+	// A binary message is not one that the document describes, and the
+	// description of the channel says so. It says too that nothing answers one
+	// that works, and that the problem of one that fails has an empty re.
+	about, _ := d.at("channels", channel, "description").(string)
+	for _, want := range []string{"Only text messages in the dovela.v1 format are described here.", "no answer when they work", "answered with the message problem, with an empty re"} {
+		if !strings.Contains(about, want) {
+			t.Errorf("the description of the channel does not say %q: %q", want, about)
+		}
+	}
+	c.in <- "bin:\x00\x01"
+	if m := <-binary; m != "\x00\x01" {
+		t.Errorf("the binary message arrived as %q", m)
+	}
+	c.in <- "bin:missing"
+	answer := c.next(t) // the first thing after both: the other had no answer
+	d.check(t, channel, "problem", answer)
+	if !strings.HasPrefix(answer, `{"re":"","event":"dovela.problem"`) {
+		t.Errorf("the answer to a binary message that failed: %s", answer)
 	}
 
 	// The problem that ends the conversation names no message.

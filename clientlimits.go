@@ -124,6 +124,14 @@ func (g *clientGauge) size() int {
 // count.
 func notCounted() {}
 
+// gaugeKey is the key of the client of ctx in the gauge.
+func (s *Server) gaugeKey(ctx context.Context) string {
+	if p, ok := PrincipalFrom(ctx); ok {
+		return p.Scheme + ":" + p.Subject
+	}
+	return "ip:" + s.clientKey(ClientIP(ctx))
+}
+
 // enterClient counts the request among those of its client, and refuses it
 // with 429 rate_limited when the client already holds
 // HTTP_MAX_IN_FLIGHT_PER_CLIENT of them. ctx is the context of the request
@@ -135,14 +143,12 @@ func (s *Server) enterClient(ctx context.Context, w http.ResponseWriter, req *ht
 	if g == nil || sim.IsSimulation(ctx) {
 		return notCounted, true
 	}
-	var key string
-	if p, authenticated := PrincipalFrom(ctx); authenticated {
-		key = p.Scheme + ":" + p.Subject
-	} else if inv := invocationOf(ctx); inv != nil && inv.internal {
-		return notCounted, true
-	} else {
-		key = "ip:" + s.clientKey(ClientIP(ctx))
+	if _, authenticated := PrincipalFrom(ctx); !authenticated {
+		if inv := invocationOf(ctx); inv != nil && inv.internal {
+			return notCounted, true
+		}
 	}
+	key := s.gaugeKey(ctx)
 	if !g.enter(key, s.settings.maxInFlightPerClient) {
 		return nil, s.refuseRate(w, req, "in_flight", 1)
 	}

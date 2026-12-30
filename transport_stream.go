@@ -66,8 +66,8 @@ type EventSink struct {
 // false.
 //
 // Only "done" says that the client got every event: a stream that ended as
-// "client", "slow", "shutdown" or "max_duration" has no problem to report, and
-// the client may connect again.
+// "client", "slow", "shutdown", "max_duration" or "ended" (EndStreams) has no
+// problem to report, and the client may connect again.
 //
 // The stream has the limits of the ones over HTTP and counts with them
 // (HTTP_MAX_STREAMS, HTTP_MAX_STREAMS_PER_CLIENT, HTTP_STREAM_MAX_DURATION).

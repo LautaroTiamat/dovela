@@ -40,6 +40,9 @@ func (h *NoteHandler) order(ctx context.Context, o Order) error {
 	return err
 }
 `},
+		"binary": {"live.Socket[Order, Note]{Receive: h.order, ReceiveBinary: func(ctx context.Context, b []byte) error { _, err := h.notes.Note(ctx, int64(len(b))); return err }}", `
+func (h *NoteHandler) order(context.Context, Order) error { return nil }
+`},
 	} {
 		res := run(t, conversing(t, "//dovela:route GET /desk\n", "live.Socket[Order, Note]", c.value, c.more))
 		for _, d := range res.Diagnostics {

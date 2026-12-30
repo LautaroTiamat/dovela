@@ -550,6 +550,32 @@ func TestEventStreamEnds(t *testing.T) {
 	}
 }
 
+// The application ends the streams of a caller over gRPC too.
+func TestEventStreamEndedByTheApplication(t *testing.T) {
+	subject := make(chan string, 1)
+	f := &feed{watch: func(r *http.Request) (ticks, error) {
+		p, _ := dovela.PrincipalFrom(r.Context())
+		subject <- p.Subject
+		return follow(1)(r)
+	}}
+	srv := f.server(t, feedSettings())
+	h, _ := startTCP(t, srv, Settings{Events: true})
+	stream := h.listen(withKey(t.Context()), h.conn, "FeedWatch", `{"topic": "a"}`)
+	if _, err := h.next(stream, "FeedWatch"); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.EndStreams(<-subject); n != 1 {
+		t.Errorf("%d streams ended", n)
+	}
+	const text = "grpcdovela: the stream ended (ended): connect again"
+	if _, err := h.rest(stream, "FeedWatch"); outcome(err) != "Unavailable" || status.Convert(err).Message() != text {
+		t.Error(err)
+	}
+	if got := f.reasons(t, 1); got[0] != "ended" {
+		t.Error(got)
+	}
+}
+
 // Every reason of the server, and one that this version does not know, has a
 // status, and only a stream that sent everything is OK.
 func TestEventStreamStatus(t *testing.T) {
