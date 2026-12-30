@@ -183,6 +183,29 @@ var sqlStatements = []struct{ sql, verb, strict, wide, gone string }{
 	{sql: "SELECT ARRAY[(SELECT max(y) FROM tags)] FROM notes", verb: "select", strict: "notes: SELECT", wide: "notes: SELECT; tags: SELECT"},
 	{sql: "DELETE TOP (10) FROM notes WHERE id IN (SELECT note_id FROM tags)", verb: "delete", strict: "notes: DELETE; tags: SELECT"},
 	{sql: "INSERT archive SELECT * FROM notes", verb: "insert", strict: "notes: INSERT"},
+	// The written name is the alias of a subquery or a name of WITH: the
+	// tables below it are written, and the alias is not a table.
+	{sql: "DELETE x FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY title ORDER BY id) rn FROM notes) x WHERE rn > 1", verb: "delete", strict: "notes: DELETE"},
+	{sql: "UPDATE x SET a = 1 FROM (SELECT TOP 5 * FROM notes ORDER BY id) AS x", verb: "update", strict: "notes: UPDATE", gone: "x"},
+	{sql: "WITH c AS (SELECT * FROM notes), d AS (SELECT * FROM c) DELETE FROM d", verb: "delete", strict: "notes: DELETE", gone: "c, d"},
+	{sql: "WITH c AS (SELECT * FROM notes), d AS (SELECT * FROM c) UPDATE d SET a = 1", verb: "update", strict: "notes: UPDATE", gone: "c, d"},
+	{sql: "WITH c AS (SELECT * FROM notes) DELETE x FROM c x", verb: "delete", strict: "notes: DELETE", gone: "c"},
+	{sql: "WITH c AS (SELECT * FROM notes) DELETE c FROM c WHERE id = 1", verb: "delete", strict: "notes: DELETE", gone: "c"},
+	{sql: "WITH c AS (SELECT * FROM notes) UPDATE x SET a = 1 FROM c x JOIN tags t ON t.id = x.id", verb: "update", strict: "notes: UPDATE; tags: SELECT", gone: "c, x"},
+	{sql: "WITH c AS (SELECT * FROM (SELECT * FROM notes) q) DELETE FROM c", verb: "delete", strict: "notes: DELETE", gone: "c"},
+	{sql: "UPDATE x SET a = 1 FROM (SELECT n.id FROM notes n JOIN (SELECT * FROM tags) t ON t.id = n.id) x", verb: "update", strict: "notes: UPDATE; tags: UPDATE", gone: "x"},
+	{sql: "DELETE x FROM (SELECT id FROM notes) x WHERE id IN (SELECT id FROM tags)", verb: "delete", strict: "notes: DELETE; tags: SELECT"},
+	// In doubt, every table has the operation of the statement, as in v1.2.0.
+	{sql: "DELETE x FROM (SELECT 1 AS id) x JOIN notes n ON n.id = x.id", verb: "delete", strict: "notes: DELETE"},
+	{sql: "DELETE x FROM OPENJSON(@ids) x WHERE x.value IN (SELECT id FROM notes)", verb: "delete", strict: "notes: DELETE", gone: "OPENJSON"},
+	{sql: "WITH c AS (SELECT 1 AS id) DELETE FROM c WHERE id IN (SELECT id FROM notes)", verb: "delete", strict: "notes: DELETE", gone: "c"},
+	// MERGE with hints after the table and TOP before INTO.
+	{sql: "MERGE dbo.stock WITH (HOLDLOCK) AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN DELETE", verb: "merge", strict: "dbo.stock: MERGE; incoming: SELECT"},
+	{sql: "MERGE INTO stock WITH (HOLDLOCK) AS s USING incoming AS i ON s.id = i.id WHEN MATCHED THEN DELETE", verb: "merge", strict: "incoming: SELECT; stock: MERGE"},
+	{sql: "MERGE TOP (5) INTO stock USING incoming ON stock.id = incoming.id WHEN MATCHED THEN DELETE", verb: "merge", strict: "incoming: SELECT; stock: MERGE"},
+	// A statement without FROM lists its table when the text lists another.
+	{sql: "DELETE notes; SELECT * FROM tags", verb: "delete", strict: "notes: DELETE; tags: SELECT"},
+	{sql: "SELECT * FROM tags; DELETE notes WHERE id = 1", verb: "select", strict: "notes: DELETE; tags: SELECT"},
 }
 
 // TestSQLTables: the verb, the tables and the operation of each table, for
@@ -234,7 +257,17 @@ func TestSQLTablesUnknownParts(t *testing.T) {
 		{"SELECT * FROM notes LIMIT 1" + u, "notes: SELECT"},
 		{"SELECT * FROM notes " + u, "notes: SELECT"},
 		{"SELECT * FROM notes, " + u, "notes: SELECT"},
-		{"SELECT * FROM " + u + ", notes", "notes: SELECT"},
+		// After a part that is not known, a comma and a name prove nothing:
+		// the part may be an ORDER BY, and the name a column.
+		{"SELECT * FROM " + u + ", notes", "-"},
+		{"SELECT * FROM notes " + u + ", id DESC", "notes: SELECT"},
+		{"SELECT * FROM notes n " + u + ", id LIMIT 10", "notes: SELECT"},
+		{"SELECT * FROM notes" + u + ", id", "-"},
+		{"SELECT * FROM notes n, tags " + u + ", created_at", "notes: SELECT; tags: SELECT"},
+		{"SELECT * FROM (SELECT 1) s " + u + ", notes", "-"},
+		{"SELECT * FROM (SELECT " + u + ") s, notes", "-"},
+		{"SELECT * FROM notes " + u + " JOIN tags t ON 1 = 1", "notes: SELECT; tags: SELECT"},
+		{"DELETE x FROM (SELECT * FROM notes) " + u + " WHERE 1 = 1", "notes: DELETE"},
 		{"SELECT * FROM " + u, "-"},
 		{"SELECT * FROM notes_" + u, "-"},
 		{"SELECT * FROM " + u + "_notes", "-"},
@@ -260,7 +293,7 @@ func TestSQLTablesUnknownParts(t *testing.T) {
 		{"DELETE " + u + " FROM notes n JOIN tags t ON 1 = 1", "notes: DELETE; tags: DELETE"},
 		// The alias of a table that is not known is not a table.
 		{"UPDATE b SET x = 1 FROM " + u + " b JOIN authors a ON 1 = 1", "authors: SELECT"},
-		{"UPDATE b SET x = 1 FROM dbo." + u + " AS b, authors", "authors: SELECT"},
+		{"UPDATE b SET x = 1 FROM dbo." + u + " AS b, authors", "-"},
 		{"DELETE b FROM " + u + " b JOIN authors a ON 1 = 1", "authors: SELECT"},
 		// A name of WITH that is not known may be any name of one part.
 		{"WITH " + u + " AS (SELECT * FROM notes) SELECT * FROM tags JOIN dbo.audit ON 1 = 1", "dbo.audit: SELECT"},
@@ -286,7 +319,7 @@ func TestSQLTablesUnknownParts(t *testing.T) {
 		{"DELETE FROM b " + u + " FROM dbo.books b JOIN authors a ON 1 = 1", "authors: SELECT; dbo.books: DELETE"},
 		{"DELETE FROM b FROM dbo.books " + u + " JOIN authors a ON 1 = 1", "authors: DELETE; dbo.books: DELETE"},
 		{"SELECT * FROM tags /" + u + "* JOIN notes ON 1 = 1 */", "tags: SELECT"},
-		{"SELECT * FROM notes n, " + u + ", tags", "notes: SELECT; tags: SELECT"},
+		{"SELECT * FROM notes n, " + u + ", tags", "notes: SELECT"},
 		{"DELETE FROM notes " + u + " WHERE id IN (SELECT note_id FROM tags)", "notes: DELETE; tags: SELECT"},
 	} {
 		for _, wide := range []bool{false, true} {

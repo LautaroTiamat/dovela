@@ -60,6 +60,78 @@ var sqlTextCases = []struct{ name, body, want string }{
 		q += "tags "
 	}
 	use(q)`, "SELECT * FROM notes  | SELECT * FROM tags "},
+	// A branch that adds to a variable with more than one text, left by
+	// branches before it, adds after a part that is not known: the two
+	// conditions may exclude each other.
+	{"AddedInTwoBranches", `q := "SELECT * FROM "
+	if p == "a" {
+		q += "notes"
+	}
+	if p == "b" {
+		q += "tags"
+	}
+	use(q)`, "SELECT * FROM  | SELECT * FROM notes | SELECT * FROM ¿tags | SELECT * FROM notes¿tags"},
+	{"AddedInTwoBranchesApart", `q := "FROM notes"
+	if flag {
+		q += " JOIN tags"
+	}
+	if n > 0 {
+		q += " WHERE x"
+	}
+	use(q)`, "FROM notes | FROM notes JOIN tags | FROM notes ¿ WHERE x | FROM notes JOIN tags ¿ WHERE x"},
+	{"AssignedInTwoBranches", `q := "FROM "
+	if flag {
+		q = q + "notes"
+	}
+	if n > 0 {
+		q = fmt.Sprintf("%s_old %s", q, "x")
+	}
+	use(q)`, "FROM  | FROM notes | FROM ¿_old x | FROM notes¿_old x"},
+	{"AddedInBranchOfBranch", `q := "FROM "
+	if flag {
+		q += "notes"
+		if n > 0 {
+			q += "_old"
+		}
+	}
+	use(q)`, "FROM  | FROM notes | FROM notes_old"},
+	{"AddedTwiceInOneBranch", `q := "FROM "
+	if flag {
+		q = "FROM a"
+	}
+	if n > 0 {
+		q += " b"
+		q += "c"
+	}
+	use(q)`, "FROM  | FROM a | FROM  ¿ bc | FROM a ¿ bc"},
+	{"BuilderInTwoBranches", `var b strings.Builder
+	b.WriteString("FROM ")
+	if flag {
+		b.WriteString("notes")
+	}
+	if n > 0 {
+		fmt.Fprintf(&b, "tags")
+	}
+	use(b.String())`, "FROM  | FROM notes | FROM ¿tags | FROM notes¿tags"},
+	{"AddedInSwitchAfterBranch", `q := "FROM "
+	if flag {
+		q += "notes"
+	}
+	switch p {
+	case "a":
+		q += "tags"
+	}
+	use(q)`, "FROM  | FROM notes | FROM ¿tags | FROM notes¿tags"},
+	{"AddedInElseAfterBranch", `q := "FROM "
+	if flag {
+		q += "notes"
+	}
+	if n > 0 {
+		q = "x"
+	} else {
+		q += "tags"
+	}
+	use(q)`, "x | FROM ¿tags | FROM notes¿tags"},
 	{"AddedAfterUse", `q := "FROM notes"
 	use(q)
 	q += "_archive"

@@ -219,7 +219,8 @@ func (a *analysis) relationsOf(n *types.Named, t *model.Table) {
 			// The two tables are linked through a third one, and the other
 			// table has no foreign key to this one.
 			a.manyToMany[t] = append(a.manyToMany[t], model.Relation{Table: other.Name, Field: f.Name()})
-			if a.joinTable(join, n, t, f, a.fieldDocs(n)[f.Name()], tags, target, other) {
+			// GORM does not read a field tagged "-": it has no join table.
+			if skip, ignored := tags["-"]; (!ignored || skip == "migration") && a.joinTable(join, n, t, f, a.fieldDocs(n)[f.Name()], tags, target, other) {
 				continue
 			}
 			// The join table is not known: the link that v1.2.0 drew stays.
@@ -310,7 +311,7 @@ type joinColumn struct {
 func (a *analysis) joinTable(tag string, owner *types.Named, t *model.Table, f *types.Var, doc string, tags map[string]string, target *types.Named, other *model.Table) bool {
 	name, ok := gormJoinTableName(tag)
 	ownName, otherName := upperFirst(owner.Obj().Name()), upperFirst(target.Obj().Name())
-	if !ok || a.customNaming() {
+	if !ok || a.customNaming() || keyTurnedOff(owner) || keyTurnedOff(target) {
 		return false
 	}
 	ownKeys, otherKeys := keyColumns(t, tags["foreignkey"]), keyColumns(other, tags["references"])
@@ -366,17 +367,8 @@ func (a *analysis) joinTable(tag string, owner *types.Named, t *model.Table, f *
 	}
 	// A model declares the table: by the name that the analyzer gives to its
 	// table, or by the one that GORM gives it.
-	for _, m := range a.modelList {
-		declared := a.models[m].Name == name
-		if !declared && gormPlainName(m.Obj().Name()) {
-			method, _, _ := types.LookupFieldOrMethod(m, true, m.Obj().Pkg(), "TableName")
-			if _, ok := method.(*types.Func); !ok {
-				declared = gormPlural(gormDBName(m.Obj().Name())) == name
-			}
-		}
-		if declared {
-			return a.joinModel(a.models[m], cols)
-		}
+	if m := a.declaredTable(name); m != nil {
+		return a.joinModel(a.models[m], cols)
 	}
 	for i := range a.joinTables {
 		if a.joinTables[i].Name == name {
@@ -399,6 +391,49 @@ func (a *analysis) joinTable(tag string, owner *types.Named, t *model.Table, f *
 	}
 	a.joinTables = append(a.joinTables, join)
 	return true
+}
+
+// keyTurnedOff reports whether a field of the model n has primaryKey:false.
+// GORM does not take it as a key, and the analyzer, as in v1.2.0, does: the
+// columns of a join table of the model are not known.
+func keyTurnedOff(n *types.Named) bool {
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		tags := parseGormTag(st.Tag(i))
+		for _, key := range []string{"primarykey", "primary_key"} {
+			if v, ok := tags[key]; ok && strings.EqualFold(v, "false") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// declaredTable returns the first model whose table has the name name: the
+// name that the analyzer gives to the table, or, for a model without a
+// TableName method, the one that GORM gives it. The names are computed once.
+func (a *analysis) declaredTable(name string) *types.Named {
+	if a.declared == nil {
+		a.declared = map[string]*types.Named{}
+		for _, m := range a.modelList {
+			names := []string{a.models[m].Name}
+			if gormPlainName(m.Obj().Name()) {
+				method, _, _ := types.LookupFieldOrMethod(m, true, m.Obj().Pkg(), "TableName")
+				if _, ok := method.(*types.Func); !ok {
+					names = append(names, gormPlural(gormDBName(m.Obj().Name())))
+				}
+			}
+			for _, n := range names {
+				if a.declared[n] == nil {
+					a.declared[n] = m
+				}
+			}
+		}
+	}
+	return a.declared[name]
 }
 
 // joinModel links the table of a model that declares a join table to the
@@ -746,7 +781,7 @@ func (a *analysis) tableAccess(fn *types.Func) []model.TableAccess {
 					} else {
 						// Text built at run time: its constant parts.
 						for _, s := range a.sqlTextsOf(fn, x.Args[0]) {
-							raw = mergeAccess(raw, readSQL(s, true).tables)
+							raw = mergeAccess(raw, a.builtSQL(s, true).tables)
 						}
 					}
 				}

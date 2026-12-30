@@ -813,6 +813,43 @@ type PetOwner struct {
 // not sure of is not added, and its field keeps the link of v1.2.0. The
 // names of host_tags are those that GORM v1.31.2 gives; with the two columns
 // of host_twice, GORM cannot build the join table at all.
+// TestJoinTablesNotOfGORM: a field that GORM does not read has no join
+// table, and neither has a model with primaryKey:false, whose key the
+// analyzer reads as v1.2.0 did and GORM does not. The link of v1.2.0 stays.
+func TestJoinTablesNotOfGORM(t *testing.T) {
+	t.Parallel()
+	m := modelTables(t, map[string]string{"notgorm.go": `package memory
+
+// Tag is a tag.
+type Tag struct {
+	ID uint ` + "`gorm:\"primarykey\"`" + `
+}
+
+// Note has a field that GORM does not read, and one that it only leaves
+// out of the migrations.
+type Note struct {
+	ID      uint  ` + "`gorm:\"primarykey\"`" + `
+	Skipped []Tag ` + "`gorm:\"-;many2many:note_skipped\"`" + `
+	Hidden  []Tag ` + "`gorm:\"-:all;many2many:note_hidden\"`" + `
+	Manual  []Tag ` + "`gorm:\"-:migration;many2many:note_manual\"`" + `
+}
+
+// Coded has a field that is not a part of its key for GORM.
+type Coded struct {
+	Code string ` + "`gorm:\"primaryKey\"`" + `
+	ID   uint   ` + "`gorm:\"primaryKey:false\"`" + `
+	Tags []Tag  ` + "`gorm:\"many2many:coded_tags\"`" + `
+}
+`})
+	joins, others := joinTableShapes(m)
+	if got, want := strings.Join(joins, "; "), "note_manual(note_id, tag_id)"; got != want {
+		t.Errorf("join tables:\n got %s\nwant %s", got, want)
+	}
+	if got, want := strings.Join(others, "; "), "codeds has_many tags by coded_id (Tags); notes has_many tags by note_id (Skipped); notes has_many tags by note_id (Hidden)"; got != want {
+		t.Errorf("the relations that are not of a join table:\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestJoinTablesLeftOut(t *testing.T) {
 	t.Parallel()
 	m := modelTables(t, map[string]string{"uncertain.go": uncertainJoinModels})

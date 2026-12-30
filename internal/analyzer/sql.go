@@ -288,7 +288,7 @@ func (a *analysis) sqlStatementAccess(fn *types.Func, info *types.Info, call *as
 	if text, _ := sqlTextArg(info, call); text != nil {
 		if tv, ok := info.Types[text]; !ok || tv.Value == nil {
 			for _, s := range a.sqlTextsOf(fn, text) {
-				if r := readSQL(s, false); sqlListedVerb(r.verb) {
+				if r := a.builtSQL(s, false); sqlListedVerb(r.verb) {
 					out = mergeAccess(out, r.tables)
 				}
 			}
