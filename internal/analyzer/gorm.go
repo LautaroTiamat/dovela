@@ -847,15 +847,17 @@ func contains(list []string, s string) bool {
 
 // checkUnitOfWork verifies that outbound adapters reach the database only
 // through gormdovela.Conn(ctx, db), so transactions (and simulations) cover
-// every statement.
+// every statement (DOV500). The same access in a function of another layer
+// is a warning (DOV501), which leaves simulations on.
 func (a *analysis) checkUnitOfWork() {
 	if a.cfg.Simulation.Disabled || !a.usesGorm {
 		return
 	}
 	for fn, fd := range a.funcs {
-		if a.layer(fn) != model.LayerOutbound || fd.decl.Body == nil {
+		if fd.decl.Body == nil {
 			continue
 		}
+		outbound := a.layer(fn) == model.LayerOutbound
 		info := fd.pkg.TypesInfo
 		track := &handles{safe: map[*types.Var]bool{}}
 		safeVars := track.safe
@@ -879,8 +881,16 @@ func (a *analysis) checkUnitOfWork() {
 			return true
 		})
 		// Parameters of non-method helpers (db *gorm.DB) are the caller's
-		// responsibility: every call that passes a *gorm.DB is checked below.
-		if fd.decl.Recv == nil {
+		// responsibility: every call that passes a *gorm.DB, to a function
+		// or to a method, is checked below. So is the parameter of a GORM
+		// hook (BeforeCreate, AfterFind...): GORM passes it the handle of
+		// the statement that runs the hook, and that statement is checked
+		// where it starts. Outside the outbound layer the parameter of every
+		// method is the caller's as well: a scope (func (f Filter) Scope(db
+		// *gorm.DB) *gorm.DB), a GormValue, a method that a hook hands its
+		// handle to. In an outbound adapter a method starts its queries from
+		// gormdovela.Conn, as release v1.2.0 required.
+		if fd.decl.Recv == nil || !outbound || gormHook(fn) {
 			for _, f := range fd.decl.Type.Params.List {
 				for _, name := range f.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok && isGormDB(v.Type()) {
@@ -890,10 +900,17 @@ func (a *analysis) checkUnitOfWork() {
 			}
 		}
 		reported := map[token.Pos]bool{}
-		unsafeAt := func(at ast.Node, hint string) {
+		// report gives DOV500 with hint in an outbound adapter, and DOV501
+		// with the hint outside in any other layer.
+		report := func(at ast.Node, hint, outside string) {
+			if !outbound {
+				a.outsideLayer(at.Pos(), fn, outside)
+				return
+			}
 			a.d.errorf(at.Pos(), "DOV500", hint, "%s queries the database without the request context's transaction", fn.FullName())
 			a.unsafeDB = append(a.unsafeDB, a.source(at.Pos())+" "+fn.Name())
 		}
+		unsafeAt := func(at ast.Node, hint string) { report(at, hint, outsideLayerHint) }
 		ast.Inspect(fd.decl.Body, func(n ast.Node) bool {
 			track.visit(n)
 			safeVars := track.safe
@@ -945,7 +962,8 @@ func (a *analysis) checkUnitOfWork() {
 			case *ast.CallExpr:
 				callee := calleeOf(info, x)
 				if pickTx(callee, gormDovelaPkg) && len(x.Args) > 0 && !ctxs.request(info, x.Args[0]) {
-					unsafeAt(x, "pass the request's ctx (or a context derived from it) to gormdovela."+callee.Name()+": the context picks the transaction, so context.Background() leaves it")
+					hint := "pass the request's ctx (or a context derived from it) to gormdovela." + callee.Name() + ": the context picks the transaction, so context.Background() leaves it"
+					report(x, hint, hint)
 				}
 				// A *gorm.DB passed to a function or method (a helper, a
 				// closure, gorm.G) must come from gormdovela.Conn too.
@@ -964,8 +982,7 @@ func (a *analysis) checkUnitOfWork() {
 					// FindPage, FindPageByKeys, FindAfter and Get run the query they receive: that query is the access.
 					if root := chainRoot(x.Args[0]); !reported[root.Pos()] && !a.safeChain(info, x.Args[0], safeVars) {
 						reported[root.Pos()] = true
-						a.d.errorf(x.Pos(), "DOV500", "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
-						a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+						unsafeAt(x, "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work")
 					}
 					return true
 				}
@@ -976,17 +993,73 @@ func (a *analysis) checkUnitOfWork() {
 				if sel.Sel.Name == "WithContext" || sel.Sel.Name == "Session" {
 					return true // building a handle is not an access; its use is checked
 				}
+				if !outbound && sel.Sel.Name == "DB" && (a.usesSQL || !runsStatementOn(info, fd.decl.Body, x)) {
+					// DB() runs nothing: a health check takes the *sql.DB
+					// to ping it. The statements on that *sql.DB are those
+					// of the database/sql check, which runs in a module
+					// that uses sqldovela; in any other, a statement that
+					// this function runs on it is reported here.
+					return true
+				}
 				root := chainRoot(sel.X)
 				if reported[root.Pos()] || a.safeChain(info, sel.X, safeVars) {
 					return true
 				}
 				reported[root.Pos()] = true
-				a.d.errorf(x.Pos(), "DOV500", "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work", "%s queries the database without the request context's transaction", fn.FullName())
-				a.unsafeDB = append(a.unsafeDB, a.source(x.Pos())+" "+fn.Name())
+				unsafeAt(x, "start every query with gormdovela.Conn(ctx, r.db) so it joins the request's unit of work")
 			}
 			return true
 		})
 	}
+}
+
+// runsStatementOn reports whether body runs a statement on the *sql.DB that
+// call, a call of (*gorm.DB).DB, returns: a variable gets the result, and the
+// body calls one of sqlRunners on that variable.
+func runsStatementOn(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
+	var v *types.Var
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Rhs) == 1 && ast.Unparen(x.Rhs[0]) == call {
+				v = assignedVar(info, x.Lhs[0])
+			}
+		case *ast.ValueSpec:
+			if len(x.Values) == 1 && ast.Unparen(x.Values[0]) == call {
+				v, _ = info.Defs[x.Names[0]].(*types.Var)
+			}
+		}
+		return v == nil
+	})
+	if v == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && !found {
+			if sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && sqlRunners[sel.Sel.Name] {
+				id, _ := ast.Unparen(sel.X).(*ast.Ident)
+				found = id != nil && info.Uses[id] == v
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// gormHooks are the names of the methods that GORM calls on a model around a
+// statement.
+var gormHooks = map[string]bool{
+	"BeforeSave": true, "AfterSave": true, "BeforeCreate": true, "AfterCreate": true,
+	"BeforeUpdate": true, "AfterUpdate": true, "BeforeDelete": true, "AfterDelete": true, "AfterFind": true,
+}
+
+// gormHook reports whether fn is a hook of a GORM model: a method with one of
+// the names of gormHooks and the form func(*gorm.DB) error.
+func gormHook(fn *types.Func) bool {
+	sig := fn.Type().(*types.Signature)
+	return sig.Recv() != nil && gormHooks[fn.Name()] && sig.Params().Len() == 1 && isGormDB(sig.Params().At(0).Type()) &&
+		sig.Results().Len() == 1 && isError(sig.Results().At(0).Type())
 }
 
 // singleCall returns the call of an assignment with one call on the right.

@@ -106,6 +106,7 @@ var catalog = map[string]map[string]string{
 		"ov.sim.on.text":       "Endpoint pages can simulate a request: it runs for real inside a database transaction that is always rolled back, and shows every span and SQL statement.",
 		"ov.sim.unsafe":        "Simulations are disabled because Dovela could not prove they are safe:",
 		"ov.sim.off.text":      "Simulations are off. Enable them with",
+		"ov.sim.outside":       "The analyzer found database access that simulations do not cover (rules DOV501 and DOV502). A simulation that reaches this code does not roll back what it writes:",
 		"ov.explore.title":     "Explore",
 		"ov.arch.text":         "Layers, components, dependencies and the rules checked on every build.",
 		"ov.model.text":        "Tables, columns and relations found in the persistence models.",
@@ -250,6 +251,10 @@ var catalog = map[string]map[string]string{
 		"try.denied.send":     "Sending live requests needs one of these roles: %s.",
 		"try.denied.simulate": "Simulations need one of these roles: %s.",
 		"try.denied.sso":      "Sign in with SSO to use your roles.",
+
+		// Notice of database access that a simulation does not cover.
+		"try.sim.outside":      "This endpoint reaches code that queries the database outside the unit of work. A simulation does not roll back what that code writes:",
+		"try.sim.outsideOther": "Other code of this application queries the database outside the unit of work (see the overview). The analyzer found no call from this endpoint to it.",
 
 		// Data model.
 		"model.eyebrow":   "Persistence",
@@ -698,6 +703,7 @@ var catalog = map[string]map[string]string{
 		"ov.sim.on.text":       "Las páginas de cada endpoint pueden simular una solicitud: se ejecuta de verdad dentro de una transacción de base de datos que siempre se revierte, y muestra cada span y cada sentencia SQL.",
 		"ov.sim.unsafe":        "Las simulaciones están deshabilitadas porque Dovela no pudo comprobar que sean seguras:",
 		"ov.sim.off.text":      "Las simulaciones están apagadas. Se habilitan con",
+		"ov.sim.outside":       "El analizador encontró acceso a la base de datos que las simulaciones no cubren (reglas DOV501 y DOV502). Una simulación que llega a este código no revierte lo que escribe:",
 		"ov.explore.title":     "Explorar",
 		"ov.arch.text":         "Capas, componentes, dependencias y las reglas que se verifican en cada build.",
 		"ov.model.text":        "Tablas, columnas y relaciones de los modelos de persistencia.",
@@ -836,6 +842,9 @@ var catalog = map[string]map[string]string{
 		"try.denied.send":     "Enviar solicitudes reales requiere uno de estos roles: %s.",
 		"try.denied.simulate": "Las simulaciones requieren uno de estos roles: %s.",
 		"try.denied.sso":      "Inicia sesión con SSO para usar tus roles.",
+
+		"try.sim.outside":      "Este endpoint llega a código que consulta la base de datos fuera de la unidad de trabajo. Una simulación no revierte lo que ese código escribe:",
+		"try.sim.outsideOther": "Otro código de esta aplicación consulta la base de datos fuera de la unidad de trabajo (consulta la página de inicio). El analizador no encontró ninguna llamada de este endpoint a ese código.",
 
 		"model.eyebrow":   "Persistencia",
 		"model.lede":      "Tablas de los modelos de persistencia, con sus columnas y relaciones.",
@@ -1238,6 +1247,7 @@ var phrases = map[string]map[string]string{
 		"Some outbound adapters bypass the request's unit of work:":                      "Algunos adaptadores de salida evitan la unidad de trabajo de la solicitud:",
 		sim.WarnTruncated:          "La traza se recortó: hubo demasiados spans o consultas.",
 		sim.WarnNoSQL:              "No se capturó SQL. Registra la instrumentación de la base de datos (con GORM: gormdovela.Instrument).",
+		sim.WarnOutsideUnitOfWork:  "Este endpoint llega a código de base de datos fuera de la unidad de trabajo. Si ese código se ejecutó, lo que escribió no se revirtió.",
 		sim.WarnRollbackFailed:     "No se pudo confirmar la reversión. Los cambios nunca se confirmaron, así que la base de datos los descarta; el log del servidor tiene la causa.",
 		"Created.":                 "Creado.",
 		"Done; no content.":        "Listo; sin contenido.",

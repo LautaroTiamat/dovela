@@ -226,6 +226,8 @@ func (s *OrderStore) Find(ctx context.Context, owner string, id int64) (*domain.
 
 `dovela check` warns about endpoints that accept bearer tokens and have path parameters when none of the code they reach reads the caller (DOV700, see [RULES.md](RULES.md#security)). If every authenticated caller may access every resource, as in a shared catalog, mark the handler with `//dovela:shared`.
 
+Since release v1.3.0, the rule also covers endpoints without path parameters that take a query parameter or a top-level body field named like an identifier, such as `customer_id` in `GET /orders?customer_id=7`. A check whose results are thrown away, as in `_ = s.authz.Check(ctx, id)`, does not count as reading the caller.
+
 ## Responses
 
 | Status | Code | When | `WWW-Authenticate` |
@@ -321,10 +323,10 @@ Notes:
 
 - **The cookie tag** reads one cookie. A request that carries it twice with different values receives `400 invalid_input` (rule `duplicate`).
 - **The `__Host-` prefix.** The browser accepts a `__Host-` cookie only with `Secure`, `Path=/` and no `Domain`. In current browsers, no other host, not even a sibling subdomain, can then set a cookie with that name. The cookie is sent with every request to the origin, and the other endpoints ignore it. A `__Secure-` cookie with a narrower path is a weaker choice: a sibling subdomain can still set it with `Domain` set to the parent domain. Duplicate rejection then protects the user only while the browser holds the real cookie.
-- **`X-Requested-With`** is required. It forces a preflight on other origins, and Dovela refuses the preflight unless the origin is in `HTTP_CORS_ORIGINS`. Never list `*` there for such an API.
-- **`Sec-Fetch-Site`** is optional, because clients that are not browsers do not send it. When it is sent, only `same-origin` passes. Browsers never let a page set it.
+- **`X-Requested-With`** is required. It forces a preflight on other origins, and Dovela refuses the preflight unless the origin is in `HTTP_CORS_ORIGINS`. Never list `*` there for such an API. This required header is what protects the endpoint from a page of another site. Without it, `dovela check` warns about a public `POST` endpoint that reads a cookie and takes no body (DOV705).
+- **`Sec-Fetch-Site`** is optional, because clients that are not browsers do not send it. When it is sent, only `same-origin` passes. Browsers never let a page set it. An optional field is an extra check. Alone, `Sec-Fetch-Site` protects the endpoint only when it is required and limited to `same-origin` and `none`.
 - **`Set-Cookie`** comes from `dovela.Response`, documented with `//dovela:header Set-Cookie`. Every response already has `Cache-Control: no-store`.
-- **`//dovela:noidempotency`.** A replayed response never carries `Set-Cookie`. The client would keep a refresh token that the server has already rotated, and the next renewal would look like a reuse. Every endpoint that sets a cookie in a `POST` or `PATCH` response has this risk, so mark them all.
+- **`//dovela:noidempotency`.** A replayed response never carries `Set-Cookie`. The client would keep a refresh token that the server has already rotated, and the next renewal would look like a reuse. Every endpoint that sets a cookie in a `POST` or `PATCH` response has this risk, so mark them all. When `http.idempotency` is set in `dovela.json`, `dovela check` warns about the ones that are not marked (DOV704).
 - **`//dovela:nosimulate`.** A simulation would rotate and revoke real tokens if the store is not the simulated database.
 - **Rate limit.** Renewal is anonymous, so limit it in the proxy as well, by address and by path.
 - **Storage.** Keep only a digest (SHA-256) of each refresh token. Rotate it on every use. When a token that was already rotated comes back, revoke the whole family. Allow a short grace window in which the previous token returns the same successor, so that two tabs that renew at the same moment do not end the session. A thief who holds the previous token within that window also obtains the successor, so keep the window to a few seconds.

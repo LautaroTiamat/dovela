@@ -17,6 +17,7 @@ func run(t *testing.T, f testmod.Files, gomodExtra ...string) *analyzer.Result {
 	if err != nil {
 		t.Fatalf("analyzer.Run: %v", err)
 	}
+	keptFromV120(t, f, gomodExtra, res)
 	return res
 }
 
@@ -283,6 +284,35 @@ var ruleCases = []struct {
 	{"DOV703", func(t *testing.T, f testmod.Files) []string {
 		f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"fmt\"\n\t\"log/slog\"\n")
 		f.Replace(t, memory, "n, ok := s.notes[id]", "secret := fmt.Sprint(id)\n\tslog.Info(\"find\", \"note\", secret)\n\tn, ok := s.notes[id]")
+		return nil
+	}},
+	{"DOV501", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, app, "\"example.com/notes/internal/ports\"", "\"example.com/notes/internal/ports\"\n\t\"gorm.io/gorm\"")
+		f.Replace(t, app, "store ports.NoteStore\n}", "store ports.NoteStore\n\tdb    *gorm.DB\n}")
+		f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\ts.db.First(&domain.Note{}, id)\n\treturn s.store.Find(ctx, id)")
+		for p, c := range gormStub {
+			f["third_party/gorm/"+p] = c
+		}
+		return []string{"require gorm.io/gorm v1.0.0", "replace gorm.io/gorm => ./third_party/gorm"}
+	}},
+	{"DOV502", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, memory, "\"example.com/notes/internal/domain\"", "\"example.com/notes/internal/domain\"\n\t\"github.com/jackc/pgx/v5\"\n\t\"gorm.io/gorm\"")
+		f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *gorm.DB\n\tconn  *pgx.Conn\n}")
+		f.Replace(t, memory, "n, ok := s.notes[id]", "_ = s.conn.Exec(ctx, \"DELETE FROM notes WHERE id = $1\", id)\n\tn, ok := s.notes[id]")
+		return withLibs(t, f, "gorm", "pgx")
+	}},
+	{"DOV704", func(t *testing.T, f testmod.Files) []string {
+		withIdempotencyDocs(t, f)
+		f["internal/rest/login.go"] = restSource("", "// Login signs in.\n//\n//dovela:route POST /login\n//dovela:header Set-Cookie The session.\nfunc (h *NoteHandler) Login(ctx context.Context) (dovela.Response[Note], error) {\n\treturn dovela.Response[Note]{}, nil\n}\n")
+		return nil
+	}},
+	{"DOV705", func(t *testing.T, f testmod.Files) []string {
+		f[rest] += "\n// SignOutInput is the input of SignOut.\ntype SignOutInput struct {\n\t// Session is the session.\n\tSession string `cookie:\"session\"`\n}\n\n" +
+			"// SignOut ends the session.\n//\n//dovela:route POST /sign-out\n//dovela:security none\nfunc (h *NoteHandler) SignOut(ctx context.Context, in SignOutInput) error { return nil }\n"
+		return nil
+	}},
+	{"DOV706", func(t *testing.T, f testmod.Files) []string {
+		f.Replace(t, memory, "\t\treturn nil, domain.ErrNoteNotFound\n", "\t\treturn nil, domain.ErrNoteNotFound.WithDetail(ctx.Err().Error())\n")
 		return nil
 	}},
 }

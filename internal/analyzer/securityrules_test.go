@@ -72,8 +72,16 @@ func TestObjectAccess(t *testing.T) {
 			f.Replace(t, rest, "//dovela:route GET", bearer)
 			f["internal/auth/auth.go"] = "// Package auth reads the caller.\npackage auth\n\nimport (\n\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela\"\n)\n\n// Caller returns the subject of the caller.\nfunc Caller(ctx context.Context) string {\n\tp, _ := dovela.PrincipalFrom(ctx)\n\treturn p.Subject\n}\n"
 			f.Replace(t, rest, "import (\n\t\"context\"\n", "import (\n\t\"context\"\n\n\t\"example.com/notes/internal/auth\"\n")
-			f.Replace(t, rest, "n, err := h.notes.Note(ctx, in.ID)", "_ = auth.Caller(ctx)\n\tn, err := h.notes.Note(ctx, in.ID)")
+			f.Replace(t, rest, "n, err := h.notes.Note(ctx, in.ID)", "if auth.Caller(ctx) == \"\" {\n\t\treturn Note{}, nil\n\t}\n\tn, err := h.notes.Note(ctx, in.ID)")
 		}, 0},
+		// The same helper, called for nothing: its result is thrown away,
+		// so it checks no one (v1.2.0 did not report this).
+		{"helper package reads the caller for nothing", func(t *testing.T, f testmod.Files) {
+			f.Replace(t, rest, "//dovela:route GET", bearer)
+			f["internal/auth/auth.go"] = "// Package auth reads the caller.\npackage auth\n\nimport (\n\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela\"\n)\n\n// Caller returns the subject of the caller.\nfunc Caller(ctx context.Context) string {\n\tp, _ := dovela.PrincipalFrom(ctx)\n\treturn p.Subject\n}\n"
+			f.Replace(t, rest, "import (\n\t\"context\"\n", "import (\n\t\"context\"\n\n\t\"example.com/notes/internal/auth\"\n")
+			f.Replace(t, rest, "n, err := h.notes.Note(ctx, in.ID)", "_ = auth.Caller(ctx)\n\tn, err := h.notes.Note(ctx, in.ID)")
+		}, 1},
 		{"adapter of another package reads the caller", func(t *testing.T, f testmod.Files) {
 			f.Replace(t, rest, "//dovela:route GET", bearer)
 			f["internal/shared/shared.go"] = strings.NewReplacer("package memory", "package shared", "Package memory", "Package shared", "\t\"context\"\n", "\t\"context\"\n\n\t\"github.com/LautaroTiamat/dovela\"\n",
@@ -1460,6 +1468,10 @@ func TestDirectivePlacements(t *testing.T) {
 	t.Parallel()
 	f := testmod.Base()
 	f.Replace(t, domain, "\tID   int64\n", "\tID   int64\n\t// PIN is the part number.\n\t//dovela:logsafe it is not a secret\n\tPIN string\n\tSalt string //dovela:logsafe the name of the dish\n")
+	// //dovela:public on a statement, on a line of one and on a function.
+	f.Replace(t, memory, "\tn, ok := s.notes[id]", "\t//dovela:public the text is written for the client\n\tn, ok := s.notes[id]")
+	f.Replace(t, memory, "\t\treturn nil, domain.ErrNoteNotFound\n", "\t\treturn nil, domain.ErrNoteNotFound //dovela:public the text is written for the client\n")
+	f.Replace(t, memory, "// NewStore returns a store with one note.\n", "// NewStore returns a store with one note.\n//\n//dovela:public the texts are written for the client\n")
 	res := run(t, f)
 	for _, d := range res.Diagnostics {
 		t.Errorf("unexpected diagnostic: %s", d)
@@ -1478,6 +1490,14 @@ func v12Apps(t *testing.T) map[string]func() *analyzer.Result {
 			f.Replace(t, memory, "notes map[int64]domain.Note\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\towner string\n}")
 			f.Replace(t, memory, "n, ok := s.notes[id]", "s.exec(ctx, \"DELETE FROM notes WHERE owner = '\"+s.owner+\"'\")\n\tpassword := s.owner\n\tfmt.Println(password)\n\tslog.Info(\"login\", \"form\", Login{})\n\tn, ok := s.notes[id]")
 			f[memory] += logged + "\nfunc (s *Store) exec(ctx context.Context, q string) {\n\t_, _ = s.db.ExecContext(ctx, q)\n}\n"
+			// What the rules of stage 3 report: the text of an error in a
+			// detail, a public POST that reads a cookie, and a bearer
+			// endpoint that takes an identifier in the query.
+			f.Replace(t, memory, "\t\treturn nil, domain.ErrNoteNotFound\n", "\t\treturn nil, domain.ErrNoteNotFound.WithDetail(ctx.Err().Error())\n")
+			f[rest] += "\n// SignOutInput is the input of SignOut.\ntype SignOutInput struct {\n\t// Session is the session.\n\tSession string `cookie:\"session\"`\n}\n\n" +
+				"// SignOut ends the session.\n//\n//dovela:route POST /sign-out\n//dovela:security none\nfunc (h *NoteHandler) SignOut(ctx context.Context, in SignOutInput) error { return nil }\n" +
+				"\n// MineInput is the input of Mine.\ntype MineInput struct {\n\t// Owner is the owner.\n\tOwner int64 `query:\"owner_id\"`\n}\n\n" +
+				"// Mine lists the notes of an owner.\n//\n//dovela:route GET /mine\n//dovela:security bearer\nfunc (h *NoteHandler) Mine(ctx context.Context, in MineInput) ([]Note, error) { return nil, nil }\n"
 			return run(t, f)
 		},
 		"gorm": func() *analyzer.Result {
@@ -1486,13 +1506,24 @@ func v12Apps(t *testing.T) map[string]func() *analyzer.Result {
 			f.Replace(t, memory, "notes map[int64]domain.Note\n\tdb    *gorm.DB\n}", "notes map[int64]domain.Note\n\tdb    *gorm.DB\n\towner string\n}")
 			f.Replace(t, memory, "var rows []noteRow\n", "gormdovela.Conn(ctx, s.db).First(&noteRow{}, s.owner)\n\tscoped(gormdovela.Conn(ctx, s.db), \"owner = '\"+s.owner+\"'\").First(&noteRow{})\n\tslog.Info(\"login\", \"form\", Login{})\n\tvar rows []noteRow\n")
 			f[memory] += logged + "\nfunc scoped(db *gorm.DB, cond string) *gorm.DB { return db.Where(cond) }\n"
+			// A use case that queries with the handle itself.
+			f.Replace(t, app, "\"example.com/notes/internal/ports\"", "\"example.com/notes/internal/ports\"\n\t\"gorm.io/gorm\"")
+			f.Replace(t, app, "store ports.NoteStore\n}", "store ports.NoteStore\n\tdb    *gorm.DB\n}")
+			f.Replace(t, app, "\treturn s.store.Find(ctx, id)", "\ts.db.First(&domain.Note{}, id)\n\treturn s.store.Find(ctx, id)")
 			return runGorm(t, f)
 		},
 		"sqldovela": func() *analyzer.Result {
 			f := sqlNotes(t, "s.row(ctx, \"SELECT id FROM notes WHERE owner = '\"+s.owner+\"'\")\n\tslog.Info(\"login\", \"form\", Login{})", logged+"\nfunc (s *Store) row(ctx context.Context, q string) {\n\t_ = sqldovela.Conn(ctx, s.db).QueryRowContext(ctx, q)\n}\n", true)
 			f.Replace(t, memory, "\t\"context\"\n", "\t\"context\"\n\t\"log/slog\"\n")
-			f.Replace(t, memory, "notes map[int64]domain.Note\n\tdb    *sql.DB\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\towner string\n}")
-			return runSQL(t, f)
+			f.Replace(t, memory, "notes map[int64]domain.Note\n\tdb    *sql.DB\n}", "notes map[int64]domain.Note\n\tdb    *sql.DB\n\towner string\n\tconn  *pgx.Conn\n}")
+			// A statement on a pgx connection, and a login that sets a
+			// cookie in an application with http.idempotency.
+			f.Replace(t, memory, "\t\"example.com/notes/internal/domain\"\n", "\t\"example.com/notes/internal/domain\"\n\t\"github.com/jackc/pgx/v5\"\n")
+			f.Replace(t, memory, "\tn, ok := s.notes[id]", "\t_ = s.conn.Exec(ctx, \"DELETE FROM notes WHERE id = $1\", id)\n\tn, ok := s.notes[id]")
+			withIdempotencyDocs(t, f)
+			f["internal/rest/login.go"] = restSource("", "// Login signs in.\n//\n//dovela:route POST /login\n//dovela:header Set-Cookie The session.\nfunc (h *NoteHandler) Login(ctx context.Context) (dovela.Response[Note], error) {\n\treturn dovela.Response[Note]{}, nil\n}\n")
+			return run(t, f, append(withLibs(t, f, "pgx"), "require github.com/LautaroTiamat/dovela/contrib/sqldovela v1.0.0",
+				"replace github.com/LautaroTiamat/dovela/contrib/sqldovela => ./third_party/sqldovela")...)
 		},
 	}
 }
@@ -1507,11 +1538,18 @@ func TestV12ApplicationsKeepTheirErrors(t *testing.T) {
 		"as a condition runs as SQL",
 		"has fields that look like secrets",
 		"a value that looks like a secret (password)",
+		"the text of an error goes to the client",
+		"reads a cookie, takes no body",
+		"addresses a resource by the query parameter owner_id",
+		"queries the database outside the outbound layer",
+		"which never joins the request's unit of work",
+		"sets a cookie and accepts an Idempotency-Key",
 	}
 	want := map[string][]string{
-		"base":      {"which runs it as SQL", "has fields that look like secrets", "a value that looks like a secret (password)"},
-		"gorm":      {"which runs it as SQL", "as a condition runs as SQL", "has fields that look like secrets"},
-		"sqldovela": {"which runs it as SQL", "has fields that look like secrets"},
+		"base": {"which runs it as SQL", "has fields that look like secrets", "a value that looks like a secret (password)",
+			"the text of an error goes to the client", "reads a cookie, takes no body", "addresses a resource by the query parameter owner_id"},
+		"gorm":      {"which runs it as SQL", "as a condition runs as SQL", "has fields that look like secrets", "queries the database outside the outbound layer"},
+		"sqldovela": {"which runs it as SQL", "has fields that look like secrets", "which never joins the request's unit of work", "sets a cookie and accepts an Idempotency-Key"},
 	}
 	for name, build := range v12Apps(t) {
 		t.Run(name, func(t *testing.T) {

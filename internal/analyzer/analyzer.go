@@ -174,6 +174,16 @@ type analysis struct {
 	// relations (the other table and the field): Preload and Joins of one
 	// of them read the other table.
 	manyToMany map[*model.Table][]model.Relation
+	// outsideDB are the places that DOV501 and DOV502 report: database access
+	// that the unit of work does not cover and that leaves simulations on
+	// (uow.go).
+	outsideDB []outsideUse
+	// handleUse caches usesHandle (handles.go); it is made on first use.
+	handleUse map[*types.Var]bool
+	// cookieWrites caches writesSetCookie by function (cookierules.go).
+	cookieWrites map[*types.Func]bool
+	// plainErrors caches plainError (errortext.go); it is made on first use.
+	plainErrors map[*types.Var]bool
 }
 
 // Run analyzes the module that contains opts.Dir.
