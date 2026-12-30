@@ -184,7 +184,7 @@ func (s *Server) appendLogAttrs(ctx context.Context, attrs []slog.Attr, ri *requ
 	reason, key := ri.logDrop, ri.logDropKey
 	ri.logMu.Unlock()
 	if reason != "" && logAttrDropped.CompareAndSwap(false, true) {
-		s.settings.logger.DebugContext(ctx, "dovela: LogAttrs left an attribute out; this is reported once", "key", key, "reason", reason, "request_id", ri.id)
+		s.settings.logger.DebugContext(ctx, "dovela: LogAttrs left an attribute out; this is reported once", "key", key, "reason", reason)
 	}
 	return attrs
 }

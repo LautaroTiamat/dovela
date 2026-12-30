@@ -364,14 +364,14 @@ func TestLogAttrsReportsTheFirstDrop(t *testing.T) {
 
 	logAttrDropped.Store(false)
 	srv, rec = attrServer(t, slog.LevelDebug, drop)
-	_, first := lineOf(t, srv, rec)
+	lineOf(t, srv, rec)
 	lineOf(t, srv, rec)
 	got := debugLines(rec)
 	if len(got) != 1 {
 		t.Fatalf("%d reports for two requests: %v", len(got), got)
 	}
 	report := got[0]
-	if report["reason"] != "the key may hold letters, digits, _, . and - only" || report["request_id"] != first["request_id"] {
+	if report["reason"] != "the key may hold letters, digits, _, . and - only" {
 		t.Errorf("report %v", report)
 	}
 	if key, _ := report["key"].(string); key == "" || strings.ContainsAny(key, "\x1b\n") || len(key) > 64 {
