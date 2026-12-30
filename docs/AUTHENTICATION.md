@@ -103,7 +103,7 @@ The set is named `<REDIS_APIKEY_PREFIX>revoked`. By default, this is `dovela:api
 - Only named keys can be revoked, and they are revoked by name. Names that do not belong to any key are ignored, so one list can serve several services. The keys in `API_KEYS` (`apikey:1`, `apikey:2`…) cannot be revoked. Remove them from the list instead, or from the file when you use `API_KEYS_RELOAD`. If revocations are enabled and there is no named key, the service logs a warning at startup.
 - The Redis source rejects a set that has more than 10,000 names. In that case the fetch fails, and the last list stays in use.
 
-An event stream or a WebSocket that is already open checks its key again every `HTTP_STREAM_RECHECK` (30 seconds by default), so a removed or revoked key can keep it for about that long. To end it at once, call [`Server.EndStreams`](REALTIME.md#ending-the-streams-of-a-caller) with the subject of the key, such as `apikey:billing`, after the key stops working.
+An event stream or a WebSocket that is already open checks its key again every `HTTP_STREAM_RECHECK` (30 seconds by default), and up to a tenth later. A removed or revoked key can therefore keep it for that long, plus one second. For a key that is revoked through Redis, add `REDIS_APIKEY_REFRESH`. To end it at once, call [`Server.EndStreams`](REALTIME.md#ending-the-streams-of-a-caller) with the subject of the key, such as `apikey:billing`, after the key stops working.
 
 You can use any store. Implement `dovela.APIKeyRevocations` (`Revoked(ctx) ([]string, error)`), return before the deadline of `ctx`, and keep the list bounded in size. A panic in `Revoked` is treated as a failed fetch.
 

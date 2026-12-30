@@ -103,7 +103,7 @@ Topics have no cost until they are used. You can therefore have one topic for ea
 The hub keeps the last 1,000 events of all its topics in one shared history (`live.WithHistory(n)`, at least 1). This history is stored once for all clients. A client that reads slowly falls behind within that history. It never delays the other clients and does not use more memory.
 
 - `Publish(ctx, topic, name, data)` delivers the same value to every subscriber. Do not modify what that value points to after you publish it. An empty name sends a `message`. Names that start with `dovela.` are reserved.
-- `PublishOnce(ctx, key, topic, name, data)` works like `Publish`. It is meant for code that may retry without knowing whether the previous attempt succeeded. If the key of the event is among the last 10,000 keys that this replica received, the event is skipped. `live.WithDedupWindow(n)` changes that number, from 1 to 10,000,000. The hub holds up to twice as many keys in memory, for as long as it lives, and the [memory guard](RESILIENCE.md#memory) does not plan for them. Keys must be unique across all topics, for example the ID of a message. A [`messaging.Feed`](#when-to-publish) uses this method.
+- `PublishOnce(ctx, key, topic, name, data)` works like `Publish`. It is meant for code that may retry without knowing whether the previous attempt succeeded. If the key of the event is among the last 10,000 keys that this replica received, the event is skipped. `live.WithDedupWindow(n)` changes that number, from 1 to 10,000,000. The hub holds up to twice as many keys in memory, for as long as it lives, and the [memory guard](RESILIENCE.md#memory) does not plan for them. Each key takes about 60 bytes plus its length. For example, a window of 1,000,000 with IDs of 36 bytes takes about 200 MiB. Keys must be unique across all topics, for example the ID of a message. A [`messaging.Feed`](#when-to-publish) uses this method.
 - `Subscribers()` returns the number of open subscriptions. You can use it for a metric of your own.
 - `Close()` ends every subscription. After that, `Publish` returns `live.ErrClosed`, and the events that `Subscribe` returns end with that error. Register it with `svc.OnStop(hub.Close)`.
 - `live.WithLogger` sets the logger that the hub uses. The default is `slog.Default()`.
@@ -284,7 +284,7 @@ From a terminal, use `curl -N -H "X-API-Key: …" https://…/events`.
 | `done` | The iterator returned. | The end of the response. |
 | `error` | The iterator yielded an error or panicked. | A `dovela.problem` event with the problem document, followed by the end of the stream. |
 | `max_duration` | The stream reached `HTTP_STREAM_MAX_DURATION`. | The end of the stream. The client reconnects and resumes. |
-| `ended` | The application called [`Server.EndStreams`](#ending-the-streams-of-a-caller). | The end of the stream. The client reconnects, and is authenticated and authorized again. |
+| `ended` | The application called [`Server.EndStreams`](#ending-the-streams-of-a-caller). | The end of the stream, without the events that were still waiting. The client reconnects, and is authenticated and authorized again. |
 | `credentials` | The API key or token is no longer valid. | A `dovela.problem` event with `401`, followed by the end of the stream. The status is `403` when a named key lost a scope that the endpoint requires. |
 | `shutdown` | The service is stopping. | The end of the stream. The client reconnects to another replica and resumes. |
 | `slow` | The client did not read for `HTTP_STREAM_WRITE_TIMEOUT` (15 seconds), or a WebSocket did not answer a ping within that time. | The connection is closed. |
@@ -407,7 +407,8 @@ func (h *LabelHandler) Scan(ctx context.Context) (live.Socket[ScanOptions, Label
 `Concurrency` is how many messages of one connection are handled at the same time. The default is one. The maximum is 64. It helps when each message waits for something, such as a query, and the messages do not depend on each other.
 
 - With more than one, `Receive` and `ReceiveBinary` must be safe for concurrent use. Messages may be handled in a different order than the one they were sent in, and each answer is sent as soon as its message is done. The client uses the `id` to match them, as the client below does.
-- It is a maximum. Each message that is handled next to another one takes room in `HTTP_BODY_MEMORY`, and only while half of that memory is free. It also takes a place of its client in `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, and none is started while the memory is nearly exhausted. When there is no room, the message waits for another one of its connection to finish. A connection can always handle one message.
+- It is a maximum. Each message that is handled next to another one takes room in `HTTP_BODY_MEMORY`, from the half that it shares with the [endpoints with raised limits](RESILIENCE.md#limits-of-one-endpoint). It also takes a place of its client in `HTTP_MAX_IN_FLIGHT_PER_CLIENT`, and none is started while the memory is nearly exhausted. When there is no room, the message waits for another one of its connection to finish. A connection can always handle one message.
+- When a message is done, its place and its room are given back, except for the size of its answer. That is held while the answer waits for the client to read. The next message starts once the answer no longer waits.
 - `WS_MESSAGE_RPS` still limits how many messages each connection starts per second.
 
 ### A client for browsers
@@ -491,7 +492,7 @@ These settings are part of `dovela.Settings`, in the `HTTP` field of type `dovel
 | `HTTP_MAX_STREAMS_PER_CLIENT` | `MaxStreamsPerClient` | `100` | The same limit for each client. The client is the caller (the API key or the token subject). If there is no caller, it is the IP address (for IPv6, the block of `HTTP_RATE_LIMIT_IPV6_PREFIX`, `/64` by default). Above this number, new streams receive `429 too_many_streams`. `0` means no limit. |
 | `HTTP_STREAM_MAX_DURATION` | `StreamMaxDuration` | `1h` | A stream ends after approximately this time, and the client reconnects. `0` means never. |
 | `HTTP_STREAM_HEARTBEAT` | `StreamHeartbeat` | `15s` | When there are no events, a comment is sent at this interval to keep the connection open. The minimum is `1s`. The value must be shorter than the idle timeout of any proxy between the client and the service. |
-| `HTTP_STREAM_RECHECK` | `StreamRecheck` | `30s` | How often the credentials of an open stream are checked again, from `1s` to `5m`. A revoked key or token keeps its open streams for about this long. In production, a value over `30s` logs a warning at startup. |
+| `HTTP_STREAM_RECHECK` | `StreamRecheck` | `30s` | How often the credentials of an open stream are checked again, from `1s` to `5m`. After this time and a tenth, a revoked key or token no longer receives events, apart from the caches and the second described in [Security](#security). In production, a value over `30s` logs a warning at startup. |
 | `HTTP_STREAM_WRITE_TIMEOUT` | `StreamWriteTimeout` | `15s` | How long a client may take to read what was sent, or to answer a ping, from `1s` to `2m`. After that, the stream ends (`slow`). Keep it shorter than `HTTP_SHUTDOWN_TIMEOUT`, because a client that does not read can delay the stop of the service for this long. |
 | `HTTP_STREAM_PENDING_BYTES` | `StreamPendingBytes` | `65536` | How many bytes of events may wait for a client, from `4096` to `1048576`. A larger event is still sent. A value over the default has [conditions](#more-bytes-waiting-for-each-client). |
 
@@ -530,7 +531,7 @@ The error gives the values that would work. For example, with 256 MiB and 96 str
 
 ## Security
 
-- **Credentials are checked again** every `HTTP_STREAM_RECHECK` (30 seconds) while the stream is open. A token that expired, or a key that was revoked or deleted, ends the stream. If the verifier cannot answer, for example because the provider is unavailable, the stream continues until the verifier can answer. A change of scopes or roles in your own data is not detected. `HTTP_STREAM_MAX_DURATION` limits how long such a change can go unnoticed, because each reconnection runs the handler again. To apply the change at once, [end the streams of the caller](#ending-the-streams-of-a-caller).
+- **Credentials are checked again** every `HTTP_STREAM_RECHECK` (30 seconds) while the stream is open, and up to a tenth later. A token that expired, or a key that was revoked or deleted, ends the stream. No further event is sent. What was already being sent has one second more, also when the client reads slowly, and then the connection is cut. The caches of the check add to this time. An opaque token that the provider revoked is noticed after `OIDC_INTROSPECTION_CACHE` (10 seconds by default, up to 5 minutes). A key that was revoked in Redis is noticed after `REDIS_APIKEY_REFRESH` (10 seconds by default). With the default values, that is up to 44 seconds in total, plus the time that the check takes. A JWT that the provider revoked is not noticed until it expires. If the verifier cannot answer, for example because the provider is unavailable, the stream continues until the verifier can answer. A change of scopes or roles in your own data is not detected. `HTTP_STREAM_MAX_DURATION` limits how long such a change can go unnoticed, because each reconnection runs the handler again. To apply the change at once, [end the streams of the caller](#ending-the-streams-of-a-caller).
 - **Topics are the authorization mechanism.** A subscriber receives everything published to its topics. Check in the handler that the caller may see those topics. Build the topic names from the principal or from data that you checked, for example `"tenant:" + tenantID`. Do not publish the data of several tenants to one topic with the intention of filtering it later.
 - Event IDs reveal nothing about other topics. If a client sends an ID that it made up, it only receives a reset.
 - Data is written as JSON, which contains no line breaks. IDs or names that contain a line break are rejected. As a result, data from users cannot forge an event. In the browser, however, the data is still text from third parties, so display it with `textContent`.
@@ -541,7 +542,7 @@ The error gives the values that would work. For example, with 256 MiB and 96 str
 
 ### Ending the streams of a caller
 
-`Server.EndStreams(subject)` ends the event streams and the WebSockets that a caller has open. Use it when a user is blocked, signs out or loses a role. The subject is `Principal.Subject`, such as `apikey:billing` or the `sub` of a token. It returns the number of streams that it ended.
+`Server.EndStreams(subject)` ends the event streams and the WebSockets that a caller has open. Use it when a user is blocked, signs out or loses a role. The subject is `Principal.Subject`, such as `apikey:billing` or the `sub` of a token. It returns the number of open streams that it ended. A stream that is about to start does not count: its caller is authenticated again, or the stream ends as soon as it starts.
 
 ```go
 if err := users.Block(ctx, id); err != nil {
@@ -551,7 +552,7 @@ srv.EndStreams(id)
 ```
 
 - **Change the data first, and then call it.** `EndStreams` does not ban anyone. The client reconnects within seconds, and it is authenticated and authorized as in any request. If the change is not saved yet, the client gets its stream back.
-- The events stop at once. A WebSocket finishes and answers the messages in progress, and then closes with the code `1001`. The reason is `ended`.
+- No further event is sent, and the events that were waiting for the client are dropped. What was already being sent has one second more, also when the client reads slowly, and then the connection is cut. A WebSocket finishes and answers the messages in progress, and then closes with the code `1001`. The reason is `ended`.
 - It also ends the streams that the caller has over [other transports](TRANSPORTS.md#event-streams), such as gRPC.
 - It compares the whole subject. Streams without a caller have no subject, so it cannot end them, and an empty subject ends nothing. If several users share one API key, they share its subject, and all their streams end.
 - **It ends only the streams of its own replica.** With several replicas, tell the others through a [hub](#several-replicas). Do this in `start`, after `dovela.New`:
