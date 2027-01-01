@@ -115,7 +115,7 @@ jobs:
         # To Codecov (.github/codecov.yml), signed in with the OIDC token of
         # this job: no secret. A failed upload never fails the job.
         if: matrix.go == '1.27.x'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           disable_search: true
@@ -281,7 +281,7 @@ jobs:
       - name: Upload the coverage
         # To Codecov (.github/codecov.yml), signed in with the OIDC token of
         # this job: no secret. A failed upload never fails the job.
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           disable_search: true
